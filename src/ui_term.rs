@@ -727,7 +727,7 @@ fn sel_cols(t: &Term, s: Selection, abs: u64, cols: usize) -> Option<(usize, usi
     Some((if abs == a.0 { a.1 } else { 0 }, if abs == b.0 { (b.1 + 1).min(cols) } else { cols }))
 }
 
-fn selection_text(t: &Term, s: Selection) -> String {
+pub fn selection_text(t: &Term, s: Selection) -> String {
     let (a, b) = sel_ends(t, s);
     // A block is its columns of each row, one row per line.
     if s.mode == SelMode::Block {
@@ -1127,9 +1127,18 @@ impl App {
             window.get(i).and_then(|v| v.abs(t)).map(|a| (a, col))
         };
 
+        let key_pass = self.key_pass.clone();
+        // Copy's and paste's keys: done here, with this terminal's
+        // selection and the text pasted.
+        let clip: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)> = self.keymap.iter().filter(|(c, _)| matches!(c, crate::ui_panels::Cmd::Copy | crate::ui_panels::Cmd::Paste)).cloned().collect();
+        let mut ask_paste = false;
         {
             let p = self.panes.get_mut(&id).unwrap();
             let t_alt = p.term.alt_active;
+            // Settings "keys" give this key press to the program.
+            let to_app = |k: Key, m: Modifiers| crate::ui_panels::key_to_app(&key_pass, k, m, t_alt);
+            // weft's copy or paste, if this key press is one here.
+            let clip_of = |k: Key, m: Modifiers| if to_app(k, m) { None } else { crate::keys::lookup(&clip, k, m, |_| true) };
             let report = p.term.mouse_mode != 0 && !mods.shift && (t_alt || p.scroll == 0);
             let events = ui.input(|i| i.events.clone());
             let mut out: Vec<u8> = Vec::new();
@@ -1187,27 +1196,66 @@ impl App {
                 if p.exited && events.iter().any(|e| matches!(e, Event::Key { key: Key::Enter, pressed: true, .. })) {
                     acts.push(Action::Restart(id));
                 } else {
-                    out.extend(typed_bytes(&events, &mut p.preedit, mods, p.term.app_cursor));
+                    // A key of weft's copy or paste is not typed.
+                    let typed: Vec<Event> = events.iter().filter(|e| !matches!(e, Event::Key { key, pressed: true, modifiers, .. } if clip_of(*key, *modifiers).is_some())).cloned().collect();
+                    out.extend(typed_bytes(&typed, &mut p.preedit, mods, p.term.app_cursor));
                 }
+                use crate::ui_panels::Cmd;
                 for ev in &events {
-                    match ev {
-                        // Ctrl+V in a full-screen program is its key (vim's
-                        // block selection, nano's next page); Ctrl+Shift+V and
-                        // Shift+Insert paste there, Ctrl+V at a prompt.
-                        Event::Paste(_) if p.term.alt_active && mods.ctrl && !mods.shift => out.push(0x16),
-                        Event::Paste(s) => acts.push(Action::Paste(id, s.clone())),
-                        Event::Copy => match p.sel {
+                    // The text of a paste asked for (a paste key that has
+                    // none: F5, the palette).
+                    if let (Event::Paste(s), Some(t)) = (ev, p.paste_asked) {
+                        p.paste_asked = None;
+                        if t.elapsed() < crate::clipread::READ_WAIT && crate::clipread::unasked_paste(mods) {
+                            acts.push(Action::Paste(id, s.clone()));
+                            continue;
+                        }
+                    }
+                    let pressed = match ev {
+                        Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                        _ => crate::keys::clipboard_key(ev, mods),
+                    };
+                    let Some((k, m)) = pressed else { continue };
+                    let clipboard = matches!(ev, Event::Paste(_) | Event::Copy | Event::Cut);
+                    // Copy and paste the system asks for, no key held (a
+                    // menu, the middle button): done as asked.
+                    let chord = m.ctrl || m.mac_cmd || m.shift || m.alt;
+                    match (clip_of(k, m), ev) {
+                        (Some(Cmd::Paste), Event::Paste(s)) => acts.push(Action::Paste(id, s.clone())),
+                        (Some(Cmd::Paste), _) => {
+                            p.paste_asked = Some(std::time::Instant::now());
+                            ask_paste = true;
+                        }
+                        // Nothing selected: Ctrl+C is ^C (Ctrl+Shift+C nothing).
+                        (Some(Cmd::Copy), _) => match p.sel {
                             Some(sel) => {
                                 acts.push(Action::Copy(selection_text(&p.term, sel)));
                                 p.sel = None;
                             }
-                            None if !mods.shift => out.push(0x03),
+                            None if !m.shift => out.extend(key_bytes(k, m, p.term.app_cursor).unwrap_or_default()),
                             None => {}
                         },
-                        Event::Cut => out.push(0x18),
+                        (_, Event::Paste(s)) if !chord => acts.push(Action::Paste(id, s.clone())),
+                        (_, Event::Copy) if !chord => {
+                            if let Some(sel) = p.sel.take() {
+                                acts.push(Action::Copy(selection_text(&p.term, sel)));
+                            }
+                        }
+                        (_, Event::Cut) if !m.mac_cmd => out.push(0x18),
+                        // The program's (given to it, or no key of weft's
+                        // copy or paste): the key as it is (Ctrl+V: ^V, vim's
+                        // block selection, nano's next page).
+                        _ if clipboard => out.extend(key_bytes(k, m, p.term.app_cursor).unwrap_or_default()),
+                        // A typed key: sent with the others.
                         _ => {}
                     }
                 }
+            }
+            // A paste key that has no text with it: the clipboard's, asked
+            // for (it comes as a paste in a moment).
+            if ask_paste {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                ui.ctx().request_repaint();
             }
 
             // Mouse.

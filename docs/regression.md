@@ -106,7 +106,8 @@ What the numbers don't show:
 | Resize reflows, blocks move with lines | `term::tests::narrowing_then_widening_restores_the_prompt`, `reflow_moves_blocks_with_their_lines`, `resize_shrink_pushes_to_history` |
 | Scrollback stores no trailing blanks (memory) | `term::tests::scrollback_keeps_no_trailing_blanks` |
 | OSC 133 blocks; guessed without it | `term::tests::osc133_blocks_capture_command_and_exit`, `term::guess_tests::*` |
-| OSC 7 / 9;9 directory, OSC 7777 events, OSC 52 | `term::tests::osc7777_base64_event_and_osc7`, `osc_9_9_is_the_current_directory`, `clipboard_support_is_reported` |
+| OSC 7 / 9;9 directory, OSC 7777 events, OSC 52 | `term::tests::osc7777_base64_event_and_osc7`, `osc_9_9_is_the_current_directory`, `clipboard_support_is_reported`, `a_clipboard_write_is_taken` |
+| A program asking for the clipboard (OSC 52 "?") is asked of the user first: Enter gives it what is copied (OSC 52, ended as asked), Esc an empty answer, neither key reaching the terminal; a second ask meanwhile and a clipboard that never comes get an empty answer | `regress::a_clipboard_read_is_asked_first`, `clipread::tests::the_answer_ends_as_the_ask_did` |
 | Leading space keeps a command out of history | `term::tests::leading_space_makes_a_command_private` |
 | Plain escapes: save and restore the cursor, index, next line, reverse index (the lines move down at the top, in a region only its lines), CSI T, the line drawing set, reset | `term::tests::plain_escapes_move_the_cursor_and_the_lines` |
 | The word under the pointer: up to a space, quote or bracket, without the full stop or colon after it; Hangul by either cell; nothing on a space | `term::tests::the_word_under_the_pointer` |
@@ -135,6 +136,7 @@ What the numbers don't show:
 | Find in scrollback: the count, Enter and Shift+Enter step and wrap and bring the hit into view, the arrow, Aa for case, × closes | `regress::find_in_scrollback_steps_through_the_hits` |
 | Find: the first Enter after typing goes to the first hit (it went to the second) | `regress::find_in_scrollback_steps_through_the_hits` |
 | Serial console: bridge, command, missing port | `host::tests::serial_bridge_and_command`, `regress::serial_tab_explains_a_missing_port` |
+| A port of this PC its user may not open (Linux, macOS) opens through the bridge, which says why and asks to open it with sudo in the tab | `regress::a_port_you_may_not_open_asks_for_sudo` |
 | X11 forwarding (-Y, DISPLAY, old settings) | `x11::tests::*` |
 | Block characters drawn, not from the font (no black band) | `ui_term::tests::blocks_fill_their_cells`, `a_full_block_hides_its_background` |
 | Box drawing drawn, not from the font: frames and trees are whole (pixel) | `ui_term::tests::box_drawing_characters_have_their_arms`, `regress::box_drawing_lines_join` |
@@ -366,6 +368,8 @@ What the numbers don't show:
 | A file open in the editor changed by another program is said above it (and in its tab), Reload reads it again and the note goes; its own save is no change; deleted, said too | `regress::the_editor_says_when_its_file_changed_on_disk` |
 | A new weft's Files filter and palette start fuzzy (a missing setting too); an older settings.json's mode is read | `regress::a_new_wefts_searches_start_fuzzy` |
 | Ctrl+V in a full-screen program (vim, nano) sends ^V to it, not a paste; Ctrl+Shift+V and Shift+Insert paste there; at a prompt Ctrl+V pastes | `regress::ctrl_v_is_a_full_screen_programs_own` |
+| Each of weft's keys says who gets it in a terminal (settings "keys": a list, or each key with "weft"/"program"/"auto"): a key given to the program reaches it and its command does not run; paste's Ctrl+V is "auto" by default, "program" ^V at a prompt, "weft" a paste in vim; a key taken off paste is the program's; paste on F5 asks the clipboard; ⌘ keys stay weft's; outside a terminal the keys are weft's | `regress::each_key_says_who_gets_it_in_a_terminal` |
+| Ctrl and ⌘ are two keys; a Mac's defaults have ⌘ for Ctrl (settings read as written); "Cmd+" read and written | `keys::tests::ctrl_and_cmd_are_two_keys`, `keys::tests::parse_and_label` |
 | Table cells: letters, a cell, a block; Ctrl+C; the menu | `ui_panels::tests::a_table_selection_copies_letters_a_cell_or_a_block`, `regress::table_cells_select_and_copy` |
 | Closing an unsaved file asks: save, drop, cancel, off | `regress::closing_an_unsaved_file_asks` |
 | Saving then closing asks about what changed meanwhile; Cancel closes nothing later | `regress::saving_then_closing_asks_about_what_changed_meanwhile` |

@@ -18,6 +18,7 @@ impl App {
             ctx.set_zoom_factor(self.settings.ui_scale);
         }
         self.poll();
+        self.clip_read_keys(ctx);
         self.handle_global_keys(ctx);
         self.escape_closes_windows(ctx);
 
@@ -53,6 +54,7 @@ impl App {
         self.ui_confirm(ctx);
         self.ui_host_key(ctx);
         self.ui_display_test(ctx);
+        self.ui_clip_read(ctx);
         self.ui_toasts(ctx);
         self.ui_dock_drop(ctx);
         self.apply_actions();

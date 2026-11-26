@@ -76,7 +76,7 @@ fn keys_window_rows_hold_still() {
     let cross = h.texts.iter().filter(|(t, r)| t == "\u{00d7}" && (r.center().y - row_y).abs() < 10.0).map(|(_, r)| r.center()).next().expect("a key chip with ×");
     h.click(cross);
     h.frames(2);
-    assert!(h.app.settings.keys.get("new_tab").is_some_and(|k| k.is_empty()), "the key was removed");
+    assert!(h.app.settings.keys.get("new_tab").is_some_and(|k| k.keys().is_empty()), "the key was removed");
     assert!(h.shows("no key"));
     assert_eq!(h.at("Connect to host…").y, next_before, "the next row did not move");
 }
@@ -175,6 +175,30 @@ fn serial_tab_explains_a_missing_port() {
     assert_eq!(err, format!("{port}: no such port"));
     assert!(h.shows(&format!("serial {port}")), "the status bar");
     assert!(h.app.settings.profiles.iter().any(|p| p.name == port), "kept as a host, for the session");
+}
+
+/// A port of this PC its user may not open (Linux, macOS: not in its
+/// group) is opened through the bridge, which says why and how to be let
+/// in for good, and asks to open it with sudo (the password asked in the
+/// tab). (A file nobody may read stands for the port; root may open
+/// anything, so not as root.)
+#[cfg(unix)]
+#[test]
+fn a_port_you_may_not_open_asks_for_sudo() {
+    let mut h = Harness::new(json!({}));
+    let port = h.dir.join("ttyWEFTDENIED");
+    std::fs::write(&port, "").unwrap();
+    std::fs::set_permissions(&port, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    if std::fs::OpenOptions::new().read(true).write(true).open(&port).is_ok() {
+        return; // root: it may open anything
+    }
+    let port = port.display().to_string();
+    h.app.open_serial("local", &port, 115_200);
+    let id = h.app.active_pane_id().unwrap();
+    let screen = |h: &Harness| h.app.panes.get(&id).map(|p| p.term.lines_text(p.term.first_line(), p.term.end_line())).unwrap_or_default();
+    assert!(h.wait_for(30.0, |h| screen(h).contains("Open it with sudo now?")), "asked: {:?} {}", h.app.panes[&id].spawn_error, screen(&h));
+    assert!(screen(&h).contains("cannot open"), "said why");
+    assert!(h.app.panes[&id].spawn_error.is_none(), "not an error: the bridge runs");
 }
 
 /// An image in a tab behind another gives its texture back.
@@ -1979,6 +2003,159 @@ fn ctrl_v_is_a_full_screen_programs_own() {
     assert!(String::from_utf8_lossy(&sent).contains("at the prompt") && !sent.contains(&0x16), "Ctrl+V pastes at a prompt: {sent:?}");
 }
 
+/// Each of weft's keys says who gets it in a terminal (settings "keys"):
+/// a key given to the program ("program") reaches it and its command does
+/// not run; paste's Ctrl+V is "auto" unless said (^V in vim), "program" ^V
+/// at a prompt too, "weft" a paste in vim too; a key taken off paste is the
+/// program's; paste on a key with no text (F5) asks the clipboard. An
+/// older list of keys is read as weft's; outside a terminal the keys are
+/// weft's.
+#[test]
+fn each_key_says_who_gets_it_in_a_terminal() {
+    use crate::app::KeyPass::*;
+    use crate::ui_panels::Cmd;
+    // Read and written: a list (all weft's), or each key with its own.
+    let s: crate::app::Settings = serde_json::from_value(json!({"keys": {"new_tab": ["Ctrl+T"], "paste": {"Ctrl+V": "program", "Ctrl+Shift+V": "weft"}}})).unwrap();
+    assert_eq!(s.keys["new_tab"].keys(), [("Ctrl+T".to_string(), Weft)]);
+    assert_eq!(serde_json::to_value(&s).unwrap()["keys"]["paste"], json!({"Ctrl+V": "program", "Ctrl+Shift+V": "weft"}));
+    assert_eq!(crate::app::KeyList::of(vec![("Ctrl+T".into(), Weft)]), crate::app::KeyList::Keys(vec!["Ctrl+T".into()]), "all weft's: the plain list");
+    // The defaults: paste's Ctrl+V auto, the rest weft's.
+    let h = Harness::new(json!({}));
+    let k = |s: &str| crate::keys::Shortcut::parse(s).unwrap();
+    assert_eq!((h.app.pass_of(Cmd::Paste, &k("Ctrl+V")), h.app.pass_of(Cmd::Paste, &k("Ctrl+Shift+V")), h.app.pass_of(Cmd::NewTab, &k("Ctrl+Shift+T"))), (Auto, Weft, Weft));
+    drop(h);
+    let mut h = Harness::new(json!({"keys": {"paste": {"Ctrl+V": "program", "Ctrl+Shift+V": "weft", "Shift+Insert": "weft"}, "new_tab": {"Ctrl+Shift+T": "program"}}}));
+    h.frames(3);
+    let id = h.app.active_pane_id().unwrap();
+    let tabs = h.app.tabs.len();
+    let cmd = Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE };
+    assert!(crate::ui_panels::key_to_app(&h.app.key_pass, Key::V, CTRL, false) && !crate::ui_panels::key_to_app(&h.app.key_pass, Key::V, cmd, true), "⌘V (macOS) is a paste still: a terminal has no ⌘");
+    let sent = |h: &mut Harness| std::mem::take(&mut h.app.panes.get_mut(&id).unwrap().sent_log);
+    sent(&mut h);
+    h.key(Key::T, CTRL_SHIFT);
+    h.frames(1);
+    let out = sent(&mut h);
+    assert_eq!(h.app.tabs.len(), tabs, "no new tab");
+    assert!(out.contains(&0x14), "Ctrl+Shift+T reached the program: {out:?}");
+    h.frame_held(vec![Event::Paste("pasted".into())], Modifiers::CTRL);
+    h.frames(1);
+    let out = sent(&mut h);
+    assert!(out.contains(&0x16) && !String::from_utf8_lossy(&out).contains("pasted"), "Ctrl+V \"program\": ^V at a prompt: {out:?}");
+    h.frame_held(vec![Event::Paste("both".into())], Modifiers::CTRL | Modifiers::SHIFT);
+    h.frames(1);
+    let out = sent(&mut h);
+    assert!(String::from_utf8_lossy(&out).contains("both"), "Ctrl+Shift+V still pastes: {out:?}");
+    // Ctrl+V "weft": a paste in a full-screen program too.
+    h.app.settings.keys.insert("paste".into(), crate::app::KeyList::Keys(vec!["Ctrl+V".into(), "F5".into()]));
+    h.app.rebuild_keys();
+    let p = h.app.panes.get_mut(&id).unwrap();
+    p.term.feed(&mut p.parser, b"\x1b[?1049h");
+    h.frame_held(vec![Event::Paste("in vim".into())], Modifiers::CTRL);
+    h.frames(1);
+    let out = sent(&mut h);
+    assert!(String::from_utf8_lossy(&out).contains("in vim") && !out.contains(&0x16), "Ctrl+V \"weft\" pastes in vim: {out:?}");
+    // Taken off paste: Ctrl+Shift+V is the program's (^V).
+    h.frame_held(vec![Event::Paste("not now".into())], Modifiers::CTRL | Modifiers::SHIFT);
+    h.frames(1);
+    let out = sent(&mut h);
+    assert!(out.contains(&0x16) && !String::from_utf8_lossy(&out).contains("not now"), "no key of paste's now: ^V to the program: {out:?}");
+    // F5 has no text: the clipboard is asked, and its text pasted.
+    h.key(Key::F5, Modifiers::NONE);
+    h.frames(1);
+    assert!(h.app.panes[&id].paste_asked.is_some() && !sent(&mut h).windows(4).any(|w| w == b"\x1b[15"), "F5 asks the clipboard, is not sent");
+    h.frame_held(vec![Event::Paste("from the clipboard".into())], Modifiers::NONE);
+    h.frames(1);
+    assert!(String::from_utf8_lossy(&sent(&mut h)).contains("from the clipboard"));
+    // ⌘X (a Mac's cut): no key a terminal has, nothing sent (^X left nano).
+    h.frame_held(vec![Event::Cut], cmd);
+    h.frames(1);
+    assert!(sent(&mut h).is_empty(), "⌘X sends nothing");
+    // Not in a terminal (no focus there): the key is weft's again.
+    let p = h.app.panes.get_mut(&id).unwrap();
+    p.term.feed(&mut p.parser, b"\x1b[?1049l");
+    h.ctx.memory_mut(|m| m.surrender_focus(egui::Id::new(("pane", id))));
+    h.key(Key::T, CTRL_SHIFT);
+    h.frames(2);
+    assert_eq!(h.app.tabs.len(), tabs + 1, "Ctrl+Shift+T outside a terminal: a new tab");
+}
+
+/// A program asking for the clipboard (OSC 52 "?") is asked of the user:
+/// Enter gives it what is copied (the answer as OSC 52, ended as the ask
+/// was), Esc an empty answer; no key reaches a terminal while it is asked.
+/// Enter counts only after a moment in view with nothing typed (an Enter
+/// meant for the shell, Shift+Enter, are no yes); a program refused is
+/// refused again for a while, unasked; a clipboard that never comes is an
+/// empty answer, and a paste of the user's own meanwhile stays theirs.
+#[test]
+fn a_clipboard_read_is_asked_first() {
+    use crate::term::TermEvent;
+    let mut h = Harness::new(json!({}));
+    h.frames(3);
+    let id = h.app.active_pane_id().unwrap();
+    let sent = |h: &mut Harness| std::mem::take(&mut h.app.panes.get_mut(&id).unwrap().sent_log);
+    let ask = |h: &mut Harness, bell: bool| h.app.handle_term_event(id, TermEvent::ClipboardRead { target: "c".into(), bell });
+    // In view a moment with nothing typed, as if waited for.
+    let seen = |h: &mut Harness| {
+        if let Some(t) = h.app.clip_read.as_mut().and_then(|r| r.quiet.as_mut()) {
+            *t -= std::time::Duration::from_secs(1);
+        }
+    };
+    // An Enter as it comes up, typing meanwhile, Shift+Enter: no yes, and
+    // nothing reaches the shell while it is asked.
+    ask(&mut h, true);
+    h.frames(2);
+    assert!(h.shows("asks for this PC's clipboard"), "asked");
+    sent(&mut h);
+    h.key(Key::Enter, Modifiers::NONE);
+    seen(&mut h);
+    h.type_text("ls");
+    h.key(Key::Enter, Modifiers::NONE);
+    seen(&mut h);
+    h.key(Key::Enter, Modifiers::SHIFT);
+    h.frames(1);
+    assert!(h.app.clip_read.is_some() && h.app.clip_reply.is_none(), "not given");
+    assert!(sent(&mut h).is_empty(), "the keys were held back");
+    // Allowed: the clipboard's text goes back.
+    seen(&mut h);
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.app.clip_read.is_none() && h.app.clip_reply.is_some(), "allowed, the clipboard asked for");
+    h.frame_held(vec![Event::Paste("secret".into())], Modifiers::NONE);
+    let out = sent(&mut h);
+    assert_eq!(out, b"\x1b]52;c;c2VjcmV0\x07", "only the answer: no Enter, no paste");
+    assert!(h.app.clip_reply.is_none());
+    // Allowed, but the clipboard is empty (no text comes): the user's own
+    // paste meanwhile is a paste; the program gets nothing after a while.
+    ask(&mut h, true);
+    h.frames(2);
+    seen(&mut h);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frame_held(vec![Event::Paste("my password".into())], Modifiers::CTRL | Modifiers::SHIFT);
+    h.frames(1);
+    let out = String::from_utf8_lossy(&sent(&mut h)).into_owned();
+    assert!(out.contains("my password") && !out.contains("\x1b]52"), "pasted, not given: {out:?}");
+    h.app.clip_reply.as_mut().unwrap().at -= std::time::Duration::from_secs(5);
+    h.frames(1);
+    assert_eq!(sent(&mut h), b"\x1b]52;c;\x07");
+    assert!(h.app.clip_reply.is_none());
+    // Refused: an empty answer, ended with ST as asked.
+    ask(&mut h, false);
+    h.frames(2);
+    seen(&mut h);
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(1);
+    assert_eq!(sent(&mut h), b"\x1b]52;c;\x1b\\", "nothing given, and no Esc to the program");
+    assert!(!h.shows("asks for this PC's clipboard"));
+    // Asked again soon after: refused unasked.
+    ask(&mut h, true);
+    assert!(h.app.clip_read.is_none() && sent(&mut h) == b"\x1b]52;c;\x07", "no question again");
+    // Two at once: the second gets nothing at once.
+    h.app.clip_refused = None;
+    ask(&mut h, true);
+    ask(&mut h, true);
+    assert_eq!(sent(&mut h), b"\x1b]52;c;\x07");
+    assert!(h.app.clip_read.is_some());
+}
+
 /// The editor keeps a few laid-out files, not every one ever opened.
 #[test]
 fn laid_out_files_are_not_kept_for_ever() {
@@ -2152,7 +2329,7 @@ fn a_key_is_bound_by_pressing_it() {
     let plus = icon_on_row(&h, "add a key", row);
     h.click(plus);
     h.key(Key::K, CTRL_ALT);
-    assert_eq!(h.app.settings.keys.get("new_tab").map(|k| k.as_slice()), Some(&["Ctrl+Shift+T".to_string(), "Ctrl+Alt+K".to_string()][..]));
+    assert_eq!(h.app.settings.keys.get("new_tab"), Some(&crate::app::KeyList::Keys(vec!["Ctrl+Shift+T".to_string(), "Ctrl+Alt+K".to_string()])));
     assert!(h.shows("changed (1)"));
     assert_eq!(h.app.tabs.len(), 1, "binding it did not run it");
     // The filter: only the changed ones.
@@ -4109,7 +4286,7 @@ fn split_panes_resize_from_the_keyboard() {
     h.key(Key::ArrowUp, ALT_SHIFT);
     assert!(h.app.toasts.iter().any(|t| t.text.contains("no pane above or below")), "said: {:?}", h.app.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
     // Other keys, set in Keyboard shortcuts (settings "keys").
-    h.app.settings.keys.insert("resize_right".into(), vec!["Ctrl+Alt+L".into()]);
+    h.app.settings.keys.insert("resize_right".into(), crate::app::KeyList::Keys(vec!["Ctrl+Alt+L".into()]));
     h.app.rebuild_keys();
     h.key(Key::L, Modifiers { alt: true, ctrl: true, shift: false, mac_cmd: false, command: true });
     assert!((ratios(&h).0 - 0.15).abs() < 1e-4, "the new key moves it: {:?}", ratios(&h));
@@ -4904,7 +5081,8 @@ fn a_windows_host_gets_powershell_and_the_agent() {
     assert!(h.wait_for(60.0, |h| h.app.panes[&down].exited), "it ended");
     h.frames(5);
     assert_eq!(h.app.profile("down").remote_shell(), crate::host::RemoteShell::Posix, "255 is ssh's own failure");
-    assert!(shows(&h, down, "Connection refused"), "its message stays");
+    // (Its last words may be read after its end is seen.)
+    assert!(h.wait_for(10.0, |h| shows(h, down, "Connection refused")), "its message stays");
     // The next run: one kept as unsupported is tried again as it opens
     // (it may have a shell weft supports now); still none: plain again.
     h.restart();

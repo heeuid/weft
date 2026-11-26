@@ -23,6 +23,70 @@ fn d_one() -> f32 {
 fn d_true() -> bool {
     true
 }
+/// A Mac's keys: weft's default keys have ⌘ where they have Ctrl
+/// elsewhere (keys::Shortcut::on_mac), in memory only: what settings say
+/// is read as written. Tests press Ctrl everywhere (on_mac is tested
+/// itself).
+pub const MAC_KEYS: bool = cfg!(target_os = "macos") && !cfg!(test);
+
+/// A command's keys in settings "keys": a list (each key weft's in a
+/// terminal too), or each key with who gets it in a terminal:
+/// `["Ctrl+T"]`, `{"Ctrl+V": "program", "Ctrl+Shift+V": "weft"}`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(untagged)]
+pub enum KeyList {
+    Keys(Vec<String>),
+    Passes(std::collections::BTreeMap<String, KeyPass>),
+}
+
+impl KeyList {
+    /// The plain list when every key is weft's, else each with its own.
+    pub fn of(keys: Vec<(String, KeyPass)>) -> KeyList {
+        if keys.iter().all(|(_, p)| *p == KeyPass::Weft) {
+            KeyList::Keys(keys.into_iter().map(|(k, _)| k).collect())
+        } else {
+            KeyList::Passes(keys.into_iter().collect())
+        }
+    }
+
+    pub fn keys(&self) -> Vec<(String, KeyPass)> {
+        match self {
+            KeyList::Keys(l) => l.iter().map(|k| (k.clone(), KeyPass::Weft)).collect(),
+            KeyList::Passes(m) => m.iter().map(|(k, p)| (k.clone(), *p)).collect(),
+        }
+    }
+}
+
+/// Who gets a key pressed in a terminal: weft (its command, its copy and
+/// paste), the program there, or the program only while it is full-screen
+/// (vim, less, htop: the other screen) and weft at a prompt.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyPass {
+    Weft,
+    Program,
+    Auto,
+}
+
+impl KeyPass {
+    pub const ALL: [KeyPass; 3] = [KeyPass::Weft, KeyPass::Program, KeyPass::Auto];
+
+    pub fn to_app(self, full_screen: bool) -> bool {
+        match self {
+            KeyPass::Weft => false,
+            KeyPass::Program => true,
+            KeyPass::Auto => full_screen,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            KeyPass::Weft => "weft",
+            KeyPass::Program => "program",
+            KeyPass::Auto => "auto",
+        }
+    }
+}
 fn d_font_file() -> String {
     crate::theme::DEFAULT_FONT.into()
 }
@@ -527,9 +591,11 @@ pub struct Settings {
     #[serde(default)]
     pub passwords: crate::secret::VaultSettings,
     /// Keyboard shortcuts that differ from the defaults: command id -> keys
-    /// ("Ctrl+Shift+T"); an empty list leaves the command without a key.
+    /// ("Ctrl+Shift+T"), each with who gets it in a terminal if not weft
+    /// (KeyList); an empty list leaves the command without a key. Read as
+    /// written: Ctrl is Ctrl on a Mac too.
     #[serde(default)]
-    pub keys: std::collections::BTreeMap<String, Vec<String>>,
+    pub keys: std::collections::BTreeMap<String, KeyList>,
     #[serde(default)]
     pub session: Vec<SavedNode>,
     /// The tab each side panel shows, by panel number (the first one's is
@@ -1176,6 +1242,9 @@ pub struct Pane {
     /// used (a forced command's tmux, a plain shell) is not one of those.
     pub started_at: Instant,
     pub lines_sent: u32,
+    /// A paste asked of the clipboard for it (a paste key that brings no
+    /// text: F5, the palette): when, the text to come in a moment.
+    pub paste_asked: Option<Instant>,
     /// What was sent to it (tests read it).
     #[cfg(test)]
     pub sent_log: Vec<u8>,
@@ -1250,6 +1319,7 @@ impl Pane {
             boot_ran: false,
             started_at: Instant::now(),
             lines_sent: 0,
+            paste_asked: None,
             #[cfg(test)]
             sent_log: Vec::new(),
             booted: None,
@@ -1867,8 +1937,19 @@ pub struct App {
     pub memo_picker: bool,
     /// Keys in force per command (see rebuild_keys).
     pub keymap: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)>,
+    /// The keys a terminal's program gets (each command's, see rebuild_keys)
+    /// instead of weft: who gets it, by key.
+    pub key_pass: Vec<(KeyPass, Vec<crate::keys::Shortcut>)>,
+    /// Who gets each command's key in a terminal, when not weft.
+    pub key_passes: Vec<(crate::ui_panels::Cmd, crate::keys::Shortcut, KeyPass)>,
     /// The keyboard shortcuts window, while open.
     pub keys_window: Option<KeysWindow>,
+    /// A program asking for the clipboard, waiting for the user's word; and
+    /// one allowed, waiting for the clipboard's text (crate::clipread).
+    pub clip_read: Option<crate::clipread::ClipRead>,
+    pub clip_reply: Option<crate::clipread::ClipRead>,
+    /// The pane whose ask was refused last, and when.
+    pub clip_refused: Option<(usize, Instant)>,
     /// The font picker, while open.
     pub font_menu: Option<FontMenu>,
     /// When the oldest unsaved memo change was made (see autosave_memos).
@@ -2215,7 +2296,12 @@ impl App {
             memo_query: String::new(),
             memo_picker: false,
             keymap: Vec::new(),
+            key_pass: Vec::new(),
+            key_passes: Vec::new(),
             keys_window: None,
+            clip_read: None,
+            clip_reply: None,
+            clip_refused: None,
         };
         app.side.follow = app.settings.follow_cwd;
         let session = std::mem::take(&mut app.settings.session);
@@ -2794,14 +2880,27 @@ impl App {
         pane.judge_at = None;
         let result = if via == "local" {
             self.data.log(&format!("pane {} serial {port} at {baud}", pane.id));
-            Pty::serial(port, baud, self.wake_term()).map_err(|e| {
-                // Is it one of ours?
-                let ours = self.panes.values().find(|p| p.id != pane.id && p.host == pane.host && !p.exited).map(|p| p.title());
-                match ours {
-                    Some(t) => format!("{e} — open in this weft already, in the tab \"{t}\""),
-                    None => e,
+            match Pty::serial(port, baud, self.wake_term()) {
+                // Not this user's to open (Linux, macOS: not in its group):
+                // the bridge opens it here as on a remote host, says how to
+                // be let in for good, and asks to open it with sudo now (the
+                // password asked in the tab; weft keeps none). Its typing is
+                // logged once the port is open, as a remote one's.
+                Err(e) if cfg!(unix) && e.contains(weft_core::pty::SERIAL_DENIED) => {
+                    self.data.log(&format!("pane {} serial {port}: {e}; through the bridge, for sudo", pane.id));
+                    pane.serial_log = Some(weft_core::serial_log::Writer::after(self.data.path("logs"), &pane.host, &format!("\x1b[2m{}{port} at {baud}", host::SERIAL_READY)));
+                    let argv = vec!["sh".to_string(), "-c".to_string(), host::serial_command_of(port, baud, &self.settings.remote_python)];
+                    Pty::spawn(&argv, None, &[], pane.term.cols as u16, pane.term.rows as u16, self.wake_term())
                 }
-            })
+                r => r.map_err(|e| {
+                    // Is it one of ours?
+                    let ours = self.panes.values().find(|p| p.id != pane.id && p.host == pane.host && !p.exited).map(|p| p.title());
+                    match ours {
+                        Some(t) => format!("{e} — open in this weft already, in the tab \"{t}\""),
+                        None => e,
+                    }
+                }),
+            }
         } else {
             let through = self.profile(via);
             let secret = self.secrets.get(via);
@@ -3812,7 +3911,7 @@ impl App {
         }
     }
 
-    fn handle_term_event(&mut self, pane_id: usize, ev: TermEvent) {
+    pub(crate) fn handle_term_event(&mut self, pane_id: usize, ev: TermEvent) {
         let Some(host) = self.panes.get(&pane_id).map(|p| p.host.clone()) else { return };
         // A serial device is not a shell weft talks to: what it prints never
         // opens files, sets the clipboard or asks for anything (a bell still rings).
@@ -3830,6 +3929,7 @@ impl App {
                 self.ctx.copy_text(text);
                 self.toast(format!("{host}: copied {n} chars to the local clipboard"), ToastKind::Ok);
             }
+            TermEvent::ClipboardRead { target, bell } => self.ask_clip_read(pane_id, host, target, bell),
             TermEvent::Notify(msg) => self.toast(format!("{host}: {msg}"), ToastKind::Info),
             TermEvent::CwdChanged => {
                 if Some(pane_id) == self.active_pane_id() {

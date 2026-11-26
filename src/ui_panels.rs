@@ -104,6 +104,9 @@ pub(crate) enum Cmd {
     FocusUp,
     FocusDown,
     CopyMode,
+    /// Copy the terminal's selection; paste into the terminal.
+    Copy,
+    Paste,
     FocusMode,
 }
 
@@ -140,6 +143,8 @@ const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::FocusDown, "focus_down", "Focus the pane below (split)", &["Alt+Down"]),
     (Cmd::Composer, "composer", "Open composer (GUI command line)", &["Ctrl+Space"]),
     (Cmd::Find, "find", "Find in scrollback", &["Ctrl+Shift+F"]),
+    (Cmd::Copy, "copy", "Copy the selection (in a terminal; nothing selected, Ctrl+C is ^C there)", &["Ctrl+C", "Ctrl+Shift+C"]),
+    (Cmd::Paste, "paste", "Paste into the terminal (bracketed paste)", &["Ctrl+V", "Ctrl+Shift+V", "Shift+Insert"]),
     (Cmd::CopyMode, "copy_mode", "Copy mode: select with the keyboard (vim keys; again to leave)", &["Ctrl+Shift+X"]),
     (Cmd::PrevBlock, "prev_command", "Jump to previous command", &["Ctrl+Shift+Up"]),
     (Cmd::NextBlock, "next_command", "Jump to next command", &["Ctrl+Shift+Down"]),
@@ -279,6 +284,42 @@ impl KeptGalley {
         all.drain(..over);
         ui.ctx().memory_mut(|m| m.data.insert_temp(Id::new("kept-galleys"), all));
         galley
+    }
+}
+
+/// What a key does in a terminal, said for who gets it there.
+fn pass_said(c: Cmd, p: KeyPass, what: &str) -> String {
+    let what = what.split(" (").next().unwrap_or(what);
+    let one_pane = if matches!(c, Cmd::FocusLeft | Cmd::FocusRight | Cmd::FocusUp | Cmd::FocusDown | Cmd::Resize(..)) { " (with one pane only, nothing to do: the program gets it)" } else { "" };
+    match p {
+        KeyPass::Weft => format!("in a terminal: weft ({what}){one_pane} · click: program"),
+        KeyPass::Program => "in a terminal: the program there gets it (the shell, vim…), weft does nothing · click: auto".to_string(),
+        KeyPass::Auto => format!("in a terminal: a full-screen program (vim, less, htop) gets it; at a prompt, weft ({what}) · click: weft"),
+    }
+}
+
+/// What no setting changes, under the keyboard window's commands.
+const TERM_KEYS_ALWAYS: &str = "Always as they are: the keys the system takes first (Alt+Tab, the Windows key), a key while a syllable is being composed (IME), \
+every key in copy mode (Esc leaves it), Enter in a terminal whose program ended (starts it again). Outside a terminal (the editor, a search box) weft's keys are weft's. \
+A key not listed is the program's.";
+
+/// A command's key settings "keys" give (read: App::key_pass) to the
+/// program in a terminal. Never with ⌘ held: a terminal has no ⌘ key (⌘V
+/// pastes in vim too).
+pub fn key_to_app(pass: &[(crate::app::KeyPass, Vec<crate::keys::Shortcut>)], key: Key, m: Modifiers, full_screen: bool) -> bool {
+    !m.mac_cmd && crate::keys::lookup(pass, key, m, |_| true).is_some_and(|p| p.to_app(full_screen))
+}
+
+/// A command's keys, each with who gets it in a terminal.
+type Binds = Vec<(String, KeyPass)>;
+
+/// Who gets a default key in a terminal: weft, but Ctrl+V's paste is a
+/// full-screen program's there (vim's block selection; 0.13.1).
+fn default_pass(id: &str, key: &str) -> KeyPass {
+    if id == "paste" && key == "Ctrl+V" {
+        KeyPass::Auto
+    } else {
+        KeyPass::Weft
     }
 }
 
@@ -524,6 +565,23 @@ impl App {
                     self.on_active_changed();
                 }
             }
+            // From the palette (a key of theirs is the terminal's to
+            // handle: ui_term).
+            Cmd::Copy => {
+                if let Some(t) = pane.and_then(|id| self.panes.get(&id)).and_then(|p| p.sel.map(|s| crate::ui_term::selection_text(&p.term, s))) {
+                    let n = t.chars().count();
+                    self.ctx.copy_text(t);
+                    self.toast(format!("copied {n} chars"), ToastKind::Ok);
+                }
+            }
+            Cmd::Paste => {
+                if let Some(p) = pane.and_then(|id| self.panes.get_mut(&id)) {
+                    p.paste_asked = Some(std::time::Instant::now());
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    self.ctx.request_repaint();
+                }
+                self.focus_term = true;
+            }
             Cmd::CopyMode => {
                 if let Some(p) = pane.and_then(|id| self.panes.get_mut(&id)) {
                     p.copy = match p.copy {
@@ -634,7 +692,9 @@ impl App {
         // Moving between split panes only takes its keys while there is a
         // split; otherwise Alt+arrows stay the shell's.
         let multi = self.pane_rects.len() > 1;
-        let usable = |c: Cmd| multi || !matches!(c, Cmd::FocusLeft | Cmd::FocusRight | Cmd::FocusUp | Cmd::FocusDown | Cmd::Resize(..));
+        // Copy and paste are done by the terminal with the keyboard (its
+        // selection, the text pasted: ui_term), elsewhere by the field.
+        let usable = |c: Cmd| !matches!(c, Cmd::Copy | Cmd::Paste) && (multi || !matches!(c, Cmd::FocusLeft | Cmd::FocusRight | Cmd::FocusUp | Cmd::FocusDown | Cmd::Resize(..)));
         // A bound key runs its command and never reaches the terminal.
         let keymap = &self.keymap;
         // In a text field (the editor, a search box) its own keys win: Ctrl+
@@ -642,6 +702,10 @@ impl App {
         // state; the terminal, which also takes the keyboard, does not.
         let in_text = ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
         let text_key = |key: Key, m: egui::Modifiers| in_text && key == Key::Z && m.shift && (m.ctrl || m.command);
+        // A key settings "keys" give the program in the terminal
+        // with the keyboard goes on to it: its command does not run.
+        let term_full = ctx.memory(|m| m.focused()).and_then(|f| self.panes.iter().find(|(id, _)| f == Id::new(("pane", **id)))).map(|(_, p)| p.term.alt_active);
+        let to_app = |key: Key, m: egui::Modifiers| term_full.is_some_and(|full| self.key_to_app(key, m, full));
         let mut cmds: Vec<Cmd> = ctx.input_mut(|i| {
             let mut out = Vec::new();
             let mods = i.modifiers;
@@ -652,7 +716,7 @@ impl App {
                     // Ctrl+Shift+X and the like arrive as clipboard events only.
                     _ => crate::keys::clipboard_key(e, mods),
                 };
-                match pressed.and_then(|(key, m)| crate::keys::lookup(keymap, key, m, usable)) {
+                match pressed.filter(|(key, m)| !to_app(*key, *m)).and_then(|(key, m)| crate::keys::lookup(keymap, key, m, usable)) {
                     Some(c) => {
                         out.push(c);
                         false
@@ -708,19 +772,35 @@ impl App {
 
     // ---- keyboard shortcuts --------------------------------------------------------
 
-    /// The keys in force: the defaults, with settings "keys" replacing them per command.
+    /// The keys in force: the defaults (on a Mac with ⌘ for their Ctrl),
+    /// with settings "keys" replacing them per command, read as written.
     pub fn rebuild_keys(&mut self) {
-        let parse = |l: &[String]| l.iter().filter_map(|k| crate::keys::Shortcut::parse(k)).collect::<Vec<_>>();
-        self.keymap = COMMANDS
-            .iter()
-            .map(|(c, id, _, defaults)| {
-                let keys = match self.settings.keys.get(*id) {
-                    Some(l) => parse(l),
-                    None => parse(&defaults.iter().map(|d| d.to_string()).collect::<Vec<_>>()),
-                };
-                (*c, keys)
-            })
-            .collect();
+        let parse = |k: &str| crate::keys::Shortcut::parse(k);
+        self.keymap.clear();
+        self.key_passes.clear();
+        for (c, id, _, defaults) in COMMANDS {
+            let binds: Vec<(crate::keys::Shortcut, KeyPass)> = match self.settings.keys.get(*id) {
+                Some(l) => l.keys().iter().filter_map(|(k, p)| parse(k).map(|s| (s, *p))).collect(),
+                None => defaults
+                    .iter()
+                    .filter_map(|d| parse(d).map(|s| (s, default_pass(id, d))))
+                    .map(|(s, p)| if crate::app::MAC_KEYS && s.ctrl { (s.on_mac(), KeyPass::Weft) } else { (s, p) })
+                    .collect(),
+            };
+            self.key_passes.extend(binds.iter().filter(|(_, p)| *p != KeyPass::Weft).map(|(s, p)| (*c, *s, *p)));
+            self.keymap.push((*c, binds.into_iter().map(|(s, _)| s).collect()));
+        }
+        self.key_pass = self.key_passes.iter().map(|(_, s, p)| (*p, vec![*s])).collect();
+    }
+
+    /// Who gets this key press in a terminal, by the command it is a key of.
+    pub fn key_to_app(&self, key: Key, m: Modifiers, full_screen: bool) -> bool {
+        key_to_app(&self.key_pass, key, m, full_screen)
+    }
+
+    /// Who gets a command's key in a terminal (weft unless said).
+    pub fn pass_of(&self, c: Cmd, k: &crate::keys::Shortcut) -> KeyPass {
+        self.key_passes.iter().find(|(x, s, _)| *x == c && s == k).map(|(_, _, p)| *p).unwrap_or(KeyPass::Weft)
     }
 
     /// A command's keys as shown in menus: "Ctrl+= / Ctrl+Plus".
@@ -755,23 +835,24 @@ impl App {
         if key == Key::Escape && !m.any() {
             return;
         }
-        let sc = crate::keys::Shortcut { ctrl: m.ctrl || m.command, shift: m.shift, alt: m.alt, key };
+        let sc = crate::keys::Shortcut { ctrl: m.ctrl, cmd: m.mac_cmd, shift: m.shift, alt: m.alt, key };
         let mut list = self.bindings_of(id);
-        if !list.contains(&sc.label()) {
-            list.push(sc.label());
+        if !list.iter().any(|(k, _)| *k == sc.label()) {
+            list.push((sc.label(), KeyPass::Weft));
         }
         self.set_bindings(id, Some(list));
     }
 
-    fn bindings_of(&self, id: &str) -> Vec<String> {
-        let c = COMMANDS.iter().find(|c| c.1 == id).map(|c| c.0);
-        self.keymap.iter().find(|k| Some(k.0) == c).map(|k| k.1.iter().map(|s| s.label()).collect()).unwrap_or_default()
+    /// A command's keys now, each with who gets it in a terminal.
+    fn bindings_of(&self, id: &str) -> Vec<(String, KeyPass)> {
+        let Some(c) = COMMANDS.iter().find(|c| c.1 == id).map(|c| c.0) else { return Vec::new() };
+        self.keymap.iter().find(|k| k.0 == c).map(|k| k.1.iter().map(|s| (s.label(), self.pass_of(c, s))).collect()).unwrap_or_default()
     }
 
     /// New keys for a command (None: back to its defaults), kept in settings.
-    fn set_bindings(&mut self, id: &str, keys: Option<Vec<String>>) {
+    fn set_bindings(&mut self, id: &str, keys: Option<Vec<(String, KeyPass)>>) {
         match keys {
-            Some(k) => self.settings.keys.insert(id.to_string(), k),
+            Some(k) => self.settings.keys.insert(id.to_string(), crate::app::KeyList::of(k)),
             None => self.settings.keys.remove(id),
         };
         self.rebuild_keys();
@@ -2161,7 +2242,7 @@ impl App {
                 uses.entry(k.label()).or_default().push(label);
             }
         }
-        let mut change: Option<(&'static str, Option<Vec<String>>)> = None;
+        let mut change: Option<(&'static str, Option<Binds>)> = None;
         let mut reset_all = false;
         let q = w.query.to_lowercase();
         let tf = find::TextFilter::new(&w.query);
@@ -2182,7 +2263,7 @@ impl App {
                     let label = if clash_n > 0 { label.color(theme::error()) } else { label };
                     ui.toggle_value(&mut w.clashes_only, label).on_hover_text("only the commands sharing a key with another");
                 });
-                ui.label(RichText::new("+ then press the keys · click a key to remove it · bound keys never reach the terminal").size(11.0).color(theme::text_faint()));
+                ui.label(RichText::new("+ then press the keys · click a key to remove it · the word by a key: who gets it in a terminal (click: weft → program → auto)").size(11.0).color(theme::text_faint()));
             });
             ui.add_space(2.0);
             ui.separator();
@@ -2204,7 +2285,7 @@ impl App {
                     ui.add_space(2.0);
                     for (cmd, id, label, defaults) in rows {
                         stripe = !stripe;
-                        let keys = self.keymap_labels(*cmd);
+                        let binds = self.bindings_of(id);
                         let custom = self.settings.keys.contains_key(*id);
                         let capturing = w.capture == Some(*id);
                         // One line per command: its name on the left; on the
@@ -2238,14 +2319,21 @@ impl App {
                         } else if icons::button(&mut right, Icon::Plus, "add a key: click, then press it").clicked() {
                             w.capture = Some(id);
                         }
-                        if keys.is_empty() && !capturing {
+                        if binds.is_empty() && !capturing {
                             right.label(RichText::new("no key").size(11.5).italics().color(theme::text_faint()));
                         }
-                        for k in keys.iter().rev() {
+                        for (k, pass) in binds.iter().rev() {
+                            // Who gets it in a terminal: click for the next.
+                            let cmd_key = crate::keys::Shortcut::parse(k).is_some_and(|s| s.cmd);
+                            let word = RichText::new(pass.name()).size(10.5).color(if *pass == KeyPass::Weft { theme::text_faint() } else { theme::accent() });
+                            let tip = if cmd_key { "in a terminal: weft's (a terminal has no ⌘ key: it cannot be sent there)".to_string() } else { pass_said(*cmd, *pass, label) };
+                            if right.add_enabled(!cmd_key, egui::Button::new(word).small().frame(false)).on_hover_text(tip).on_disabled_hover_text("a terminal has no ⌘ key: it cannot be sent there").clicked() {
+                                let next = KeyPass::ALL[(KeyPass::ALL.iter().position(|x| x == pass).unwrap_or(0) + 1) % KeyPass::ALL.len()];
+                                change = Some((id, Some(binds.iter().map(|(x, p)| (x.clone(), if x == k { next } else { *p })).collect())));
+                            }
                             let others: Vec<&str> = uses.get(k).map(|v| v.iter().copied().filter(|x| x != label).collect()).unwrap_or_default();
                             if key_chip(&mut right, k, !others.is_empty(), &others).clicked() {
-                                let rest: Vec<String> = keys.iter().filter(|x| *x != k).cloned().collect();
-                                change = Some((id, Some(rest)));
+                                change = Some((id, Some(binds.iter().filter(|(x, _)| x != k).cloned().collect())));
                             }
                         }
                         // The name gets what the right side left.
@@ -2261,6 +2349,8 @@ impl App {
                         }
                     }
                 }
+                ui.add_space(10.0);
+                ui.label(RichText::new(TERM_KEYS_ALWAYS).size(11.0).color(theme::text_faint()));
             });
         });
         if reset_all {
@@ -4854,6 +4944,8 @@ fn group(c: Cmd) -> &'static str {
         Cmd::Composer
         | Cmd::Find
         | Cmd::CopyMode
+        | Cmd::Copy
+        | Cmd::Paste
         | Cmd::PrevBlock
         | Cmd::NextBlock
         | Cmd::FoldAll

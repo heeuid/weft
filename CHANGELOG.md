@@ -5,6 +5,52 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## 0.13.3
+
+Added
+- **Each of weft's keys says who gets it in a terminal: weft, the
+  program, or auto** (Keyboard shortcuts…: the word by each key, click
+  for the next; settings `"keys"`). `weft` does what the key is for,
+  `program` gives it to the program there (a weft key such as
+  `Ctrl+Shift+T` then reaches it and its command does not run), `auto`
+  gives it to a full-screen program (vim, less, htop) and keeps it for
+  weft at a prompt. Copy and Paste are commands like the others now, so
+  their keys can be changed too (a paste key with no text of its own,
+  F5, asks the clipboard); paste's Ctrl+V is `auto` (as in 0.13.1), the
+  rest `weft`. Settings keep what was changed:
+  `"keys": {"paste": {"Ctrl+V": "program", "Ctrl+Shift+V": "weft"}}`; a
+  plain list (`["Ctrl+T"]`, as before) is all weft's.
+- **A program over ssh can read the clipboard, when you say so**
+  (OSC 52 "?": Neovim's `"+p`). weft asks each time: Enter gives what is
+  copied now, Esc gives nothing (an empty answer, so the program does not
+  wait). What is copied can be a password, and such an ask can come in
+  any output shown, so it is never given unasked: while it is asked no
+  key reaches a terminal, Enter (or the button) counts only after the
+  question has been in view a moment with nothing typed and weft in
+  front, a program refused is refused again for 10 s without asking, and
+  a paste you make with the keys while weft waits for the clipboard is
+  yours. It was not answered at
+  all before (the program waited). Copying from there (`"+y`) is as it
+  was: straight to this PC's clipboard, with a note.
+- **On a Mac weft's keys are ⌘ keys** (⌘⇧T, ⌘C, ⌘V…) and Ctrl is the
+  program's, as in every Mac terminal: Ctrl and ⌘ are two keys now (they
+  were taken as one). Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+Space stay Ctrl
+  (⌘Tab and ⌘Space are the system's). Only weft's own defaults change,
+  in memory; keys in settings.json are read as written ("Cmd+T" can be
+  written too). A key recorded on a Mac before was saved as "Ctrl+…"
+  whichever was pressed: it is Ctrl now; record it again for ⌘.
+  ⌘X no longer sends ^X to the program.
+
+Fixed
+- **A port of this PC you may not open can be opened with sudo** (Linux,
+  macOS: your user not in the port's group, dialout or uucp). It only
+  said so; now the bridge opens it here as on a remote host: it says why
+  and how to be let in for good, and asks "Open it with sudo now?" (the
+  password asked in the tab; weft keeps none, and the log keeps what was
+  typed only once the port is open). Windows: a port refused is still
+  said to be in use by another program, and that some need weft run as
+  administrator.
+
 ## 0.13.2
 
 Fixed

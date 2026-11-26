@@ -122,6 +122,9 @@ impl Row {
 pub enum TermEvent {
     Bell,
     Clipboard(String),
+    /// A program asks for this PC's clipboard (OSC 52 "?"): the target it
+    /// named ("c"), and whether it ended the ask with BEL (the reply does).
+    ClipboardRead { target: String, bell: bool },
     Notify(String),
     CwdChanged,
     /// A guessed command block ended (no integration): the app may look up
@@ -1756,7 +1759,7 @@ impl Perform for Term {
         }
     }
 
-    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
+    fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
         let Some(code) = params.first() else { return };
         let arg = |i: usize| params.get(i).map(|p| String::from_utf8_lossy(p).into_owned()).unwrap_or_default();
         let rest = || {
@@ -1767,7 +1770,9 @@ impl Perform for Term {
             b"7" => self.osc7(&rest()),
             b"52" => {
                 let data = arg(2);
-                if data != "?" {
+                if data == "?" {
+                    self.events.push(TermEvent::ClipboardRead { target: arg(1), bell: bell_terminated });
+                } else {
                     if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data.trim()) {
                         self.events.push(TermEvent::Clipboard(String::from_utf8_lossy(&bytes).into_owned()));
                     }
@@ -2467,6 +2472,29 @@ mod tests {
         run(&mut t, "\x1bP+q4d73;5a5a\x1b\\");
         let r = String::from_utf8(t.replies.clone()).unwrap();
         assert_eq!(r, format!("\x1bP1+r4D73={}\x1b\\\x1bP0+r5A5A\x1b\\", hex_encode(b"\x1b]52;%p1%s;%p2%s\x07")));
+    }
+
+    #[test]
+    fn a_clipboard_write_is_taken() {
+        use base64::Engine;
+        let copied = |s: &str| {
+            let mut t = Term::new(40, 3);
+            run(&mut t, s);
+            t.events.iter().filter_map(|e| match e { TermEvent::Clipboard(c) => Some(c.clone()), _ => None }).collect::<Vec<_>>()
+        };
+        // vim / tmux end it with BEL, others with ST; "c" or no target.
+        assert_eq!(copied("\x1b]52;c;aGVsbG8=\x07"), ["hello"]);
+        assert_eq!(copied("\x1b]52;;aGVsbG8=\x1b\\"), ["hello"]);
+        // A long one (vte keeps an OSC whole), Korean in it.
+        let long = "가나다 line\n".repeat(2000);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&long);
+        assert_eq!(copied(&format!("\x1b]52;c;{b64}\x07")), [long]);
+        // A read ("?") is asked of the app, not answered here.
+        assert!(copied("\x1b]52;c;?\x07").is_empty());
+        let mut t = Term::new(40, 3);
+        run(&mut t, "\x1b]52;c;?\x1b\\");
+        assert!(matches!(&t.events[..], [TermEvent::ClipboardRead { target, bell: false }] if target == "c"));
+        assert!(t.replies.is_empty(), "nothing sent back by itself");
     }
 
     #[test]

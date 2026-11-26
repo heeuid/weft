@@ -32,7 +32,7 @@ pub fn features(ko: bool) -> &'static [(&'static str, &'static str)] {
 
 const KEYS_KO: &[(&str, &str)] = &[
     ("Ctrl+C", "선택한 글자 복사 (선택이 없으면 ^C로 중단)"),
-    ("Ctrl+V", "붙여넣기 (bracketed paste). vim·nano 같은 전체 화면 프로그램 안에서는 그 프로그램의 키(^V)로 가고, 붙여넣기는 Ctrl+Shift+V나 Shift+Insert"),
+    ("Ctrl+V", "붙여넣기 (bracketed paste). vim·nano 같은 전체 화면 프로그램 안에서는 그 프로그램의 키(^V)로 가고, 붙여넣기는 Ctrl+Shift+V나 Shift+Insert. 누가 받을지는 Keyboard shortcuts…에서 키 옆의 weft·program·auto. Mac은 ⌘V가 붙여넣기, Ctrl+V는 프로그램에"),
     ("Ctrl+S", "에디터: 파일 저장"),
     ("Ctrl+F / Ctrl+H", "에디터: 찾기 / 바꾸기 (text·fuzzy·glob·regex, 바꾸기는 text·regex, Aa 대소문자, Enter·F3 다음, Shift+Enter·Shift+F3 이전, Replace 하나 / All 전부, Esc 닫기)"),
     ("Ctrl+클릭", "경로(src/main.rs:12 포함)는 에디터로, URL은 브라우저로"),
@@ -50,7 +50,7 @@ const KEYS_KO: &[(&str, &str)] = &[
 
 const KEYS_EN: &[(&str, &str)] = &[
     ("Ctrl+C", "copy the selected text (with nothing selected, ^C: interrupt)"),
-    ("Ctrl+V", "paste (bracketed paste). In a full-screen program (vim, nano) it is that program's key (^V); paste there with Ctrl+Shift+V or Shift+Insert"),
+    ("Ctrl+V", "paste (bracketed paste). In a full-screen program (vim, nano) it is that program's key (^V); paste there with Ctrl+Shift+V or Shift+Insert. Who gets it: the word by the key in Keyboard shortcuts… (weft, program, auto). On a Mac ⌘V pastes and Ctrl+V is the program's"),
     ("Ctrl+S", "editor: save the file"),
     ("Ctrl+F / Ctrl+H", "editor: find / replace (text·fuzzy·glob·regex, replace in text·regex, Aa for case, Enter·F3 next, Shift+Enter·Shift+F3 previous, Replace one / All, Esc closes)"),
     ("Ctrl+click", "a path (src/main.rs:12 too) opens in the editor, a URL in the browser"),
@@ -146,7 +146,8 @@ const FEATURES_KO: &[(&str, &str)] = &[
         "마우스를 쓰는 앱",
         "nvim(mouse=a), vim, htop, tmux처럼 마우스를 요청한 앱에서는 드래그·우클릭이 앱으로 갑니다. \
          Shift를 누르면 weft 선택 / weft 메뉴입니다. 다른 곳에서는 Shift가 있든 없든 weft 것입니다. \
-         ssh 너머 Neovim 0.10+에서 \"+y 하면 이 컴퓨터 클립보드로 복사됩니다(OSC 52).",
+         ssh 너머 Neovim 0.10+에서 \"+y 하면 이 컴퓨터 클립보드로 복사됩니다(OSC 52). \
+         \"+p처럼 원격 프로그램이 클립보드를 읽으려 하면 매번 묻습니다(Enter 주기, Esc 안 주기).",
     ),
     (
         "레이아웃과 모양",
@@ -258,7 +259,7 @@ const FEATURES_EN: &[(&str, &str)] = &[
         "Apps that use the mouse",
         "In an app that asks for the mouse (nvim with mouse=a, vim, htop, tmux), drags and right-clicks go to the app; with Shift they are \
          weft's selection / weft's menu. Elsewhere they are weft's, Shift or not. In Neovim 0.10+ over ssh, \"+y copies to this computer's \
-         clipboard (OSC 52).",
+         clipboard (OSC 52). A program there reading the clipboard (\"+p) is asked of you each time: Enter gives it, Esc does not.",
     ),
     (
         "Layout and looks",
