@@ -30,6 +30,12 @@ pub fn host_color(host: &str) -> Color32 {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Cmd {
     LocalShell(crate::host::LocalShell),
+    /// Git: the Git tab; the next / previous change in the diff shown; a
+    /// commit of the message being written (taken in its field only).
+    GitView,
+    NextChange,
+    PrevChange,
+    GitCommit,
     CursorStyle,
     MarkdownBreaks,
     NewTab,
@@ -143,6 +149,10 @@ const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::FocusDown, "focus_down", "Focus the pane below (split)", &["Alt+Down"]),
     (Cmd::Composer, "composer", "Open composer (GUI command line)", &["Ctrl+Space"]),
     (Cmd::Find, "find", "Find in scrollback", &["Ctrl+Shift+F"]),
+    (Cmd::GitView, "git", "Git: the changes, to stage and commit (the Git tab)", &["Ctrl+Shift+G"]),
+    (Cmd::NextChange, "next_change", "Git: the next change in the diff shown", &["F7", "Alt+F5"]),
+    (Cmd::PrevChange, "prev_change", "Git: the previous change in the diff shown", &["Shift+F7", "Shift+Alt+F5"]),
+    (Cmd::GitCommit, "git_commit", "Git: commit what is staged (in the commit message)", &["Ctrl+Enter"]),
     (Cmd::Copy, "copy", "Copy the selection (in a terminal; nothing selected, Ctrl+C is ^C there)", &["Ctrl+C", "Ctrl+Shift+C"]),
     (Cmd::Paste, "paste", "Paste into the terminal (bracketed paste)", &["Ctrl+V", "Ctrl+Shift+V", "Shift+Insert"]),
     (Cmd::CopyMode, "copy_mode", "Copy mode: select with the keyboard (vim keys; again to leave)", &["Ctrl+Shift+X"]),
@@ -349,10 +359,14 @@ type Binds = Vec<(String, KeyPass)>;
 /// Who gets a default key in a terminal: weft, but Ctrl+V's paste is a
 /// full-screen program's there (vim's block selection; 0.13.1).
 fn default_pass(id: &str, key: &str) -> KeyPass {
-    if id == "paste" && key == "Ctrl+V" {
-        KeyPass::Auto
-    } else {
-        KeyPass::Weft
+    match id {
+        "paste" if key == "Ctrl+V" => KeyPass::Auto,
+        // A diff's keys are the program's in a terminal: F7 is mc's new
+        // folder, Alt+F5 another's.
+        "next_change" | "prev_change" => KeyPass::Program,
+        // Taken in the commit message only (Ctrl+Enter is the program's).
+        "git_commit" => KeyPass::Program,
+        _ => KeyPass::Weft,
     }
 }
 
@@ -444,6 +458,20 @@ impl App {
             }
             Cmd::Zoom => self.toggle_zoom(),
             Cmd::Sidebar => self.settings.sidebar = !self.settings.sidebar,
+            Cmd::GitView => {
+                self.settings.sidebar = true;
+                self.side.tab = SideTab::Git;
+            }
+            Cmd::NextChange => self.step_change(1),
+            Cmd::PrevChange => self.step_change(-1),
+            // Its key is taken in the commit message (gitui); from a menu,
+            // the message to write it in.
+            Cmd::GitCommit => {
+                self.settings.sidebar = true;
+                self.side.tab = SideTab::Git;
+                self.git.section = crate::gitlog_ui::Section::Changes;
+                self.git.focus_message = true;
+            }
             Cmd::Restart => self.restart(),
             Cmd::Graphics => self.graphics_window = Some(if self.settings.renderer.is_empty() { "auto".into() } else { self.settings.renderer.clone() }),
             Cmd::Serial => self.open_serial_dialog(),
@@ -667,7 +695,7 @@ impl App {
     /// shell gets no Esc for it. (A key being bound has taken its Esc by
     /// now: that cancels the binding, not the window.)
     pub fn escape_closes_windows(&mut self, ctx: &egui::Context) {
-        let windows = [self.display_test.is_some(), self.serial_dialog.is_some(), self.font_menu.is_some(), self.memo_picker, self.keys_window.is_some(), self.records_window.is_some(), self.help.is_some(), self.serial_log.is_some(), self.python_window.is_some(), self.graphics_window.is_some(), self.shells_window.is_some(), self.settings_window.is_some()];
+        let windows = [self.display_test.is_some(), self.serial_dialog.is_some(), self.font_menu.is_some(), self.memo_picker, self.keys_window.is_some(), self.records_window.is_some(), self.help.is_some(), self.serial_log.is_some(), self.python_window.is_some(), self.graphics_window.is_some(), self.shells_window.is_some(), self.settings_window.is_some(), self.git.naming.is_some()];
         let now = windows.iter().enumerate().fold(0u32, |m, (i, open)| m | ((*open as u32) << i));
         // One that has just opened takes the keyboard from the terminal;
         // a click in a terminal gives it back, and Esc is then the shell's
@@ -715,7 +743,7 @@ impl App {
             return;
         }
         // One at a time, the smaller ones (opened from the others) first.
-        if self.display_test.take().is_some() || self.serial_dialog.take().is_some() || self.font_menu.take().is_some() || std::mem::take(&mut self.memo_picker) || self.keys_window.take().is_some() || self.records_window.take().is_some() || self.serial_log.take().is_some() || self.python_window.take().is_some() || self.graphics_window.take().is_some() || self.shells_window.take().is_some() {
+        if self.display_test.take().is_some() || self.serial_dialog.take().is_some() || self.font_menu.take().is_some() || std::mem::take(&mut self.memo_picker) || self.keys_window.take().is_some() || self.records_window.take().is_some() || self.serial_log.take().is_some() || self.python_window.take().is_some() || self.graphics_window.take().is_some() || self.shells_window.take().is_some() || self.git.naming.take().is_some() {
         } else if self.settings_window.is_some() {
             if !editing && self.settings_window.take().is_some_and(|w| w.unsaved) {
                 self.save_settings();
@@ -739,7 +767,7 @@ impl App {
         let multi = self.pane_rects.len() > 1;
         // Copy and paste are done by the terminal with the keyboard (its
         // selection, the text pasted: ui_term), elsewhere by the field.
-        let usable = |c: Cmd| !matches!(c, Cmd::Copy | Cmd::Paste) && (multi || !matches!(c, Cmd::FocusLeft | Cmd::FocusRight | Cmd::FocusUp | Cmd::FocusDown | Cmd::Resize(..)));
+        let usable = |c: Cmd| !matches!(c, Cmd::Copy | Cmd::Paste | Cmd::GitCommit) && (multi || !matches!(c, Cmd::FocusLeft | Cmd::FocusRight | Cmd::FocusUp | Cmd::FocusDown | Cmd::Resize(..)));
         // A bound key runs its command and never reaches the terminal.
         let keymap = &self.keymap;
         // In a text field (the editor, a search box) its own keys win: Ctrl+
@@ -1463,7 +1491,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 2.0;
             self.dock_grip(ui);
             self.panel_buttons(ui);
-            const TABS: [(SideTab, &str); 5] = [(SideTab::Files, "Files"), (SideTab::Blocks, "Commands"), (SideTab::History, "History"), (SideTab::Search, "Search"), (SideTab::Procs, "Procs")];
+            const TABS: [(SideTab, &str); 6] = [(SideTab::Files, "Files"), (SideTab::Git, "Git"), (SideTab::Blocks, "Commands"), (SideTab::History, "History"), (SideTab::Search, "Search"), (SideTab::Procs, "Procs")];
             // A narrow panel shows the tabs that fit (the open one always) and
             // the rest under ».
             let pad = ui.spacing().button_padding.x * 2.0 + ui.spacing().item_spacing.x;
@@ -1501,6 +1529,7 @@ impl App {
             SideTab::History => self.ui_history(ui),
             SideTab::Search => self.ui_grep(ui),
             SideTab::Procs => self.ui_procs(ui),
+            SideTab::Git => self.ui_git(ui),
         }
     }
 
@@ -1549,6 +1578,8 @@ impl App {
                     for k in keys {
                         self.dir_cache.remove(&k);
                     }
+                    // Work trees made or gone meanwhile: asked again.
+                    self.git_forget(&h);
                     self.side.root = Some((h.clone(), dir.clone()));
                     self.actions.push(Action::ListDir(h, dir));
                 }
@@ -1737,6 +1768,25 @@ impl App {
                 ui.label(RichText::new("empty").color(theme::text_faint()));
             }
             let send_to = self.send_targets(&host);
+            // git's word on each row: what changed (a folder: something in it).
+            let git = self.git_status_at(&host, &root);
+            // The branch, and how much changed: a click shows the changes.
+            if let Some(st) = git.as_ref().map(|g| g.status.clone()) {
+                let branch = st.branch.clone().unwrap_or_else(|| "no branch".into());
+                let mut line = format!("\u{e0a0} {branch}");
+                if st.ahead > 0 || st.behind > 0 {
+                    line.push_str(&format!("  ↑{} ↓{}", st.ahead, st.behind));
+                }
+                line.push_str(&match st.changed() {
+                    0 => "  · nothing changed".to_string(),
+                    1 => "  · 1 change".to_string(),
+                    n => format!("  · {n} changes"),
+                });
+                let r = ui.add(egui::Label::new(RichText::new(line).size(11.5).color(theme::text_dim())).sense(Sense::click()));
+                if r.on_hover_text("git: the changes, to look at, stage and commit (the Git tab)").clicked() {
+                    self.side.tab = SideTab::Git;
+                }
+            }
             // The rows in order, for a Shift+click's range and a box's rows.
             let order: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
             let mods = ui.input(|i| i.modifiers);
@@ -1790,13 +1840,27 @@ impl App {
                     icons::paint(p, egui::Rect::from_min_size(pos2(x, rect.top() + 5.0), vec2(12.0, 12.0)), if r.open { Icon::ChevronDown } else { Icon::ChevronRight }, theme::text_faint());
                 }
                 icons::paint(p, egui::Rect::from_min_size(pos2(x + 14.0, rect.top() + 3.0), vec2(16.0, 16.0)), if r.dir { Icon::Folder } else { Icon::File }, if r.dir { theme::ansi(4) } else { theme::text_faint() });
-                let name_col = if r.dir { theme::text() } else { theme::text_dim() };
+                let mark = git.as_ref().and_then(|g| g.mark(&r.path, r.dir));
+                let name_col = match mark {
+                    Some(m) if m != '•' => crate::gitui::mark_color(m),
+                    _ if r.dir => theme::text(),
+                    _ => theme::text_dim(),
+                };
                 let label = if r.link { format!("{} ↪", r.name) } else { r.name.clone() };
                 let mut name_end = rect.right() - 6.0;
                 if !r.dir {
                     let size = human_size(r.size);
                     name_end -= text_width(p, &size, FontId::proportional(11.0)) + 8.0;
                     p.text(pos2(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, size, FontId::proportional(11.0), theme::text_faint());
+                }
+                // git's letter, left of the size.
+                if let Some(m) = mark {
+                    let w = 14.0;
+                    p.text(pos2(name_end - w / 2.0, rect.center().y), Align2::CENTER_CENTER, m.to_string(), FontId::monospace(11.5), crate::gitui::mark_color(m));
+                    name_end -= w + 2.0;
+                    if resp.hovered() {
+                        resp.clone().on_hover_text(format!("git: {}", crate::gitui::mark_meaning(m)));
+                    }
                 }
                 text_fit(p, pos2(x + 34.0, rect.center().y), &label, FontId::proportional(13.0), name_col, name_end - (x + 34.0));
                 // One click selects (and expands folders); opening a file takes a
@@ -3819,13 +3883,24 @@ impl App {
                 let n = self.editor.files.len();
                 for (i, f) in self.editor.files.iter().enumerate() {
                     let memo = f.host == "local" && f.path.starts_with(&memo_dir);
-                    let name = if memo { memo_title(&f.text) } else { f.path.rsplit('/').next().unwrap_or(&f.path).to_string() };
+                    let name = if memo {
+                        memo_title(&f.text)
+                    } else if let Some(d) = &f.diff {
+                        // A diff's tab: Δ and its file's name (all of it on hover).
+                        d.spec.label()
+                    } else {
+                        f.path.rsplit('/').next().unwrap_or(&f.path).to_string()
+                    };
                     let sel = i == self.editor.active;
                     // Memos save themselves, so no unsaved dot for them.
                     let name = weft_core::shown(&name).into_owned();
                     let label = RichText::new(if f.dirty && !memo { format!("● {name}") } else { name }).size(12.5).color(if f.outdated.is_some() { theme::warn() } else if sel { theme::text() } else { theme::text_dim() });
                     let label = if memo { label.italics() } else { label };
-                    let r = ui.selectable_label(sel, label).on_hover_text(format!("{}:{}", f.host, f.path));
+                    let tip = match &f.diff {
+                        Some(d) => format!("{}:{}  {}", f.host, d.top, d.spec.title()),
+                        None => format!("{}:{}", f.host, f.path),
+                    };
+                    let r = ui.selectable_label(sel, label).on_hover_text(tip);
                     if r.clicked() {
                         self.editor.active = i;
                     }
@@ -3851,6 +3926,11 @@ impl App {
             }
         }
         let idx = self.editor.active;
+        // A diff's tab: the review view (crate::diffview), not a file.
+        if self.editor.files[idx].diff.is_some() {
+            self.ui_diff(ui, idx);
+            return;
+        }
         // Toolbar.
         let mut save = false;
         let mut reload = false;
@@ -5034,7 +5114,7 @@ fn hit_menu(ui: &mut Ui, path: &str, line: Option<(usize, &str)>, can_cd: bool, 
 }
 
 /// Command groups, in the order the menu and help show them.
-const GROUPS: [&str; 6] = ["Tabs and panes", "Terminal", "Panels, files and memos", "Look", "Privacy, settings and keys", "Help"];
+const GROUPS: [&str; 7] = ["Tabs and panes", "Terminal", "Panels, files and memos", "Git", "Look", "Privacy, settings and keys", "Help"];
 
 fn group(c: Cmd) -> &'static str {
     match c {
@@ -5055,7 +5135,7 @@ fn group(c: Cmd) -> &'static str {
         | Cmd::FocusRight
         | Cmd::FocusUp
         | Cmd::FocusDown
-        | Cmd::Resize(..) => GROUPS[0],
+        | Cmd::Resize(..) => "Tabs and panes",
         Cmd::Composer
         | Cmd::Find
         | Cmd::CopyMode
@@ -5068,8 +5148,9 @@ fn group(c: Cmd) -> &'static str {
         | Cmd::ClearScrollback
         | Cmd::Reconnect
         | Cmd::CursorStyle
-        | Cmd::LocalShell(_) => GROUPS[1],
-        Cmd::Sidebar | Cmd::Editor | Cmd::PanelSplit(..) | Cmd::Hidden | Cmd::History | Cmd::NewMemo | Cmd::Memos | Cmd::OpenMemo => GROUPS[2],
+        | Cmd::LocalShell(_) => "Terminal",
+        Cmd::Sidebar | Cmd::Editor | Cmd::PanelSplit(..) | Cmd::Hidden | Cmd::History | Cmd::NewMemo | Cmd::Memos | Cmd::OpenMemo => "Panels, files and memos",
+        Cmd::GitView | Cmd::NextChange | Cmd::PrevChange | Cmd::GitCommit => "Git",
         Cmd::FontUp
         | Cmd::FontDown
         | Cmd::FontReset
@@ -5080,9 +5161,9 @@ fn group(c: Cmd) -> &'static str {
         | Cmd::ThemeSystem
         | Cmd::Theme(_)
         | Cmd::Fonts
-        | Cmd::MarkdownBreaks => GROUPS[3],
-        Cmd::Records | Cmd::Settings | Cmd::SettingsWindow | Cmd::RemotePython | Cmd::Shells | Cmd::Graphics | Cmd::AgentLog | Cmd::Keys | Cmd::Restart | Cmd::ConfirmUnsaved | Cmd::ConfirmRunning => GROUPS[4],
-        Cmd::Help | Cmd::Features | Cmd::Palette | Cmd::About | Cmd::DisplayTest | Cmd::Trace => GROUPS[5],
+        | Cmd::MarkdownBreaks => "Look",
+        Cmd::Records | Cmd::Settings | Cmd::SettingsWindow | Cmd::RemotePython | Cmd::Shells | Cmd::Graphics | Cmd::AgentLog | Cmd::Keys | Cmd::Restart | Cmd::ConfirmUnsaved | Cmd::ConfirmRunning => "Privacy, settings and keys",
+        Cmd::Help | Cmd::Features | Cmd::Palette | Cmd::About | Cmd::DisplayTest | Cmd::Trace => "Help",
     }
 }
 
@@ -5661,6 +5742,19 @@ fn close_menu(ui: &mut Ui, at: usize, n: usize) -> Option<CloseWhich> {
 
 #[cfg(test)]
 mod tests {
+    /// Each command is in one of the menu's groups, and no group is empty
+    /// (a group added once moved another's commands under it).
+    #[test]
+    fn every_command_has_its_group() {
+        for c in super::COMMANDS {
+            assert!(super::GROUPS.contains(&super::group(c.0)), "{}: {}", c.1, super::group(c.0));
+        }
+        for g in super::GROUPS {
+            assert!(super::COMMANDS.iter().any(|c| super::group(c.0) == g), "{g} is empty");
+        }
+        assert_eq!(super::group(super::Cmd::FontUp), "Look");
+    }
+
     #[test]
     fn a_mac_gets_its_own_keys() {
         use crate::keys::Shortcut;

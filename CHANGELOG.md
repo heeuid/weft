@@ -5,6 +5,65 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## 0.14.0
+
+Added
+- **git where the files are**, on this PC and remote hosts (the agent
+  runs that host's git, no shell, paths as they are):
+  - Files marks each changed file (M modified, A added, D deleted, R
+    renamed, ? untracked, U in conflict) and a folder with changes in it
+    (•), and says the branch, how far from its upstream (↑ ↓) and how many
+    changes (a click opens the Git tab).
+  - A **Git** side tab: the changes in conflict, staged, changed and
+    untracked; a click shows a file's diff; + stages, − unstages, ↶
+    discards (pressed again within 5 s; a new file is deleted); Stage all
+    (asked again with conflicts) and Unstage all; a message and Commit.
+    Fetch, pull and push run in a terminal of that host (they may ask for
+    a password).
+  - It is asked again every few seconds while shown (a slow work tree
+    less often, none while the window is not looked at); a command of
+    ours is never shown its old state after it; a commit that waits for
+    something (a hook, a signing key) is stopped after two minutes and
+    said so; after ten seconds its buttons can be had back.
+  - A merge, rebase, git am, cherry-pick or revert in progress is said,
+    with Continue and Abort (a cherry-pick of several commits goes on to
+    the next; git never opens an editor for weft); a detached HEAD says
+    its commit.
+  - Another repository in a folder, staged, is taken back (git would add
+    a bare commit of it); a file added with -N, discarded, is untracked
+    again with its text kept; a submodule has no discard.
+  - Big diffs and long lists stay quick (only what is in sight drawn, a
+    diff read at most 4 MB and asked again only when its file changed or
+    now and then).
+- **A diff tab** for a file's change or a commit's, in the editor: a
+  preview tab a click replaces (keep open for another); inline or side
+  by side, a changed line as one (what went struck out, what came
+  marked), what changed inside a line marked, the whole file or a few
+  lines around each change, whitespace ignored or not; the next and
+  previous change; it follows the file as it changes. Only the lines in
+  sight are drawn.
+- **The Log** in the Git tab: the commit graph with branches and tags
+  (one branch or all), found by message, author, path, content added or
+  removed (-S) or hash/branch/tag; a commit's changes on a click, in a
+  tab of its own on a double-click; its menu: copy, compare with the
+  work tree or with another commit, a new branch or tag there, check out
+  (detached), cherry-pick, revert, reset soft / mixed / hard (pressed
+  twice).
+  - Its keys are in Keyboard shortcuts ("Git"), changed like the others:
+    Ctrl+Shift+G the Git tab (as VS Code); F7 / Shift+F7 (and Alt+F5 /
+    Shift+Alt+F5) the next / previous change in the diff the focused
+    editor shows, the program's in a terminal (mc's F7); Ctrl+Enter
+    (⌘Enter on a Mac) commits, in the message.
+  - The Log follows a commit, pull or checkout made in a terminal; a
+    merge's changes are against its first parent; a CRLF file shows no
+    \r; a branch or tag name git would take for an option is refused.
+  - The Changes and the Log have keys once clicked in (as lazygit): ↑ ↓,
+    PageUp PageDown, Home End show the next one's changes; Enter is a
+    double-click (the file opened, the commit in a tab of its own); Space
+    stages or unstages a file.
+  - A long history pages in growing pages (each re-walks it), with no
+    commit shown twice when one is made between pages.
+
 ## 0.13.6
 
 Fixed

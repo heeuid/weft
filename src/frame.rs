@@ -57,6 +57,7 @@ impl App {
         self.ui_serial_dialog(ctx);
         self.ui_serial_log(ctx);
         self.ui_settings_window(ctx);
+        self.ui_git_naming(ctx);
         self.ui_file_op(ctx);
         self.ui_confirm(ctx);
         self.ui_host_key(ctx);

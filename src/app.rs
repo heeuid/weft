@@ -631,6 +631,9 @@ pub struct Settings {
     /// find in a terminal's scrollback.
     #[serde(default)]
     pub search: SearchModes,
+    /// How a diff is shown (inline or side by side, …).
+    #[serde(default)]
+    pub diff: crate::diffview::DiffPrefs,
     /// Pythons tried on remote hosts, in order (host::DEFAULT_PYTHONS).
     #[serde(default = "d_pythons")]
     pub remote_python: Vec<String>,
@@ -752,7 +755,7 @@ impl Default for Settings {
                 },
             });
         }
-        Settings { font_size: d_font(), ui_scale: 1.0, profiles, sidebar: true, layout: Layout::default(), show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), session: Vec::new(), side_tabs: Default::default(), open: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, console_host: String::new(), renderer: String::new(), search: Default::default(), remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), restore_windows: d_restore() }
+        Settings { font_size: d_font(), ui_scale: 1.0, profiles, sidebar: true, layout: Layout::default(), show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), session: Vec::new(), side_tabs: Default::default(), open: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), restore_windows: d_restore() }
     }
 }
 
@@ -1500,6 +1503,7 @@ pub enum SideTab {
     History,
     Search,
     Procs,
+    Git,
 }
 
 /// The part of the side state each side panel has of its own.
@@ -1587,6 +1591,42 @@ pub struct EditorFile {
     pub bytes: Option<std::sync::Arc<Vec<u8>>>,
     pub image: crate::media::ImageState,
     pub pdf: crate::media::PdfState,
+    /// A diff's tab (crate::diffview), not a file.
+    pub diff: Option<Box<crate::diffview::DiffDoc>>,
+}
+
+impl EditorFile {
+    /// A tab for a diff: nothing to save or read again from a disk.
+    pub fn diff_tab(host: &str, title: &str, doc: crate::diffview::DiffDoc) -> EditorFile {
+        EditorFile {
+            host: host.into(),
+            path: title.into(),
+            text: String::new(),
+            dirty: false,
+            mtime: None,
+            outdated: None,
+            disk_asked: None,
+            disk_gen: 0,
+            binary: false,
+            scratch: true,
+            loading: false,
+            saving: false,
+            saving_of: None,
+            conflict: false,
+            goto: None,
+            marks: Default::default(),
+            mark_cur: None,
+            rich: false,
+            read: true,
+            saved_at: None,
+            copied_at: None,
+            error: None,
+            bytes: None,
+            image: Default::default(),
+            pdf: Default::default(),
+            diff: Some(Box::new(doc)),
+        }
+    }
 }
 
 /// How a file open in the editor differs from its file on disk.
@@ -1790,6 +1830,20 @@ pub enum Pending {
     /// An editor file's time on disk (is it still the one opened?).
     EditorStat { path: String, generation: u64 },
     List { path: String },
+    /// git: the work tree a folder is in; its state; a command of ours;
+    /// a file's diff (crate::gitui).
+    GitRoot { dir: String },
+    GitStatus { top: String },
+    GitDone { top: String, what: String },
+    /// A diff tab's diff (crate::diffview), by its id.
+    DiffDoc { id: u64, asking: u64 },
+    /// The names in a work tree's git folder: a merge, a rebase in progress.
+    GitUnderway { top: String },
+    /// The names in its rebase-apply folder (git am or a rebase), with the
+    /// git folder's.
+    GitUnderwayApply { top: String, names: Vec<String> },
+    /// A page of a work tree's log (crate::gitlog_ui), by its asking.
+    GitLog { top: String, asking: u64 },
     /// A Files widget's folder (wls), listed for it.
     WidgetFiles { pane: usize, id: String },
     Open { path: String, line: usize },
@@ -2051,6 +2105,8 @@ pub struct App {
     /// ssh's questions about a host key it has not seen, from the askpass
     /// of a connection weft gave a password to: asked here, one at a time.
     pub host_keys: Vec<weft_core::secret::HostKeyQuestion>,
+    /// Git work trees of the folders shown (crate::gitui).
+    pub git: crate::gitui::GitState,
     /// This window takes them (a process has one window; tests make many,
     /// and only the one asked of takes them there).
     pub answers_host_keys: bool,
@@ -2280,6 +2336,7 @@ impl App {
             file_op: None,
             confirm: None,
             host_keys: Vec::new(),
+            git: Default::default(),
             answers_host_keys: !cfg!(test),
             after_save: None,
             quit_confirmed: false,
@@ -3238,6 +3295,7 @@ impl App {
             outdated: None,
             disk_asked: None,
             disk_gen: 0,
+            diff: None,
             binary: false,
             scratch: false,
             loading: true,
@@ -3270,6 +3328,7 @@ impl App {
             outdated: None,
             disk_asked: None,
             disk_gen: 0,
+            diff: None,
             binary: false,
             scratch: true,
             loading: false,
@@ -3376,6 +3435,7 @@ impl App {
             outdated: None,
             disk_asked: None,
             disk_gen: 0,
+            diff: None,
             binary: false,
             scratch: false,
             loading: false,
@@ -4079,6 +4139,9 @@ impl App {
                     w.kind = WidgetKind::Files { dir: r["path"].as_str().unwrap_or("").into(), entries };
                 }
             }
+            Pending::DiffDoc { id, asking } => self.on_diff(id, asking, ok, &r, err),
+            Pending::GitLog { top, asking } => self.on_git_log(host, top, asking, ok, &r, err),
+            p @ (Pending::GitRoot { .. } | Pending::GitStatus { .. } | Pending::GitDone { .. } | Pending::GitUnderway { .. } | Pending::GitUnderwayApply { .. }) => self.on_git(host, p, ok, &r, err),
             Pending::SerialPorts { host } => {
                 if let Some(d) = self.serial_dialog.as_mut().filter(|d| d.host == host) {
                     d.ports = Some(if ok { Ok(crate::serial_ui::parse_ports(&r)) } else { Err(err) });

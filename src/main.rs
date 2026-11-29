@@ -14,10 +14,13 @@ mod copymode;
 mod display_test;
 #[cfg(test)]
 mod doccheck;
+mod diffview;
 mod dragout;
 mod help;
 mod fileops;
 mod frame;
+mod gitlog_ui;
+mod gitui;
 #[cfg(test)]
 mod testkit;
 #[cfg(test)]
