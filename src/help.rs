@@ -92,8 +92,10 @@ const FEATURES_KO: &[(&str, &str)] = &[
         "Git (사이드 패널 Git 탭)",
         "Files가 보는 폴더의 저장소를 이 PC와 원격 모두에서 보여 줍니다. Files 행의 글자: M 수정, A 추가, D 삭제, R 이름 바꿈, ? 추적 안 함, \
          U 충돌, 폴더의 • = 안에 변경 있음. Files 위 줄 = 브랜치, ↑↓ 앞섬·뒤처짐, 변경 개수(누르면 Git 탭). Git 탭: 파일 클릭 = 변경 내용, \
-         + 스테이지, − 해제, ↶ 되돌리기(5초 안에 한 번 더), 메시지를 쓰고 Commit(Ctrl+Enter). 목록을 클릭한 뒤 ↑↓ = 옮기며 보기, Enter = 열기, \
-         Space = 스테이지/해제. diff 탭: Inline / Side by side, 바뀐 줄을 한 줄로, F7 / Shift+F7 = 다음 / 이전 변경. Log: 커밋 그래프, \
+         + 스테이지, − 해제, ↶ 되돌리기(5초 안에 한 번 더), 메시지를 쓰고 Commit(Ctrl+Enter), Amend = 마지막 커밋 고치기(그 메시지가 채워짐). 목록을 클릭한 뒤 ↑↓ = 옮기며 보기, Enter = 열기, \
+         Space = 스테이지/해제. diff 탭: Inline / Side by side, 바뀐 줄을 한 줄로, F7 / Shift+F7 = 다음 / 이전 변경, @@ 줄의 버튼 = 그 hunk 스테이지·해제·되돌리기, \
+         줄 클릭(Shift+클릭 = 범위) = 고른 줄만. Blame(Files나 에디터 탭 우클릭): 줄마다 마지막으로 바꾼 커밋, 왼쪽 클릭 = 그 커밋의 변경. \
+         충돌: Git 탭의 ours / theirs = 그쪽 파일로 해결, 에디터의 충돌 막대 = 블록마다 ours / theirs / both. Log: 커밋 그래프, \
          메시지·작성자·경로·내용·해시로 찾기, Branches: 메뉴 = 보여 줄 브랜치(체크아웃한 것, 전부, 고른 것), 우클릭 = 비교·브랜치·태그·체크아웃·cherry-pick·revert·reset. \
          Branches(구역): 브랜치·원격 브랜치·태그·stash, 더블클릭 = 체크아웃, 우클릭 = 체크아웃·새 브랜치·이름 바꾸기·삭제·Log에서 보기·비교, \
          Stash changes(메시지 선택), stash 우클릭 = Apply·Pop·Drop. Ctrl+Shift+G = Git 탭. \
@@ -212,8 +214,11 @@ const FEATURES_EN: &[(&str, &str)] = &[
         "The work tree of the folder Files shows, on this PC and remote hosts. Letters on Files' rows: M modified, A added, D deleted, \
          R renamed, ? untracked, U in conflict; a folder's • = changes in it. The line above Files = the branch, ↑↓ ahead and behind, how many \
          changes (a click: the Git tab). The Git tab: click a file = its changes, + stage, − unstage, ↶ discard (again within 5 s), write a \
-         message and Commit (Ctrl+Enter). Click in a list, then ↑↓ = move and show, Enter = open, Space = stage / unstage. The diff tab: \
-         Inline / Side by side, a changed line as one, F7 / Shift+F7 = the next / previous change. The Log: the commit graph, found by \
+         message and Commit (Ctrl+Enter), Amend = change the last commit (its message filled in). Click in a list, then ↑↓ = move and show, Enter = open, Space = stage / unstage. The diff tab: \
+         Inline / Side by side, a changed line as one, F7 / Shift+F7 = the next / previous change, the @@ row's buttons = stage, unstage \
+         or discard that hunk, click a line (Shift+click: a run) = those lines alone. Blame (right-click a file in Files or its editor tab): \
+         each line's last commit, a click on its left = that commit's change. Conflicts: the Git tab's ours / theirs = that side's \
+         file, resolved; the editor's conflict bar = each block as ours, theirs or both. The Log: the commit graph, found by \
          message, author, path, content or hash; the Branches: menu = whose commits (the one checked out, all, those ticked); right-click = \
          compare, branch, tag, check out, cherry-pick, revert, reset. Branches (the section): branches, remote branches, tags, stashes; \
          double-click = check out, right-click = check out, new branch, rename, delete, show in the Log, compare; Stash changes (with a \

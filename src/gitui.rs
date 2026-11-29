@@ -158,6 +158,17 @@ pub struct GitState {
     /// The message a commit on its way was given: cleared after it only if
     /// not changed meanwhile.
     committing: Option<String>,
+    /// Amend ticked, for this work tree: the next commit changes the last
+    /// one. The message typed before (put back when unticked) and the
+    /// last commit's, filled in.
+    amend: Option<String>,
+    amend_saved: String,
+    amend_last: Option<String>,
+    /// A blame asked for, its work tree not known yet (crate::blame_ui).
+    pub blame_wanted: Option<crate::blame_ui::BlameWanted>,
+    /// A conflict's file taken from one side: staged (resolved) once that
+    /// is done (host, work tree, what, path).
+    then_add: Option<(String, String, String, String)>,
 }
 
 #[derive(Default)]
@@ -294,6 +305,41 @@ impl App {
         known.flatten()
     }
 
+    /// The work tree `dir` is in (and `dir`'s path in it), once git said:
+    /// Some(None) outside one; None while asked.
+    pub fn git_root_known(&mut self, host: &str, dir: &str) -> Option<Option<(String, String)>> {
+        if let Some(r) = self.git_root(host, dir) {
+            return Some(Some(r));
+        }
+        self.git.roots.get(&(host.to_string(), dir.trim_end_matches('/').to_string())).cloned()
+    }
+
+    /// Amend unticked: the message typed before it put back. The last
+    /// commit's, edited, is kept when nothing was typed before; else the
+    /// typed one wins (that edit said gone).
+    fn amend_off(&mut self) {
+        let saved = std::mem::take(&mut self.git.amend_saved);
+        let edited = self.git.amend_last.as_ref().is_some_and(|l| *l != self.git.message) && !self.git.message.trim().is_empty();
+        if !edited || !saved.trim().is_empty() {
+            if edited {
+                self.toast("Amend off: the message typed before it is back (the last commit's, edited, is not kept)".to_string(), crate::app::ToastKind::Info);
+            }
+            self.git.message = saved;
+        }
+        (self.git.amend, self.git.amend_last) = (None, None);
+    }
+
+    /// `dir`'s work tree asked of git again now (a blame asked for: an
+    /// old error, or "none" from before a git init, not taken as said).
+    pub fn git_root_ask_again(&mut self, host: &str, dir: &str) {
+        let key = (host.to_string(), dir.trim_end_matches('/').to_string());
+        self.git.root_errors.remove(&key);
+        if self.git.roots.get(&key).is_some_and(|r| r.is_none()) {
+            self.git.roots.remove(&key);
+        }
+        self.git.asked_roots.remove(&key);
+    }
+
     /// Why `dir`'s work tree could not be told, if it could not.
     pub fn git_root_error(&self, host: &str, dir: &str) -> Option<String> {
         self.git.root_errors.get(&(host.to_string(), dir.trim_end_matches('/').to_string())).cloned()
@@ -364,9 +410,35 @@ impl App {
 
     /// A command of ours there under way (`what`), or none now: the
     /// buttons that would start another wait meanwhile.
+    /// The last commit's message, for Amend: filled in (what was typed
+    /// kept to put back when unticked).
+    pub fn on_git_last_message(&mut self, host: &str, top: String, ok: bool, r: &Value) {
+        let _ = host;
+        if self.git.amend.as_deref() != Some(top.as_str()) || self.git.amend_last.is_some() {
+            return;
+        }
+        if ok && r["code"].as_i64() == Some(0) {
+            let last = r["out"].as_str().unwrap_or("").replace("\r\n", "\n").trim_end().to_string();
+            // (Typed on meanwhile: theirs kept.)
+            if self.git.message == self.git.amend_saved {
+                self.git.message = last.clone();
+            }
+            self.git.amend_last = Some(last);
+        } else {
+            self.git.amend = None;
+            self.toast("Amend: the last commit's message could not be read".to_string(), crate::app::ToastKind::Error);
+        }
+    }
+
     pub fn git_set_busy(&mut self, host: &str, top: &str, what: Option<&str>) {
         let repo = self.git.repos.entry((host.to_string(), top.to_string())).or_default();
         repo.busy = what.map(|w| (w.to_string(), Instant::now()));
+    }
+
+    /// A git command of ours there with `input` on its stdin (a patch for
+    /// git apply), its state and history asked again after it.
+    pub fn git_command_input(&mut self, host: &str, top: &str, what: &str, args: Vec<String>, input: String) {
+        self.git_run(host, top, what, args, Some(input));
     }
 
     /// A git command of ours there (the History's menu), its state and
@@ -418,6 +490,7 @@ impl App {
                     self.git.root_errors.insert(key.clone(), why);
                     self.git.asked_roots.insert(key, Instant::now() + Duration::from_secs(10));
                 }
+                self.blame_wanted_now();
             }
             Pending::GitStatus { top } => {
                 let key = (host.to_string(), top.clone());
@@ -453,10 +526,21 @@ impl App {
                 if let Some(repo) = self.git.repos.get_mut(&(host.to_string(), top.clone())) {
                     repo.busy = None;
                 }
-                let sent = if what == "commit" { self.git.committing.take() } else { None };
+                self.diffs_again(host, &top);
+                let sent = if what == "commit" || what == "amend" { self.git.committing.take() } else { None };
                 if ok && code == 0 {
+                    let draft = if what == "amend" {
+                        (self.git.amend, self.git.amend_last) = (None, None);
+                        std::mem::take(&mut self.git.amend_saved)
+                    } else {
+                        String::new()
+                    };
+                    if let Some((_, _, _, path)) = self.git.then_add.take_if(|(h, t, w, _)| h == host && *t == top && *w == what) {
+                        self.git_run(host, &top, &format!("resolve {path}"), vec!["add".into(), "--".into(), path], None);
+                        return;
+                    }
                     if sent.is_some_and(|m| m == self.git.message) {
-                        self.git.message.clear();
+                        self.git.message = draft;
                     }
                     // Another repository in a folder staged (git adds it as
                     // a bare commit, with a warning only): taken back.
@@ -479,7 +563,8 @@ impl App {
                     } else {
                         err
                     };
-                    let hint = if what != "commit" {
+                    self.git.then_add.take_if(|(h, t, w, _)| h == host && *t == top && *w == what);
+                    let hint = if what != "commit" && what != "amend" {
                         ""
                     } else if said.contains("No secret key") || said.contains("secret key not available") || said.contains("no default secret key") {
                         "\n(commits here are signed and git found no key for it: user.signingkey)"
@@ -591,7 +676,7 @@ impl App {
         // Long at it: waiting for something it will not get here?
         if let Some((b, since)) = busy.as_ref().filter(|(_, t)| t.elapsed() > SLOW) {
             ui.horizontal_wrapped(|ui| {
-                let why = if b == "commit" { "a signing key's passphrase window may be open, or a hook still at work" } else { "a hook may still be at work" };
+                let why = if b == "commit" || b == "amend" { "a signing key's passphrase window may be open, or a hook still at work" } else { "a hook may still be at work" };
                 ui.label(RichText::new(format!("{b}: {}s so far ({why})", since.elapsed().as_secs())).size(11.5).color(theme::warn()));
                 if ui.small_button("stop waiting").on_hover_text("the buttons back now; git still runs there until it ends (2 minutes at most), its answer said when it comes").clicked() {
                     if let Some(r) = self.git.repos.get_mut(&(host.clone(), top.clone())) {
@@ -698,12 +783,47 @@ impl App {
         ui.add(TextEdit::multiline(&mut self.git.message).id(msg_id).hint_text(format!("commit message (the first line a short summary) · {commit_label}: commit")).desired_rows(2).desired_width(f32::INFINITY));
         let mut act: Option<(String, Vec<String>, Option<String>)> = None;
         let s = |v: &[&str]| -> Vec<String> { v.iter().map(|x| x.to_string()).collect() };
+        // Amend: for this work tree only (ticked in another, it is off, the
+        // message typed before it put back).
+        if self.git.amend.as_ref().is_some_and(|t| *t != top) {
+            self.amend_off();
+        }
+        let amend = self.git.amend.as_deref() == Some(top.as_str());
+        let no_head = st.oid.is_empty() || st.oid == "(initial)";
+        let mut amend_to: Option<bool> = None;
         ui.horizontal_wrapped(|ui| {
-            let can = !staged.is_empty() && !self.git.message.trim().is_empty() && busy.is_none() && underway.is_none();
-            let tip = if underway.is_some() { "a merge or a rebase is in progress: Continue above" } else if staged.is_empty() { "nothing staged: + a file below first" } else if self.git.message.trim().is_empty() { "write a message first" } else { "commit what is staged (its key in the message: Keyboard shortcuts, git_commit)" };
-            if ui.add_enabled(can, egui::Button::new(format!("Commit {} file{}", staged.len(), if staged.len() == 1 { "" } else { "s" }))).on_hover_text(tip).on_disabled_hover_text(tip).clicked() || ctrl_enter && can {
+            let n = staged.len();
+            let can = (amend || n > 0) && !self.git.message.trim().is_empty() && busy.is_none() && underway.is_none() && !(amend && self.git.amend_last.is_none());
+            let tip = if underway.is_some() {
+                "a merge or a rebase is in progress: Continue above"
+            } else if amend && self.git.amend_last.is_none() {
+                "reading the last commit's message"
+            } else if !amend && n == 0 {
+                "nothing staged: + a file below first"
+            } else if self.git.message.trim().is_empty() {
+                "write a message first"
+            } else if amend {
+                "the last commit made again: this message, and what is staged added to it (its key in the message: Keyboard shortcuts, git_commit)"
+            } else {
+                "commit what is staged (its key in the message: Keyboard shortcuts, git_commit)"
+            };
+            let label = match (amend, n) {
+                (true, 0) => "Amend last commit".to_string(),
+                (true, n) => format!("Amend with {n} file{}", if n == 1 { "" } else { "s" }),
+                (false, n) => format!("Commit {n} file{}", if n == 1 { "" } else { "s" }),
+            };
+            if ui.add_enabled(can, egui::Button::new(label)).on_hover_text(tip).on_disabled_hover_text(tip).clicked() || ctrl_enter && can {
                 self.git.committing = Some(self.git.message.clone());
-                act = Some(("commit".into(), s(&["commit", "-F", "-"]), Some(self.git.message.clone())));
+                act = Some(if amend {
+                    ("amend".into(), s(&["commit", "--amend", "-F", "-"]), Some(self.git.message.clone()))
+                } else {
+                    ("commit".into(), s(&["commit", "-F", "-"]), Some(self.git.message.clone()))
+                });
+            }
+            let mut on = amend;
+            let amend_tip = if no_head { "no commit yet to change" } else if underway.is_some() { "a merge or a rebase is in progress" } else { "change the last commit: its message filled in here, what is staged added to it (git commit --amend)" };
+            if ui.add_enabled(amend || (!no_head && underway.is_none() && busy.is_none()), egui::Checkbox::new(&mut on, "Amend")).on_hover_text(amend_tip).on_disabled_hover_text(amend_tip).changed() {
+                amend_to = Some(on);
             }
             let free = busy.is_none();
             if (!unstaged.is_empty() || !untracked.is_empty() || !conflicts.is_empty()) && ui.add_enabled(free, egui::Button::new("Stage all").small()).on_hover_text("git add -A: every change and new file").clicked() {
@@ -720,6 +840,23 @@ impl App {
                 act = Some(("unstage all".into(), s(&["reset", "-q"]), None));
             }
         });
+        match amend_to {
+            Some(true) => {
+                self.git.amend = Some(top.clone());
+                self.git.amend_saved = self.git.message.clone();
+                self.git.amend_last = None;
+                self.request(&host, json!({"op": "git", "dir": top, "args": ["log", "-1", "--format=%B"]}), Pending::GitLastMessage { top: top.clone() });
+            }
+            Some(false) => self.amend_off(),
+            None => {}
+        }
+        // The last commit there already: made again, it is another one
+        // (a force push to put it there).
+        if amend {
+            if let Some(up) = st.upstream.as_ref().filter(|_| st.ahead == 0) {
+                ui.label(RichText::new(format!("the last commit is on {up} already: amended, pushing it needs a force push (others may have it)")).size(11.5).color(theme::warn()));
+            }
+        }
         if self.git.stage_conflicts.is_some() {
             ui.label(RichText::new(format!("{} file(s) in conflict: Stage all again takes them as resolved, markers and all", conflicts.len())).size(11.5).color(theme::warn()));
         }
@@ -867,9 +1004,28 @@ impl App {
                                 if ui.small_button("+").on_hover_text("stage it for the next commit").clicked() {
                                     act = Some((format!("stage {}", f.path), s(&["add", "-A", "--", &f.path]), None));
                                 }
-                            } else if ui.small_button("+").on_hover_text("mark it resolved (stage it as it is now)").clicked() {
-                                // (-A: one both sides deleted is staged gone.)
-                                act = Some((format!("resolve {}", f.path), s(&["add", "-A", "--", &f.path]), None));
+                            } else {
+                                if ui.small_button("+").on_hover_text("mark it resolved (stage it as it is now)").clicked() {
+                                    // (-A: one both sides deleted is staged gone.)
+                                    act = Some((format!("resolve {}", f.path), s(&["add", "-A", "--", &f.path]), None));
+                                }
+                                // The file as one side has it, resolved so. A
+                                // side that deleted it: deleted. (XY: ours, theirs.)
+                                for (word, side, gone, tip) in [
+                                    ("theirs", "--theirs", f.work == 'D' || (f.index, f.work) == ('A', 'U'), "the other side's file, resolved so (in a rebase: the commit being put on)"),
+                                    ("ours", "--ours", f.index == 'D' || (f.index, f.work) == ('U', 'A'), "this side's file, resolved so (in a rebase: the branch rebased onto)"),
+                                ] {
+                                    let tip = if gone { format!("{word} has no such file (deleted it, or the other side added it alone): deleted, resolved so") } else { tip.to_string() };
+                                    if ui.small_button(word).on_hover_text(tip).clicked() {
+                                        act = Some(if gone {
+                                            (format!("resolve {} as {word}", f.path), s(&["rm", "-q", "--", &f.path]), None)
+                                        } else {
+                                            let what = format!("use {word} for {}", f.path);
+                                            self.git.then_add = Some((host.clone(), top.clone(), what.clone(), f.path.clone()));
+                                            (what, s(&["checkout", side, "--", &f.path]), None)
+                                        });
+                                    }
+                                }
                             }
                         });
                     });

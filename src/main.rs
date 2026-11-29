@@ -6,6 +6,7 @@
 //! tools and python, and nothing is written to the remote disk.
 
 mod app;
+mod blame_ui;
 mod clipread;
 mod modal;
 mod paste_ask;

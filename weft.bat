@@ -22,6 +22,9 @@ if not errorlevel 1 (
         echo weft: the build failed, see above.
         echo       "Access is denied" on weft.exe: antivirus may be scanning the
         echo       new file; run this again in a moment.
+        echo       "Access is denied" running build_script_build: an antivirus
+        echo       blocks the programs cargo builds and runs. Let it allow this
+        echo       folder's target\ ^(or ask whoever runs it^), then run this again.
         pause
         exit /b 1
     )

@@ -35,6 +35,21 @@ pub struct Line {
     /// An added line paired with a removed one: both as one line, what
     /// stayed, went and came in order (made once, with the marks).
     pub merged: Vec<(Kind, String)>,
+    /// The line as git printed it, when `text` was cut (a patch of it
+    /// needs all of it).
+    pub full: Option<String>,
+}
+
+impl Line {
+    /// The line as git printed it: all of it, its \r too.
+    pub fn raw(&self) -> String {
+        let t = self.full.clone().unwrap_or_else(|| self.text.clone());
+        if self.cr {
+            t + "\r"
+        } else {
+            t
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -86,7 +101,7 @@ impl FileDiff {
 
 /// A path as git writes it: "a/x", or C-quoted ("\"a/x\\ty\"") when it has
 /// a quote, a backslash or a control character in it.
-fn unquote(s: &str) -> String {
+pub(crate) fn unquote(s: &str) -> String {
     let s = s.trim_end_matches('\t');
     let Some(body) = s.strip_prefix('"').and_then(|b| b.strip_suffix('"')) else { return s.to_string() };
     let mut bytes = Vec::new();
@@ -263,6 +278,105 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
     files
 }
 
+/// A path in a patch's header as git writes one: C-quoted when it has a
+/// quote, a backslash or a control character in it.
+fn quoted(prefix: &str, path: &str) -> String {
+    let p = format!("{prefix}{path}");
+    if !p.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+        return p;
+    }
+    let mut q = String::from("\"");
+    for c in p.chars() {
+        match c {
+            '"' => q.push_str("\\\""),
+            '\\' => q.push_str("\\\\"),
+            '\n' => q.push_str("\\n"),
+            '\t' => q.push_str("\\t"),
+            '\r' => q.push_str("\\r"),
+            c if c.is_control() => q.push_str(&format!("\\{:03o}", c as u32)),
+            c => q.push(c),
+        }
+    }
+    q.push('"');
+    q
+}
+
+/// A patch of a file's diff for `git apply`: of its hunks given, each
+/// with the lines picked in it (their places in the hunk; None: all its
+/// changes). `reverse`: for `git apply -R` (taking a change back:
+/// unstaging, discarding), else to apply it (staging). A line not picked
+/// stays as the file it goes to has it: applied, an added one is left out
+/// and a removed one kept (as context); reversed, an added one is kept and
+/// a removed one left out. None: nothing picked to change, or a diff no
+/// patch is made of (binary, a conflict's, a file added, deleted or
+/// renamed: whole only).
+pub fn patch(f: &FileDiff, picks: &[(usize, Option<&[usize]>)], reverse: bool) -> Option<String> {
+    if !partial_ok(f) {
+        return None;
+    }
+    let path = f.path();
+    let mut out = format!("diff --git {} {}\n--- {}\n+++ {}\n", quoted("a/", path), quoted("b/", path), quoted("a/", path), quoted("b/", path));
+    let mut any = false;
+    for (hunk, picked) in picks {
+        // A line kept as it is that has no line end, then a line after it:
+        // git would join the two (the change before it is needed too).
+        let mut kept_end = false;
+        let Some(h) = f.hunks.get(*hunk) else { continue };
+        let is_picked = |i: usize| picked.is_none_or(|p| p.contains(&i));
+        let mut body = String::new();
+        let mut changes = false;
+        let (mut old_n, mut new_n) = (0u32, 0u32);
+        for (i, l) in h.lines.iter().enumerate() {
+            let sign = match (l.kind, is_picked(i)) {
+                (Kind::Same, _) => ' ',
+                (Kind::Added, true) => '+',
+                (Kind::Removed, true) => '-',
+                // Not picked: as the side it goes to has it.
+                (Kind::Added, false) if reverse => ' ',
+                (Kind::Removed, false) if !reverse => ' ',
+                _ => continue,
+            };
+            if kept_end {
+                return None;
+            }
+            kept_end = sign == ' ' && l.no_newline;
+            match sign {
+                ' ' => (old_n, new_n) = (old_n + 1, new_n + 1),
+                '-' => (old_n, changes) = (old_n + 1, true),
+                _ => (new_n, changes) = (new_n + 1, true),
+            }
+            body.push(sign);
+            body.push_str(&l.raw());
+            body.push('\n');
+            if l.no_newline {
+                body.push_str("\\ No newline at end of file\n");
+            }
+        }
+        if !changes {
+            continue;
+        }
+        any = true;
+        // (git apply --recount reads the counts from the lines; the starts
+        // are where it looks first.)
+        let old_start = if old_n == 0 { h.old_start.saturating_sub(1) } else { h.old_start };
+        let new_start = if new_n == 0 { h.new_start.saturating_sub(1) } else { h.new_start };
+        out.push_str(&format!("@@ -{old_start},{old_n} +{new_start},{new_n} @@\n{body}"));
+    }
+    any.then_some(out)
+}
+
+/// Can a part of this file's diff be staged (or taken back)? Not a binary
+/// file's, a conflict's, nor one added, deleted or renamed (whole only).
+pub fn partial_ok(f: &FileDiff) -> bool {
+    !f.binary && !f.combined && f.status == Status::Modified && !f.hunks.is_empty() && !not_utf8(f)
+}
+
+/// A diff whose text was not UTF-8 (read with U+FFFD in its place): a
+/// patch of its lines would write that, not the file's bytes.
+pub fn not_utf8(f: &FileDiff) -> bool {
+    f.hunks.iter().any(|h| h.lines.iter().any(|l| l.text.contains('\u{FFFD}')))
+}
+
 /// "@@ -a,b +c,d @@ section" and the hunk's lines, counted by its sizes (a
 /// removed "--- x" in it is no header). How many lines it took.
 fn read_hunk(header: &str, rest: &[&str], combined: bool) -> (Hunk, usize) {
@@ -337,8 +451,9 @@ fn read_hunk(header: &str, rest: &[&str], combined: bool) -> (Hunk, usize) {
             }
         };
         let cr = text.ends_with('\r');
+        let full = (text.trim_end_matches('\r').chars().nth(SHOWN_MAX).is_some()).then(|| text.strip_suffix('\r').unwrap_or(&text).to_string());
         let text = shown_text(text);
-        h.lines.push(Line { kind, old_no, new_no, text, marks: Vec::new(), pair: None, no_newline: false, merged: Vec::new(), cr });
+        h.lines.push(Line { kind, old_no, new_no, text, marks: Vec::new(), pair: None, no_newline: false, merged: Vec::new(), cr, full });
         used += 1;
     }
     (h, used)
@@ -663,5 +778,114 @@ diff --git \"a/tab\\there.txt\" \"b/tab\\there.txt\"
         let long = format!("diff --git a/m.js b/m.js\n--- a/m.js\n+++ b/m.js\n@@ -0,0 +1 @@\n+{}\n", "x".repeat(SHOWN_MAX + 50));
         let t = &parse(&long)[0].hunks[0].lines[0].text;
         assert!(t.ends_with('…') && t.chars().count() == SHOWN_MAX + 1);
+        let l = &parse(&long)[0].hunks[0].lines[0];
+        assert_eq!(l.raw().len(), SHOWN_MAX + 50, "the line all there for a patch");
+    }
+
+    /// Lines picked in a hunk staged, unstaged and discarded with git's
+    /// own apply: only those change (CRLF lines, a name with a space and a
+    /// quote, a last line with no line end).
+    #[test]
+    fn a_patch_that_git_would_misread_is_none() {
+        // The file's last line had no line end; a line added after it.
+        let f = &parse("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n one\n-five\n\\ No newline at end of file\n+five\n+six\n\\ No newline at end of file\n")[0];
+        assert!(f.hunks[0].lines[1].no_newline);
+        // "six" alone: "five" kept with no line end, then "six" (git: "fivesix").
+        assert_eq!(patch(f, &[(0, Some(&[3]))], false), None);
+        // With the change of "five": right.
+        assert!(patch(f, &[(0, Some(&[1, 2, 3]))], false).is_some());
+        assert!(patch(f, &[(0, None)], false).is_some());
+        // Taken back, the kept line is the last: fine.
+        assert!(patch(f, &[(0, Some(&[3]))], true).is_some());
+        // A diff read with U+FFFD for bytes not UTF-8: not in part.
+        let g = &parse("diff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-caf\u{FFFD}\n+cafe\n")[0];
+        assert!(not_utf8(g) && !partial_ok(g) && patch(g, &[(0, None)], false).is_none());
+    }
+
+    #[test]
+    fn picked_lines_are_staged_unstaged_and_discarded() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!("weft-patch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str], input: Option<&str>| {
+            let mut c = Command::new("git").arg("-C").arg(&dir).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            if let Some(i) = input {
+                c.stdin.as_mut().unwrap().write_all(i.as_bytes()).unwrap();
+            }
+            drop(c.stdin.take());
+            let o = c.wait_with_output().unwrap();
+            (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+        };
+        if !git(&["init", "-q"], None).0 {
+            return; // no git here
+        }
+        for (k, v) in [("user.name", "t"), ("user.email", "t@x"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+            git(&["config", k, v], None);
+        }
+        // (Windows takes no " in a name.)
+        let name = if cfg!(windows) { "a b.txt" } else { "a \"b\".txt" };
+        let file = dir.join(name);
+        std::fs::write(&file, "one\r\ntwo\r\nthree\r\nfour\r\nfive").unwrap();
+        assert!(git(&["add", "-A"], None).0 && git(&["commit", "-qm", "x"], None).0);
+        // Two lines changed, one added at the end (its line end too).
+        std::fs::write(&file, "one\r\nTWO\r\nthree\r\nFOUR\r\nfive\r\nsix").unwrap();
+        let diff = |cached: bool| {
+            let mut a = vec!["-c", "core.quotePath=false", "diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U3"];
+            if cached {
+                a.push("--cached");
+            }
+            parse(&git(&a, None).1)
+        };
+        let apply = |patch: &str, args: &[&str]| {
+            let mut a = vec!["apply", "--recount", "--whitespace=nowarn"];
+            a.extend_from_slice(args);
+            let r = git(&a, Some(patch));
+            assert!(r.0, "git apply {args:?}: {}\n{patch}", r.1);
+        };
+        let w = diff(false);
+        assert_eq!(w.len(), 1);
+        let h = &w[0].hunks[0];
+        let at = |text: &str, k: Kind| h.lines.iter().position(|l| l.text == text && l.kind == k).unwrap();
+        // Staged: "two" -> "TWO" only.
+        let p = patch(&w[0], &[(0, Some(&[at("two", Kind::Removed), at("TWO", Kind::Added)][..]))], false).unwrap();
+        apply(&p, &["--cached"]);
+        let c = diff(true);
+        let changed = |d: &[FileDiff]| d.iter().flat_map(|f| &f.hunks).flat_map(|h| &h.lines).filter(|l| l.kind != Kind::Same).map(|l| format!("{:?} {}", l.kind, l.text)).collect::<Vec<_>>();
+        assert_eq!(changed(&c), ["Removed two", "Added TWO"], "only the line picked staged");
+        assert_eq!(changed(&diff(false)), ["Removed four", "Removed five", "Added FOUR", "Added five", "Added six"]);
+        // Unstaged again, from the staged diff.
+        apply(&patch(&c[0], &[(0, None)], true).unwrap(), &["--cached", "-R"]);
+        assert!(diff(true).is_empty(), "nothing staged");
+        // Discarded: "FOUR" back to "four", the rest kept.
+        let w = diff(false);
+        let h = &w[0].hunks[0];
+        let at = |text: &str, k: Kind| h.lines.iter().position(|l| l.text == text && l.kind == k).unwrap();
+        apply(&patch(&w[0], &[(0, Some(&[at("four", Kind::Removed), at("FOUR", Kind::Added)][..]))], true).unwrap(), &["-R"]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\r\nTWO\r\nthree\r\nfour\r\nfive\r\nsix", "only that line back");
+        // The end staged: the new last line and the line end before it.
+        let w = diff(false);
+        let h = &w[0].hunks[0];
+        let ends: Vec<usize> = (0..h.lines.len()).filter(|&i| h.lines[i].kind != Kind::Same && h.lines[i].text != "two" && h.lines[i].text != "TWO").collect();
+        apply(&patch(&w[0], &[(0, Some(&ends[..]))], false).unwrap(), &["--cached"]);
+        assert_eq!(git(&["show", &format!(":{name}")], None).1, "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
+        // Nothing picked, or a file added: no patch.
+        assert!(patch(&w[0], &[(0, Some(&[][..]))], false).is_none());
+        let added = parse("diff --git a/n b/n\nnew file mode 100644\n--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+x\n");
+        assert!(patch(&added[0], &[(0, None)], false).is_none(), "a new file: whole only");
+        // Two hunks at once, staged in one patch.
+        let long: String = (1..=30).map(|n| format!("l{n}\n")).collect();
+        let f2 = dir.join("two.txt");
+        std::fs::write(&f2, &long).unwrap();
+        assert!(git(&["add", "two.txt"], None).0 && git(&["commit", "-qm", "y"], None).0);
+        std::fs::write(&f2, long.replace("l2\n", "L2\n").replace("l28\n", "L28\n")).unwrap();
+        let mut a = vec!["diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U3", "--", "two.txt"];
+        let d = parse(&git(&a, None).1);
+        assert_eq!(d[0].hunks.len(), 2);
+        apply(&patch(&d[0], &[(0, None), (1, None)], false).unwrap(), &["--cached"]);
+        a.insert(1, "--cached");
+        assert_eq!(parse(&git(&a, None).1)[0].hunks.len(), 2, "both hunks staged");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -5,7 +5,9 @@
 //! changed line as one line with what went struck out and what came marked)
 //! or side by side (the old on the left, the new on the right), what
 //! changed inside a changed line marked darker, and goes from change to
-//! change (↑ ↓, F7 and Shift+F7). Only the rows in sight are drawn.
+//! change (↑ ↓, F7 and Shift+F7). Only the rows in sight are drawn. A
+//! work tree's diff stages, unstages or discards a hunk, or the lines
+//! picked in it (a patch of them for git apply, weft_core::gitdiff::patch).
 
 use crate::app::{App, EditorFile, Pending};
 use crate::theme;
@@ -13,6 +15,7 @@ use egui::text::LayoutJob;
 use egui::{vec2, Color32, FontId, RichText, ScrollArea, Sense, Stroke, TextFormat, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use weft_core::gitdiff::{self, FileDiff, Kind, Status};
@@ -43,6 +46,9 @@ pub enum DiffSpec {
     Between { from: String, to: String, paths: Vec<String> },
     /// From a commit to the files as they are now.
     Since { rev: String, paths: Vec<String> },
+    /// A file's lines, each with the commit that last changed it
+    /// (crate::blame_ui), as the work tree has them.
+    Blame(String),
 }
 
 impl DiffSpec {
@@ -64,6 +70,9 @@ impl DiffSpec {
                 a.push("-w".into());
             }
         };
+        if let DiffSpec::Blame(p) = self {
+            return weft_core::gitblame::args(p, ignore_space);
+        }
         let paths = |a: &mut Vec<String>, p: &[String]| {
             if !p.is_empty() {
                 a.push("--".into());
@@ -107,6 +116,7 @@ impl DiffSpec {
                 a.push(rev.clone());
                 paths(&mut a, p);
             }
+            DiffSpec::Blame(_) => {}
         }
         a
     }
@@ -121,6 +131,7 @@ impl DiffSpec {
             DiffSpec::Commit { rev, .. } => format!("Δ {}", rev.chars().take(9).collect::<String>()),
             DiffSpec::Between { from, to, .. } => format!("Δ {from}..{to}"),
             DiffSpec::Since { rev, .. } => format!("Δ {}..now", rev.chars().take(9).collect::<String>()),
+            DiffSpec::Blame(p) => format!("Blame {p}"),
         }
     }
 
@@ -134,6 +145,7 @@ impl DiffSpec {
             DiffSpec::Commit { rev, .. } => format!("Δ {}", rev.chars().take(7).collect::<String>()),
             DiffSpec::Between { from, to, .. } => format!("Δ {}..{}", from.chars().take(7).collect::<String>(), to.chars().take(7).collect::<String>()),
             DiffSpec::Since { rev, .. } => format!("Δ {}..now", rev.chars().take(7).collect::<String>()),
+            DiffSpec::Blame(p) => format!("Blame {}", name(p)),
         }
     }
 
@@ -141,14 +153,18 @@ impl DiffSpec {
     fn paths(&self) -> Vec<String> {
         match self {
             DiffSpec::Work(p) | DiffSpec::Staged(p) => p.clone(),
-            DiffSpec::Untracked(p) => vec![p.clone()],
+            DiffSpec::Untracked(p) | DiffSpec::Blame(p) => vec![p.clone()],
             _ => Vec::new(),
         }
     }
 
     /// Changes as the work tree does (asked again when its state does).
     fn live(&self) -> bool {
-        matches!(self, DiffSpec::Work(_) | DiffSpec::Staged(_) | DiffSpec::Untracked(_))
+        matches!(self, DiffSpec::Work(_) | DiffSpec::Staged(_) | DiffSpec::Untracked(_) | DiffSpec::Blame(_))
+    }
+
+    pub fn is_blame(&self) -> bool {
+        matches!(self, DiffSpec::Blame(_))
     }
 }
 
@@ -196,7 +212,56 @@ pub struct DiffDoc {
     jump: Option<usize>,
     /// A step asked for by Next / Previous change (the keys).
     pub step: i32,
+    /// The changed lines picked (file, hunk, line) to stage, unstage or
+    /// discard alone, and the one a Shift+click runs from.
+    pub picked: BTreeSet<(usize, usize, usize)>,
+    anchor: Option<usize>,
+    /// A discard pressed once (what, when): it goes at a second press.
+    armed: Option<(String, Instant)>,
+    /// A patch of it sent to git: its lines are not the file's until it
+    /// is read again (nothing more staged or discarded from it till then).
+    stale: bool,
+    stale_at: Option<Instant>,
+    /// A blame's lines (DiffSpec::Blame).
+    pub blame: std::sync::Arc<weft_core::gitblame::Blame>,
 }
+
+/// What a work tree's diff does to the lines picked or a hunk.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum PartAct {
+    Stage,
+    Unstage,
+    Discard,
+}
+
+impl PartAct {
+    fn word(self) -> &'static str {
+        match self {
+            PartAct::Stage => "Stage",
+            PartAct::Unstage => "Unstage",
+            PartAct::Discard => "Discard",
+        }
+    }
+
+    /// git apply's arguments (the patch on its stdin).
+    fn args(self) -> Vec<String> {
+        let a: &[&str] = match self {
+            PartAct::Stage => &["apply", "--cached", "--recount", "--whitespace=nowarn"],
+            PartAct::Unstage => &["apply", "--cached", "-R", "--recount", "--whitespace=nowarn"],
+            PartAct::Discard => &["apply", "-R", "--recount", "--whitespace=nowarn"],
+        };
+        a.iter().map(|s| s.to_string()).collect()
+    }
+}
+
+/// A line of a diff: its file, hunk and place in the hunk.
+type LineAt = (usize, usize, usize);
+
+/// A hunk (file, hunk) and its lines picked (None: all of it).
+type HunkPick = (usize, usize, Option<Vec<usize>>);
+
+/// A discard pressed once goes when pressed again within this.
+const ARMED: Duration = Duration::from_secs(5);
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -204,6 +269,29 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 const AGAIN: Duration = Duration::from_secs(10);
 
 impl DiffDoc {
+    /// Read as git has it now (not asked again after a command of ours,
+    /// nor being asked).
+    #[cfg(test)]
+    pub fn settled(&self) -> bool {
+        !self.stale && !self.loading
+    }
+
+    /// The changed lines a row shows (a line, a changed line as one, a pair
+    /// side by side); none for the others.
+    fn row_lines(&self, r: usize) -> Vec<LineAt> {
+        let changed = |fi: usize, hi: usize, li: usize| self.files.get(fi).and_then(|f| f.hunks.get(hi)).and_then(|h| h.lines.get(li)).is_some_and(|l| l.kind != Kind::Same);
+        let lines: Vec<LineAt> = match self.rows.get(r) {
+            Some(&Row::Line(fi, hi, li)) => vec![(fi, hi, li)],
+            Some(&Row::Merged(fi, hi, li)) => {
+                let pair = self.files.get(fi).and_then(|f| f.hunks.get(hi)).and_then(|h| h.lines.get(li)).and_then(|l| l.pair);
+                std::iter::once(li).chain(pair).map(|i| (fi, hi, i)).collect()
+            }
+            Some(&Row::Pair(fi, hi, l, r)) => [l, r].into_iter().flatten().map(|i| (fi, hi, i)).collect(),
+            _ => Vec::new(),
+        };
+        lines.into_iter().filter(|&(fi, hi, li)| changed(fi, hi, li)).collect()
+    }
+
     fn build(&mut self, prefs: DiffPrefs) {
         let key = (prefs.side_by_side, prefs.one_line);
         if self.rows_for == Some(key) {
@@ -253,6 +341,8 @@ impl DiffDoc {
         self.longest = self.files.iter().flat_map(|f| &f.hunks).flat_map(|h| &h.lines).map(|l| shown_len(&l.text)).max().unwrap_or(0);
         self.cur = self.cur.min(self.changes.len().saturating_sub(1));
         self.rows = rows;
+        // (A row's place is another's now.)
+        self.anchor = None;
     }
 
     /// The change gone to last (Next / Previous change), and how many.
@@ -338,7 +428,9 @@ impl App {
             return;
         }
         if preview {
-            if let Some(i) = self.editor.files.iter().position(|f| f.diff.as_ref().is_some_and(|d| !d.keep)) {
+            // (A blame's preview tab and a diff's, each their own: a commit
+            // opened from a blame does not take its place.)
+            if let Some(i) = self.editor.files.iter().position(|f| f.diff.as_ref().is_some_and(|d| !d.keep && d.spec.is_blame() == spec.is_blame())) {
                 let f = &mut self.editor.files[i];
                 // The panel showing it follows it to the other host (its
                 // entry would point at nothing).
@@ -352,6 +444,8 @@ impl App {
                 if let Some(d) = f.diff.as_mut() {
                     (d.top, d.spec, d.seen, d.out_hash) = (top.to_string(), spec, seen, 0);
                     (d.files, d.rows, d.rows_for, d.changes, d.cur, d.error) = (Vec::new(), Vec::new(), None, Vec::new(), 0, None);
+                    (d.picked, d.anchor, d.armed, d.stale, d.stale_at) = (BTreeSet::new(), None, None, false, None);
+                    d.blame = Default::default();
                     // Another file's diff: from its top.
                     d.jump = Some(0);
                 }
@@ -381,6 +475,12 @@ impl App {
             longest: 0,
             jump: None,
             step: 0,
+            picked: BTreeSet::new(),
+            anchor: None,
+            armed: None,
+            stale: false,
+            stale_at: None,
+            blame: Default::default(),
         };
         let key = format!("diff:{}", doc.id);
         self.editor.files.push(EditorFile::diff_tab(host, &key, doc));
@@ -419,7 +519,7 @@ impl App {
         self.editor.visible && self.editor.files.get(idx).is_some_and(|f| self.editor_shows.values().any(|(h, p)| *h == f.host && *p == f.path))
     }
 
-    fn ask_diff(&mut self, idx: usize) {
+    pub(crate) fn ask_diff(&mut self, idx: usize) {
         let prefs = self.settings.diff;
         let Some(f) = self.editor.files.get_mut(idx) else { return };
         let host = f.host.clone();
@@ -438,6 +538,10 @@ impl App {
         // (An older asking's answer, late: not this one's.)
         let Some(d) = self.editor.files.iter_mut().filter_map(|f| f.diff.as_mut()).find(|d| d.id == id && d.asking == asking) else { return };
         d.loading = false;
+        // (Asked after the patch went: what git has now.)
+        if d.stale_at.is_some_and(|t| d.asked >= t) {
+            (d.stale, d.stale_at) = (false, None);
+        }
         let code = r["code"].as_i64().unwrap_or(-1);
         // (--no-index ends with 1 when there are differences.)
         if ok && (code == 0 || code == 1) {
@@ -449,12 +553,32 @@ impl App {
                 return;
             }
             d.out_hash = hash;
+            if d.spec.is_blame() {
+                d.blame = std::sync::Arc::new(weft_core::gitblame::parse(out));
+                d.cut = r["cut"].as_bool().unwrap_or(false);
+                d.error = None;
+                return;
+            }
             d.files = gitdiff::parse(out);
+            // (Its lines' places are another diff's now.)
+            (d.picked, d.anchor, d.armed) = (BTreeSet::new(), None, None);
             d.cut = r["cut"].as_bool().unwrap_or(false);
             d.error = None;
             d.rows_for = None;
         } else {
             d.error = Some(if ok { r["err"].as_str().unwrap_or("git failed").trim().lines().last().unwrap_or("git failed").to_string() } else { err });
+        }
+    }
+
+    /// A git command of ours there ended: its live diffs asked again (a
+    /// line staged leaves a file's state as it was, its diff not).
+    pub fn diffs_again(&mut self, host: &str, top: &str) {
+        let again: Vec<usize> = (0..self.editor.files.len()).filter(|&i| self.editor.files[i].host == host && self.editor.files[i].diff.as_ref().is_some_and(|d| d.top == top && d.spec.live())).collect();
+        for i in again {
+            if let Some(d) = self.editor.files[i].diff.as_mut() {
+                (d.stale, d.stale_at) = (true, Some(Instant::now()));
+            }
+            self.ask_diff(i);
         }
     }
 
@@ -483,6 +607,8 @@ impl App {
                 if let Some(spec) = moved {
                     d.spec = spec;
                     d.seen = String::new();
+                    (d.picked, d.anchor, d.armed) = (BTreeSet::new(), None, None);
+                    (d.stale, d.stale_at) = (true, Some(Instant::now()));
                 }
             }
             let now = seen_of(state, &d.spec.paths());
@@ -512,8 +638,44 @@ impl App {
         if self.editor.files[idx].diff.as_ref().is_some_and(|d| !d.loading && d.asked_with != (prefs.whole_file, prefs.ignore_space)) {
             self.ask_diff(idx);
         }
+        if self.editor.files[idx].diff.as_ref().is_some_and(|d| d.spec.is_blame()) {
+            self.ui_blame(ui, idx);
+            return;
+        }
+        // (Not while git runs there, nor from lines git has not shown yet.)
+        let busy = self.editor.files[idx].diff.as_ref().and_then(|d| self.git_busy(&host, &d.top).or_else(|| d.stale.then(|| "reading the diff again".to_string())));
         let Some(d) = self.editor.files[idx].diff.as_mut() else { return };
         d.build(prefs);
+        // A work tree's diff: its hunks and lines staged (unstaged,
+        // discarded) here. Not with spaces ignored (the patch would not be
+        // the file's), nor a diff cut short.
+        let acts: &[PartAct] = match d.spec {
+            DiffSpec::Work(_) => &[PartAct::Stage, PartAct::Discard],
+            DiffSpec::Staged(_) => &[PartAct::Unstage],
+            _ => &[],
+        };
+        let part_off = if acts.is_empty() {
+            None
+        } else if prefs.ignore_space || d.asked_with.1 {
+            Some("lines are staged here with \u{201c}ignore whitespace\u{201d} off")
+        } else if d.files.iter().any(gitdiff::not_utf8) {
+            Some("lines are not staged here from a file not in UTF-8: stage the whole file in the Git tab")
+        } else if d.cut {
+            Some("too long to stage lines here: stage the whole file in the Git tab")
+        } else {
+            None
+        };
+        let acts: &[PartAct] = if part_off.is_some() { &[] } else { acts };
+        if d.armed.as_ref().is_some_and(|(_, t)| t.elapsed() >= ARMED) {
+            d.armed = None;
+        }
+        if d.armed.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
+        // What a press asked for: (act, the hunks and lines: None all).
+        let mut todo: Option<(PartAct, Vec<HunkPick>)> = None;
+        let mut clicks: Vec<(usize, Vec<LineAt>, bool)> = Vec::new();
+        let mut hunk_click: Option<(PartAct, usize, usize, bool, String)> = None;
         // The tool bar.
         ui.horizontal_wrapped(|ui| {
             ui.painter().circle_filled(ui.cursor().min + vec2(5.0, 11.0), 3.5, crate::ui_panels::host_color(&host));
@@ -559,6 +721,41 @@ impl App {
                 ui.spinner();
             }
         });
+        // The lines picked: staged (unstaged, discarded) at once.
+        if !acts.is_empty() && !d.picked.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                let n = d.picked.len();
+                ui.label(RichText::new(format!("{n} line{} picked", if n == 1 { "" } else { "s" })).size(11.5).color(theme::accent()));
+                for &a in acts {
+                    let what = "discard picked".to_string();
+                    let label = match a {
+                        PartAct::Discard if d.armed.as_ref().is_some_and(|(w, _)| *w == what) => "Discard them: press again".to_string(),
+                        PartAct::Discard => "Discard them\u{2026}".to_string(),
+                        a => format!("{} them", a.word()),
+                    };
+                    let b = egui::Button::new(RichText::new(label).size(11.5).color(if a == PartAct::Discard { theme::error() } else { theme::text() })).small();
+                    let tip = if a == PartAct::Discard { "their changes in the file are lost (a second press)" } else { "only these lines' changes" };
+                    if ui.add_enabled(busy.is_none(), b).on_hover_text(tip).on_disabled_hover_text(busy.as_deref().map(|b| format!("{b} is still running")).unwrap_or_default()).clicked() {
+                        if a == PartAct::Discard && d.armed.as_ref().is_none_or(|(w, _)| *w != what) {
+                            d.armed = Some((what, Instant::now()));
+                        } else {
+                            d.armed = None;
+                            let mut by: std::collections::BTreeMap<(usize, usize), Vec<usize>> = Default::default();
+                            for &(fi, hi, li) in &d.picked {
+                                by.entry((fi, hi)).or_default().push(li);
+                            }
+                            todo = Some((a, by.into_iter().map(|((fi, hi), l)| (fi, hi, Some(l))).collect()));
+                        }
+                    }
+                }
+                if ui.small_button("clear").on_hover_text("none picked").clicked() {
+                    (d.picked, d.anchor) = (BTreeSet::new(), None);
+                }
+            });
+        }
+        if let Some(why) = part_off {
+            ui.label(RichText::new(why).size(11.5).color(theme::text_faint()));
+        }
         // Next / Previous change (F7 / Shift+F7: the commands).
         let step = std::mem::take(&mut d.step);
         if step != 0 && !d.changes.is_empty() {
@@ -593,12 +790,20 @@ impl App {
         let (rem_mark, add_mark) = (theme::tint(rem, 95), theme::tint(add, 95));
         let files = &d.files;
         let rows = &d.rows;
+        let picked = &d.picked;
+        let armed = &d.armed;
+        // The hunks' rows in sight: their buttons put on after the rows.
+        let mut hunk_rows: Vec<(egui::Rect, usize, usize)> = Vec::new();
+        let shift = ui.input(|i| i.modifiers.shift);
+        let pick_tip = "click: pick this line (Shift+click: a run) to stage it alone";
         // No space between rows: each is row_h high, and a jump lands
         // where it was asked (the default spacing added 3 px a row).
         ui.spacing_mut().item_spacing.y = 0.0;
         area.show_rows(ui, row_h, rows.len(), |ui, range| {
             let w = ui.available_width().max(total_w);
-            for row in &rows[range] {
+            let first_row = range.start;
+            for (at, row) in rows[range].iter().enumerate() {
+                let at = first_row + at;
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click());
                 let p = ui.painter();
                 let x0 = rect.left();
@@ -644,6 +849,9 @@ impl App {
                         let s = format!("@@ -{},{} +{},{} @@ {}", h.old_start, h.old_len, h.new_start, h.new_len, h.section);
                         p.rect_filled(rect, 0.0, theme::tint(theme::ansi(6), 18));
                         p.text(mid(x0 + 6.0), egui::Align2::LEFT_CENTER, s, font.clone(), theme::ansi(6));
+                        if !acts.is_empty() && gitdiff::partial_ok(&files[fi]) {
+                            hunk_rows.push((rect, fi, hi));
+                        }
                     }
                     Row::Line(fi, hi, li) => {
                         let l = &files[fi].hunks[hi].lines[li];
@@ -653,6 +861,10 @@ impl App {
                             Kind::Same => (Color32::TRANSPARENT, Color32::TRANSPARENT, " "),
                         };
                         p.rect_filled(rect, 0.0, bg);
+                        if picked.contains(&(fi, hi, li)) {
+                            p.rect_filled(rect, 0.0, theme::tint(theme::accent(), 40));
+                            p.rect_filled(egui::Rect::from_min_size(rect.min, vec2(3.0, row_h)), 0.0, theme::accent());
+                        }
                         num(x0, l.old_no);
                         num(x0 + num_w, l.new_no);
                         p.text(mid(x0 + 2.0 * num_w), egui::Align2::LEFT_CENTER, sign, font.clone(), theme::text_dim());
@@ -663,12 +875,22 @@ impl App {
                         if resp.double_clicked() && files[fi].status != Status::Deleted {
                             open = Some((files[fi].path().to_string(), new_line_at(&files[fi].hunks[hi], li) as usize));
                         }
+                        if !acts.is_empty() && l.kind != Kind::Same && gitdiff::partial_ok(&files[fi]) {
+                            if resp.clicked() {
+                                clicks.push((at, vec![(fi, hi, li)], shift));
+                            }
+                            resp.on_hover_text(pick_tip);
+                        }
                     }
                     Row::Merged(fi, hi, li) => {
                         let h = &files[fi].hunks[hi];
                         let l = &h.lines[li];
                         let old = l.pair.map(|r| h.lines[r].text.as_str()).unwrap_or("");
                         p.rect_filled(rect, 0.0, theme::tint(theme::text_faint(), 16));
+                        if picked.contains(&(fi, hi, li)) {
+                            p.rect_filled(rect, 0.0, theme::tint(theme::accent(), 40));
+                            p.rect_filled(egui::Rect::from_min_size(rect.min, vec2(3.0, row_h)), 0.0, theme::accent());
+                        }
                         num(x0, l.pair.and_then(|r| h.lines[r].old_no));
                         num(x0 + num_w, l.new_no);
                         p.text(mid(x0 + 2.0 * num_w), egui::Align2::LEFT_CENTER, "~", font.clone(), theme::text_dim());
@@ -693,6 +915,13 @@ impl App {
                         if resp.double_clicked() {
                             open = Some((files[fi].path().to_string(), l.new_no.unwrap_or(1) as usize));
                         }
+                        // Both lines it is (the removed one and the added).
+                        if !acts.is_empty() && gitdiff::partial_ok(&files[fi]) {
+                            if resp.clicked() {
+                                clicks.push((at, std::iter::once(li).chain(l.pair).map(|i| (fi, hi, i)).collect(), shift));
+                            }
+                            resp.on_hover_text(pick_tip);
+                        }
                     }
                     Row::Pair(fi, hi, left, right) => {
                         let h = &files[fi].hunks[hi];
@@ -709,6 +938,10 @@ impl App {
                                         Kind::Same => (Color32::TRANSPARENT, Color32::TRANSPARENT),
                                     };
                                     p.rect_filled(cell, 0.0, bg);
+                                    if at.is_some_and(|i| picked.contains(&(fi, hi, i))) {
+                                        p.rect_filled(cell, 0.0, theme::tint(theme::accent(), 40));
+                                        p.rect_filled(egui::Rect::from_min_size(cell.min, vec2(3.0, row_h)), 0.0, theme::accent());
+                                    }
                                     num(side_x, if old { l.old_no } else { l.new_no });
                                     let clip = p.with_clip_rect(cell.intersect(p.clip_rect()));
                                     let g = clip.layout_job(line_job(&l.text, &l.marks, &font, theme::text(), mark));
@@ -737,6 +970,11 @@ impl App {
                             };
                             open = Some((files[fi].path().to_string(), n as usize));
                         }
+                        // Its changed lines (one each side, or one).
+                        let changed: Vec<(usize, usize, usize)> = [left, right].into_iter().flatten().filter(|&i| h.lines[i].kind != Kind::Same).map(|i| (fi, hi, i)).collect();
+                        if !acts.is_empty() && !changed.is_empty() && gitdiff::partial_ok(&files[fi]) && resp.clicked() {
+                            clicks.push((at, changed, shift));
+                        }
                         // A line cut at its side's edge: both, whole, on hover.
                         if cut {
                             let whole = |i: Option<usize>| i.map(|i| h.lines[i].text.replace('\t', "    ")).unwrap_or_default();
@@ -745,7 +983,100 @@ impl App {
                     }
                 }
             }
+            // Each hunk's own buttons, at the right of the view.
+            for (rect, fi, hi) in hunk_rows.drain(..) {
+                let n = picked.range((fi, hi, 0)..=(fi, hi, usize::MAX)).count();
+                let mut x = ui.clip_rect().right() - 4.0;
+                for &a in acts.iter().rev() {
+                    let what = format!("discard {fi} {hi}");
+                    let more = if a == PartAct::Discard { "\u{2026}" } else { "" };
+                    let label = match n {
+                        _ if a == PartAct::Discard && armed.as_ref().is_some_and(|(w, _)| *w == what) => "Discard: press again".to_string(),
+                        0 => format!("{} hunk{more}", a.word()),
+                        n => format!("{} {n} line{}{more}", a.word(), if n == 1 { "" } else { "s" }),
+                    };
+                    let w = crate::widgets::text_width(ui.painter(), &label, FontId::proportional(11.5)) + 14.0;
+                    x -= w;
+                    let r = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 1.0), vec2(w, row_h - 2.0));
+                    x -= 4.0;
+                    let b = egui::Button::new(RichText::new(&label).size(11.5).color(if a == PartAct::Discard { theme::error() } else { theme::text() })).small();
+                    let tip = match (a, n) {
+                        (PartAct::Discard, 0) => "this hunk's changes in the file are lost (a second press)".to_string(),
+                        (PartAct::Discard, _) => "the lines picked in this hunk: their changes in the file are lost (a second press)".to_string(),
+                        (_, 0) => format!("{} this hunk (pick lines in it to {} only those)", a.word().to_lowercase(), a.word().to_lowercase()),
+                        (_, _) => format!("{} the lines picked in this hunk", a.word().to_lowercase()),
+                    };
+                    let resp = ui.add_enabled_ui(busy.is_none(), |ui| ui.put(r, b)).inner.on_hover_text(tip);
+                    if resp.clicked() {
+                        hunk_click = Some((a, fi, hi, n > 0, what));
+                    }
+                }
+            }
         });
+        let picked_now: Vec<(usize, usize, usize)> = d.picked.iter().copied().collect();
+        // A line clicked: picked (again: let go); with Shift, the run from
+        // the one clicked before (in its hunk): the rows between, all their
+        // lines (a row as shown is both its lines, or none).
+        for (at, lines, shift) in clicks {
+            let Some(&first) = lines.first() else { continue };
+            match d.anchor.filter(|&a| shift && d.row_lines(a).first().is_some_and(|l| (l.0, l.1) == (first.0, first.1))) {
+                Some(a) => {
+                    for r in a.min(at)..=a.max(at) {
+                        for l in d.row_lines(r) {
+                            if (l.0, l.1) == (first.0, first.1) {
+                                d.picked.insert(l);
+                            }
+                        }
+                    }
+                }
+                None => {
+                    if lines.iter().all(|l| d.picked.contains(l)) {
+                        for l in &lines {
+                            d.picked.remove(l);
+                        }
+                    } else {
+                        d.picked.extend(lines.iter().copied());
+                    }
+                    d.anchor = Some(at);
+                }
+            }
+        }
+        if let Some((a, fi, hi, some, what)) = hunk_click {
+            if a == PartAct::Discard && d.armed.as_ref().is_none_or(|(w, _)| *w != what) {
+                d.armed = Some((what, Instant::now()));
+            } else {
+                d.armed = None;
+                let lines = some.then(|| picked_now.iter().filter(|p| (p.0, p.1) == (fi, hi)).map(|p| p.2).collect());
+                todo = Some((a, vec![(fi, hi, lines)]));
+            }
+        }
+        // The patch of what was asked, for git apply.
+        let mut apply: Option<(String, Vec<String>, String)> = None;
+        let mut no_patch: Option<String> = None;
+        if let Some((a, picks)) = todo {
+            let mut patch = String::new();
+            let mut n_lines = 0;
+            let mut refused = false;
+            for fi in picks.iter().map(|p| p.0).collect::<BTreeSet<_>>() {
+                let of: Vec<(usize, Option<&[usize]>)> = picks.iter().filter(|p| p.0 == fi).map(|p| (p.1, p.2.as_deref())).collect();
+                n_lines += of.iter().map(|(_, l)| l.map_or(0, |l| l.len())).sum::<usize>();
+                match d.files.get(fi).and_then(|f| gitdiff::patch(f, &of, a != PartAct::Stage)) {
+                    Some(p) => patch.push_str(&p),
+                    None => refused = true,
+                }
+            }
+            if refused {
+                // (The file's last line, with no line end, kept as it is
+                // with a line after it: git would join the two.)
+                patch.clear();
+                no_patch = Some(format!("{}: pick the change of the file's last line too (it has no line end), or the whole hunk", a.word()));
+            }
+            if !patch.is_empty() {
+                let what = if n_lines > 0 { format!("{} {n_lines} line{}", a.word().to_lowercase(), if n_lines == 1 { "" } else { "s" }) } else { format!("{} hunk", a.word().to_lowercase()) };
+                apply = Some((what, a.args(), patch));
+                (d.picked, d.anchor, d.stale, d.stale_at) = (BTreeSet::new(), None, true, None);
+            }
+        }
         let top = d.top.clone();
         if prefs != before {
             let ask = prefs.whole_file != before.whole_file || prefs.ignore_space != before.ignore_space;
@@ -760,6 +1091,12 @@ impl App {
         }
         if let Some((path, line)) = open {
             self.open_file(&host, &format!("{}/{}", top.trim_end_matches('/'), path), line);
+        }
+        if let Some((what, args, patch)) = apply {
+            self.git_command_input(&host, &top, &what, args, patch);
+        }
+        if let Some(why) = no_patch {
+            self.toast(why, crate::app::ToastKind::Info);
         }
     }
 }
@@ -786,7 +1123,7 @@ mod tests {
     #[test]
     fn rows_for_each_way() {
         let text = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n a\n-f(a, b, c)\n+f(a, dd)\n z\n";
-        let mut d = DiffDoc { id: 0, asking: 0, asked_with: (false, false), keep: true, out_hash: 0, top: String::new(), spec: DiffSpec::Work(Vec::new()), files: gitdiff::parse(text), cut: false, loading: false, error: None, asked: Instant::now(), seen: String::new(), rows: Vec::new(), rows_for: None, changes: Vec::new(), cur: 0, longest: 0, jump: None, step: 0 };
+        let mut d = DiffDoc { id: 0, asking: 0, asked_with: (false, false), keep: true, out_hash: 0, top: String::new(), spec: DiffSpec::Work(Vec::new()), files: gitdiff::parse(text), cut: false, loading: false, error: None, asked: Instant::now(), seen: String::new(), rows: Vec::new(), rows_for: None, changes: Vec::new(), cur: 0, longest: 0, jump: None, step: 0, picked: BTreeSet::new(), anchor: None, armed: None, stale: false, stale_at: None, blame: Default::default() };
         d.build(DiffPrefs::default());
         assert_eq!(d.rows, [Row::File(0), Row::Hunk(0, 0), Row::Line(0, 0, 0), Row::Line(0, 0, 1), Row::Line(0, 0, 2), Row::Line(0, 0, 3)]);
         assert_eq!(d.changes, [3], "one run of changes");
@@ -795,5 +1132,11 @@ mod tests {
         d.build(DiffPrefs { side_by_side: true, ..Default::default() });
         assert_eq!(d.rows[2..], [Row::Pair(0, 0, Some(0), Some(0)), Row::Pair(0, 0, Some(1), Some(2)), Row::Pair(0, 0, Some(3), Some(3))]);
         assert_eq!(d.counts(), (1, 1));
+        // What a row picks (a Shift+click run is its rows' lines, whole):
+        // a pair both its lines, a line kept as it is none.
+        assert_eq!(d.row_lines(3), [(0, 0, 1), (0, 0, 2)]);
+        assert!(d.row_lines(2).is_empty() && d.row_lines(0).is_empty());
+        d.build(DiffPrefs { one_line: true, ..Default::default() });
+        assert_eq!(d.row_lines(3), [(0, 0, 2), (0, 0, 1)], "the added line and the removed it took the place of");
     }
 }

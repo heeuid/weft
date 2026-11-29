@@ -3,9 +3,11 @@
 //! the agent), searching, the command records, and passwords in memory.
 //! Nothing here draws; the app (the root package) and weft-draw do.
 
+pub mod conflict;
 pub mod editfind;
 pub mod find;
 pub mod git;
+pub mod gitblame;
 pub mod gitdiff;
 pub mod gitlog;
 pub mod gitrefs;

@@ -37,6 +37,9 @@ if not errorlevel 1 if exist "%~dp0Cargo.toml" (
     if errorlevel 1 (
         echo.
         echo weft: the build failed, see above. Nothing was installed.
+        echo       "Access is denied" running build_script_build: an antivirus
+        echo       blocks the programs cargo builds and runs. Let it allow this
+        echo       folder's target\ ^(or ask whoever runs it^), then run this again.
         pause
         exit /b 1
     )

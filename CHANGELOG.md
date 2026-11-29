@@ -5,6 +5,42 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## 0.15.0
+
+Added
+- **Stage lines** in a diff tab: a work tree's diff stages or discards
+  a hunk (its buttons on its `@@` row), the staged diff unstages one; a
+  click picks a changed line (Shift+click a run), and the lines picked
+  alone are staged, unstaged or discarded (`git apply` of a patch made of
+  them). A discard goes at a second press. Off with `ignore whitespace`
+  (the patch would not be the file's) and for a diff cut short; a file
+  added, deleted, renamed or binary is staged whole in the Git tab.
+- **Amend** by Commit in the Git tab: ticked, the last commit's message
+  is filled in (unticked, the one typed before comes back) and the
+  button makes the last commit again with it and what is staged (none:
+  the message only). A warning when that commit is on its upstream
+  already (pushing it again needs a force push).
+- **Blame**: a file's right-click in Files, or its editor tab's, opens a
+  tab of its lines each with the commit that last changed it (its hash,
+  author and age at the first line of a run, a band the darker the
+  newer; a line changed here "uncommitted"). A click on that side shows
+  the commit's change to the file, a double-click opens the file at the
+  line; `ignore whitespace` is `git blame -w`. It follows the file as it
+  changes.
+- **Conflicts**: a file in conflict in the Git tab is taken as `ours` or
+  `theirs` and marked resolved at once (a side that deleted it: deleted).
+  A file with conflict blocks in the editor gets a bar: from block to
+  block, and each put back as ours, theirs or both (the sides' names on
+  the buttons); then saved, and `+` in the Git tab.
+
+Fixed
+- A diff tab is read again after each git command of weft's (staging
+  some lines leaves a file's state as it was), so lines are never staged
+  or discarded from an old diff.
+- `install.bat` and `weft.bat` say what "Access is denied" running
+  `build_script_build` is: an antivirus blocking the programs cargo
+  builds (issue #6).
+
 ## 0.14.1
 
 Added

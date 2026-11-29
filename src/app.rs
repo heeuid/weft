@@ -1912,6 +1912,8 @@ pub enum Pending {
     GitLog { top: String, asking: u64 },
     /// The branches and tags a work tree's log may show.
     GitRefs { top: String, asking: u64 },
+    /// The last commit's message (Amend ticked).
+    GitLastMessage { top: String },
     /// The Branches section's refs, its stashes.
     GitRefList { top: String, asking: u64 },
     GitStashList { top: String, asking: u64 },
@@ -2015,6 +2017,8 @@ pub enum Action {
     Hint(&'static str, String),
     OpenUrl(String),
     OpenFile(String, String, usize),
+    /// A file's blame (host, path).
+    Blame(String, String),
     OpenScratch(String, String),
     ListDir(String, String),
     SetRoot(String, String),
@@ -4227,6 +4231,7 @@ impl App {
             Pending::DiffDoc { id, asking } => self.on_diff(id, asking, ok, &r, err),
             Pending::GitLog { top, asking } => self.on_git_log(host, top, asking, ok, &r, err),
             Pending::GitRefs { top, asking } => self.on_git_refs(host, top, asking, ok, &r),
+            Pending::GitLastMessage { top } => self.on_git_last_message(host, top, ok, &r),
             Pending::GitRefList { top, asking } => self.on_git_ref_list(host, top, asking, false, ok, &r, err),
             Pending::GitStashList { top, asking } => self.on_git_ref_list(host, top, asking, true, ok, &r, err),
             Pending::GitStashThen { top, hash, pop } => self.on_git_stash_then(host, top, hash, pop, ok, &r),
@@ -4525,6 +4530,7 @@ impl App {
                 }
                 Action::OpenUrl(u) => self.ctx.open_url(egui::OpenUrl::new_tab(u)),
                 Action::OpenFile(h, p, l) => self.open_file(&h, &p, l),
+                Action::Blame(h, p) => self.open_blame(&h, &p),
                 Action::OpenScratch(t, s) => self.open_scratch(&t, s),
                 Action::ListDir(h, p) => self.list_dir(&h, &p),
                 Action::SetRoot(h, p) => {

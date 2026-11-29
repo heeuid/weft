@@ -6270,6 +6270,240 @@ fn g() {}
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Conflicts: a file taken as theirs in the Git tab is resolved so, one
+/// the other side deleted is deleted; in the editor a conflict block is
+/// put back as both sides (the file unsaved until saved).
+#[test]
+fn conflicts_are_resolved_by_side_and_by_block() {
+    let run = |dir: &std::path::Path, args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map(|o| (o.status.success(), String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"))).unwrap_or((false, String::new()));
+    let dir = std::env::temp_dir().join(format!("weft-conflict-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    if !run(&dir, &["init", "-q"]).0 {
+        return; // no git here
+    }
+    for (k, v) in [("user.name", "weft test"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false"), ("merge.conflictStyle", "merge")] {
+        run(&dir, &["config", k, v]);
+    }
+    let w = |name: &str, t: &str| std::fs::write(dir.join(name), t).unwrap();
+    w("a.txt", "top\nmid\nend\n");
+    w("b.txt", "one\ntwo\n");
+    w("gone.txt", "x\n");
+    assert!(run(&dir, &["add", "."]).0 && run(&dir, &["commit", "-qm", "base"]).0);
+    let main = run(&dir, &["symbolic-ref", "--short", "HEAD"]).1.trim().to_string();
+    assert!(run(&dir, &["checkout", "-qb", "feature"]).0);
+    w("a.txt", "top\nTHEIRS\nend\n");
+    w("b.txt", "one\nthem\n");
+    assert!(run(&dir, &["rm", "-q", "gone.txt"]).0 && run(&dir, &["commit", "-qam", "theirs"]).0);
+    assert!(run(&dir, &["checkout", "-q", &main]).0);
+    w("a.txt", "top\nOURS\nend\n");
+    w("b.txt", "one\nus\n");
+    w("gone.txt", "y\n");
+    assert!(run(&dir, &["commit", "-qam", "ours"]).0);
+    assert!(!run(&dir, &["merge", "-q", "feature"]).0, "in conflict");
+    let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
+    let root = dir.display().to_string().replace('\\', "/");
+    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.set_root("local", &root);
+    h.app.side.tab = crate::app::SideTab::Git;
+    assert!(h.wait_for(20.0, |h| h.shows("Conflicts (3)")), "listed: {:?}", h.texts.iter().map(|t| &t.0).take(60).collect::<Vec<_>>());
+    // A row's own button (theirs, ours) by its file's name.
+    let button = |h: &Harness, name: &str, b: &str| {
+        let r = h.texts.iter().find(|(t, _)| t == name).map(|(_, r)| *r).unwrap();
+        h.texts.iter().filter(|(t, m)| t == b && (m.center().y - r.center().y).abs() < 6.0).map(|(_, m)| m.center()).next().unwrap()
+    };
+    let p = button(&h, "a.txt", "theirs");
+    h.click(p);
+    assert!(h.wait_for(15.0, |h| h.shows("Conflicts (2)")), "a.txt resolved");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap().replace("\r\n", "\n"), "top\nTHEIRS\nend\n");
+    assert_eq!(run(&dir, &["show", ":a.txt"]).1, "top\nTHEIRS\nend\n", "staged so");
+    // Theirs deleted it: deleted.
+    let p = button(&h, "gone.txt", "theirs");
+    h.click(p);
+    assert!(h.wait_for(15.0, |h| h.shows("Conflicts (1)")), "gone.txt resolved");
+    assert!(!dir.join("gone.txt").exists() && run(&dir, &["ls-files", "gone.txt"]).1.is_empty(), "deleted");
+    // b.txt in the editor: its block put back as both.
+    h.app.open_file("local", &format!("{root}/b.txt"), 1);
+    assert!(h.wait_for(10.0, |h| h.has("\u{26a0} 1 conflict") && h.has("Use both")), "the bar: {:?}", h.texts.iter().map(|t| &t.0).take(80).collect::<Vec<_>>());
+    assert!(h.has("Use ours (HEAD)") && h.has("Use theirs (feature)"), "the sides' names");
+    h.click(h.at_exact("Use both"));
+    h.frames(2);
+    let f = h.app.editor.files.iter().find(|f| f.path.ends_with("b.txt")).unwrap();
+    assert_eq!(f.text.replace("\r\n", "\n"), "one\nus\nthem\n");
+    assert!(f.dirty, "to be saved");
+    assert!(!h.has("Use both"), "no bar once none is left");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Blame: a file's lines each with its commit (its author, a line changed
+/// here not committed yet); a click shows that commit's change in a tab of
+/// its own (the blame kept), a double-click opens the file at the line.
+#[test]
+fn a_blame_tab_shows_each_lines_commit() {
+    let run = |dir: &std::path::Path, args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map(|o| o.status.success()).unwrap_or(false);
+    let dir = std::env::temp_dir().join(format!("weft-blame-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    if !run(&dir, &["init", "-q"]) {
+        return; // no git here
+    }
+    run(&dir, &["config", "commit.gpgsign", "false"]);
+    let f = dir.join("sub").join("f.txt");
+    std::fs::write(&f, "alpha\nbeta\n").unwrap();
+    assert!(run(&dir, &["add", "."]) && run(&dir, &["-c", "user.name=Ann Author", "-c", "user.email=a@example.com", "commit", "-q", "-m", "the first"]));
+    std::fs::write(&f, "alpha\nbeta\ngamma\n").unwrap();
+    assert!(run(&dir, &["-c", "user.name=Bo Builder", "-c", "user.email=b@example.com", "commit", "-qam", "gamma added"]));
+    std::fs::write(&f, "ALPHA\nbeta\ngamma\n").unwrap();
+    let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
+    let root = dir.display().to_string().replace('\\', "/");
+    h.app.open_blame("local", &format!("{root}/sub/f.txt"));
+    let texts = |h: &Harness| h.texts.iter().map(|t| t.0.clone()).take(80).collect::<Vec<_>>();
+    assert!(h.wait_for(20.0, |h| h.has("uncommitted") && h.has("Ann Author") && h.has("Bo Builder") && h.has("gamma")), "the blame: {:?}", texts(&h));
+    assert!(h.shows("Blame f.txt"), "its tab");
+    assert!(h.has("3 lines \u{b7} 2 commits"), "{:?}", texts(&h));
+    // A click on Bo's line, its commit's side: that commit's change, in a
+    // diff tab of its own (on the text: nothing, a double-click's first).
+    h.click(h.at_exact("gamma"));
+    h.frames(3);
+    assert!(!h.app.editor.files.iter().any(|f| f.diff.as_ref().is_some_and(|d| matches!(d.spec, crate::diffview::DiffSpec::Commit { .. }))), "not from the text");
+    h.click(h.at_exact("Bo Builder"));
+    let commit_tab = |h: &Harness| h.app.editor.files.iter().any(|f| f.diff.as_ref().is_some_and(|d| matches!(&d.spec, crate::diffview::DiffSpec::Commit { paths, .. } if paths == &vec!["sub/f.txt".to_string()]) && !d.files.is_empty()));
+    assert!(h.wait_for(15.0, commit_tab), "the commit's diff");
+    assert!(h.app.editor.files.iter().any(|f| f.diff.as_ref().is_some_and(|d| d.spec.is_blame())), "the blame kept");
+    // Back to the blame: a double-click opens the file at that line.
+    let bi = h.app.editor.files.iter().position(|f| f.diff.as_ref().is_some_and(|d| d.spec.is_blame())).unwrap();
+    h.app.editor.active = bi;
+    assert!(h.wait_for(5.0, |h| h.has("gamma")));
+    let at = h.at_exact("gamma");
+    h.double_click(at);
+    assert!(h.wait_for(10.0, |h| h.app.editor.files.iter().any(|f| f.diff.is_none() && f.path.ends_with("sub/f.txt"))), "the file opened");
+    // Outside a work tree: said so.
+    let out = std::env::temp_dir().join(format!("weft-blame-none-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("x.txt"), "x\n").unwrap();
+    let n = h.app.editor.files.len();
+    h.app.open_blame("local", &format!("{}/x.txt", out.display().to_string().replace('\\', "/")));
+    assert!(h.wait_for(15.0, |h| h.app.git.blame_wanted.is_none()), "answered");
+    h.frames(2);
+    assert_eq!(h.app.editor.files.len(), n, "no tab for it");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// Amend: ticked, the last commit's message is filled in (and a warning
+/// when that commit is on its upstream already); the commit made again,
+/// one commit still. Unticked, the message typed before comes back.
+#[test]
+fn amend_changes_the_last_commit() {
+    let run = |dir: &std::path::Path, args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map(|o| (o.status.success(), String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"))).unwrap_or((false, String::new()));
+    let dir = std::env::temp_dir().join(format!("weft-amend-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    if !run(&dir, &["init", "-q"]).0 {
+        return; // no git here
+    }
+    for (k, v) in [("user.name", "weft test"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")] {
+        run(&dir, &["config", k, v]);
+    }
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    assert!(run(&dir, &["add", "a.txt"]).0 && run(&dir, &["commit", "-q", "-m", "first", "-m", "its body"]).0);
+    // On its upstream already (a remote branch where HEAD is).
+    let branch = run(&dir, &["symbolic-ref", "--short", "HEAD"]).1.trim().to_string();
+    assert!(run(&dir, &["update-ref", &format!("refs/remotes/origin/{branch}"), "HEAD"]).0);
+    run(&dir, &["config", "remote.origin.url", "https://example.com/r.git"]);
+    run(&dir, &["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
+    run(&dir, &["config", &format!("branch.{branch}.remote"), "origin"]);
+    run(&dir, &["config", &format!("branch.{branch}.merge"), &format!("refs/heads/{branch}")]);
+    let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
+    let root = dir.display().to_string().replace('\\', "/");
+    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.set_root("local", &root);
+    h.app.side.tab = crate::app::SideTab::Git;
+    assert!(h.wait_for(20.0, |h| h.shows("nothing changed") && h.has("Amend")), "the Git tab");
+    // Unticked, what was typed comes back.
+    h.app.git.message = "a draft".into();
+    h.click(h.at_exact("Amend"));
+    assert!(h.wait_for(10.0, |h| h.app.git.message == "first\n\nits body"), "the last message: {:?}", h.app.git.message);
+    assert!(h.has("Amend last commit"), "its button");
+    assert!(h.texts.iter().any(|(t, _)| t.contains(&format!("on origin/{branch} already"))), "pushed already: warned");
+    h.click(h.at_exact("Amend"));
+    h.frames(2);
+    assert_eq!(h.app.git.message, "a draft", "put back");
+    assert!(h.has("Commit 0 files"), "a commit again");
+    // Ticked, a file staged and the message changed: the last commit made again.
+    h.click(h.at_exact("Amend"));
+    assert!(h.wait_for(10.0, |h| h.app.git.message == "first\n\nits body"), "filled in again");
+    std::fs::write(dir.join("b.txt"), "two\n").unwrap();
+    assert!(run(&dir, &["add", "b.txt"]).0);
+    assert!(h.wait_for(15.0, |h| h.has("Amend with 1 file")), "with what is staged");
+    h.app.git.message = "first, amended".into();
+    h.frames(1);
+    h.click(h.at_exact("Amend with 1 file"));
+    // (The draft typed before Amend: back.)
+    assert!(h.wait_for(15.0, |h| h.app.git.message == "a draft" && h.shows("nothing changed")), "amended: {:?}", h.app.git.message);
+    assert_eq!(run(&dir, &["log", "--format=%s"]).1, "first, amended\n", "one commit, its message changed");
+    assert!(run(&dir, &["show", "--name-only", "--format="]).1.contains("b.txt"), "the file in it");
+    assert!(h.wait_for(5.0, |h| h.has("Commit 0 files")), "Amend off after it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A work tree's diff tab stages the lines picked alone, then a hunk;
+/// the staged diff unstages; a hunk discarded at a second press.
+#[test]
+fn a_diff_tab_stages_unstages_and_discards_lines() {
+    let git = |dir: &std::path::Path, args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map(|o| o.status.success()).unwrap_or(false);
+    let out = |dir: &std::path::Path, args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n")).unwrap_or_default();
+    let dir = std::env::temp_dir().join(format!("weft-partial-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    if !git(&dir, &["init", "-q"]) {
+        return; // no git here
+    }
+    for (k, v) in [("user.name", "weft test"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+        git(&dir, &["config", k, v]);
+    }
+    std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    assert!(git(&dir, &["add", "a.txt"]) && git(&dir, &["commit", "-q", "-m", "first"]));
+    std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\nFOUR\nfive\n").unwrap();
+    let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
+    let root = dir.display().to_string().replace('\\', "/");
+    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.set_root("local", &root);
+    h.app.side.tab = crate::app::SideTab::Git;
+    assert!(h.wait_for(20.0, |h| h.shows("Changes (1)")), "listed");
+    h.click(h.at_exact("a.txt"));
+    let texts = |h: &Harness| h.texts.iter().map(|t| t.0.clone()).take(80).collect::<Vec<_>>();
+    assert!(h.wait_for(10.0, |h| h.has("TWO") && h.has("Stage hunk") && h.has("Discard hunk\u{2026}")), "its tab and its hunk's buttons: {:?}", texts(&h));
+    let idle = |h: &Harness| h.app.git.repos_busy() == 0;
+    // "two" -> "TWO" picked, staged alone.
+    h.click(h.at_exact("two"));
+    h.click(h.at_exact("TWO"));
+    assert!(h.wait_for(5.0, |h| h.has("2 lines picked") && h.has("Stage 2 lines")), "{:?}", texts(&h));
+    h.click(h.at_exact("Stage 2 lines"));
+    assert!(h.wait_for(15.0, |h| idle(h) && out(&dir, &["diff", "--cached"]).contains("+TWO")), "staged: {}", out(&dir, &["diff", "--cached"]));
+    let staged = out(&dir, &["diff", "--cached"]);
+    assert!(!staged.contains("FOUR"), "only those lines: {staged}");
+    assert_eq!(out(&dir, &["show", ":a.txt"]), "one\nTWO\nthree\nfour\nfive\n");
+    // The rest, in the work tree's diff still: discarded at a second press.
+    // (Its diff read again first: a press is on what git has now.)
+    let settled = |h: &Harness| h.app.editor.files.iter().filter_map(|f| f.diff.as_ref()).all(|d| d.settled());
+    let toasts = |h: &Harness| h.app.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    assert!(h.wait_for(15.0, |h| idle(h) && settled(h) && h.has("FOUR") && h.shows("+1") && h.has("Discard hunk\u{2026}")), "the rest: {:?}", texts(&h));
+    h.click(h.at_exact("Discard hunk\u{2026}"));
+    assert!(h.wait_for(5.0, |h| h.has("Discard: press again")), "armed");
+    assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("FOUR"), "not yet");
+    h.click(h.at_exact("Discard: press again"));
+    assert!(h.wait_for(15.0, |h| idle(h) && !std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("FOUR")), "discarded: {:?} {:?} {:?}", std::fs::read_to_string(dir.join("a.txt")), toasts(&h), texts(&h));
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap().replace("\r\n", "\n"), "one\nTWO\nthree\nfour\nfive\n", "the staged line kept");
+    // The staged diff: unstaged by its hunk.
+    h.app.open_diff("local", &root, crate::diffview::DiffSpec::Staged(vec!["a.txt".into()]), false);
+    assert!(h.wait_for(15.0, |h| h.has("TWO") && h.has("Unstage hunk")), "{:?}", texts(&h));
+    h.click(h.at_exact("Unstage hunk"));
+    assert!(h.wait_for(15.0, |h| idle(h) && out(&dir, &["diff", "--cached"]).is_empty()), "unstaged: {}", out(&dir, &["diff", "--cached"]));
+    assert!(out(&dir, &["diff"]).contains("+TWO"), "kept in the work tree");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Diff tabs: a click in the Git tab shows a file's diff in one preview tab
 /// (two files of one name each shown, not mixed up); "keep open" keeps it,
 /// the next click opening another; a file staged whole, its diff follows it

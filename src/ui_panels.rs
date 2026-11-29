@@ -1929,6 +1929,10 @@ impl App {
                         self.actions.push(Action::OpenFile(host.clone(), path.clone(), 1));
                         ui.close_menu();
                     }
+                    if !isdir && ui.button("Blame").on_hover_text("each line with the commit that last changed it").clicked() {
+                        self.actions.push(Action::Blame(host.clone(), path.clone()));
+                        ui.close_menu();
+                    }
                     if isdir {
                         if ui.add_enabled(at_prompt, egui::Button::new("cd in terminal")).on_disabled_hover_text("no terminal of this host at its prompt").clicked() {
                             if let Some(id) = pane {
@@ -3849,6 +3853,7 @@ impl App {
         self.editor.active = self.editor.active.min(self.editor.files.len() - 1);
         // Tabs.
         let mut close = None;
+        let mut blame: Option<(String, String)> = None;
         ui.horizontal(|ui| {
         self.dock_grip(ui);
         self.panel_buttons(ui);
@@ -3942,6 +3947,14 @@ impl App {
                         close = Some((i, CloseWhich::This));
                     }
                     r.context_menu(|ui| {
+                        // A file's tab (not a diff's, a memo's or an image's).
+                        if kind == TabKind::File && f.bytes.is_none() {
+                            if ui.button("Blame").on_hover_text("each line with the commit that last changed it").clicked() {
+                                blame = Some((f.host.clone(), f.path.clone()));
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                        }
                         if let Some(w) = close_menu(ui, i, n) {
                             close = Some((i, w));
                         }
@@ -3953,6 +3966,9 @@ impl App {
             });
         });
         });
+        if let Some((host, path)) = blame {
+            self.open_blame(&host, &path);
+        }
         if let Some((i, which)) = close {
             self.ask_close_files(i, which);
             if self.editor.files.is_empty() {
@@ -4353,6 +4369,7 @@ impl App {
         if let Some(n) = replaced.filter(|n| *n != 1) {
             self.toast(format!("replaced {n}"), ToastKind::Info);
         }
+        self.ui_conflict_bar(ui, idx);
         if let Some(e) = find_error {
             self.toast(format!("replace: {e}"), ToastKind::Error);
         }
@@ -5762,6 +5779,79 @@ impl Rect2 {
 
 /// The tab context menu: close this / others / to the right / to the left /
 /// all. Items with nothing to close are disabled.
+impl App {
+    /// A file with conflict blocks in it (a merge's, a rebase's): a bar to
+    /// go from one to the next and put each back as one side, the other or
+    /// both (the file then saved as any edit, and marked resolved in the
+    /// Git tab).
+    fn ui_conflict_bar(&mut self, ui: &mut Ui, idx: usize) {
+        use weft_core::conflict::{self, Pick};
+        let f = &mut self.editor.files[idx];
+        // (A big file is not looked through each frame.)
+        if f.binary || f.text.len() > 4 << 20 || !f.text.contains("<<<<<<<") {
+            return;
+        }
+        let blocks = conflict::blocks(&f.text);
+        if blocks.is_empty() {
+            return;
+        }
+        let edit_id = Id::new(("editor", idx, f.path.clone()));
+        let can = !f.read;
+        let cur_id = Id::new(("conflict-cur", &f.host, &f.path));
+        let n = blocks.len();
+        let mut cur = ui.data(|d| d.get_temp::<usize>(cur_id)).unwrap_or(0).min(n - 1);
+        let mut go = false;
+        let mut pick = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("\u{26a0} {n} conflict{}", if n == 1 { "" } else { "s" })).size(12.0).strong().color(theme::warn()));
+            if ui.small_button("\u{2191}").on_hover_text("the conflict before").clicked() {
+                cur = (cur + n - 1) % n;
+                go = true;
+            }
+            if ui.small_button("\u{2193}").on_hover_text("the next conflict").clicked() {
+                cur = (cur + 1) % n;
+                go = true;
+            }
+            ui.label(RichText::new(format!("{} of {n}", cur + 1)).size(11.5).color(theme::text_dim()));
+            let b = &blocks[cur];
+            let name = |s: &str, or: &str| if s.is_empty() { or.to_string() } else { s.chars().take(24).collect() };
+            let tip_off = "the file is open read-only";
+            if ui.add_enabled(can, egui::Button::new(format!("Use ours ({})", name(&b.ours_name, "ours"))).small()).on_disabled_hover_text(tip_off).on_hover_text("this conflict: the lines between <<<<<<< and ======= (in a rebase: the branch rebased onto)").clicked() {
+                pick = Some(Pick::Ours);
+            }
+            if ui.add_enabled(can, egui::Button::new(format!("Use theirs ({})", name(&b.theirs_name, "theirs"))).small()).on_disabled_hover_text(tip_off).on_hover_text("this conflict: the lines between ======= and >>>>>>> (in a rebase: the commit being put on)").clicked() {
+                pick = Some(Pick::Theirs);
+            }
+            if ui.add_enabled(can, egui::Button::new("Use both").small()).on_disabled_hover_text(tip_off).on_hover_text("this conflict: ours, then theirs").clicked() {
+                pick = Some(Pick::Both);
+            }
+            ui.label(RichText::new("then save, and + in the Git tab").size(11.0).color(theme::text_faint()));
+        });
+        if let Some(p) = pick {
+            let b = &blocks[cur];
+            // Ctrl+Z in the file brings back the text from before (as a replace).
+            let mut st = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
+            let mut undoer = st.undoer();
+            let range = st.cursor.char_range().unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(0)));
+            undoer.add_undo(&(range, f.text.clone()));
+            st.set_undoer(undoer);
+            st.store(ui.ctx(), edit_id);
+            f.text = conflict::resolve(&f.text, b, p);
+            if !f.scratch {
+                f.dirty = true;
+            }
+            // (The next one is at this place now.)
+            go = cur < n - 1;
+        }
+        if go {
+            if let Some(b) = conflict::blocks(&f.text).get(cur) {
+                f.goto = Some(editfind::line_of(&f.text, b.all.start));
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(cur_id, cur));
+    }
+}
+
 fn close_menu(ui: &mut Ui, at: usize, n: usize) -> Option<CloseWhich> {
     let mut chosen = None;
     for (which, label) in CloseWhich::MENU {
