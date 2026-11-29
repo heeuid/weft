@@ -298,6 +298,39 @@ fn pass_said(c: Cmd, p: KeyPass, what: &str) -> String {
     }
 }
 
+/// A default key as it is on a Mac (None: the same): Ctrl is ⌘
+/// (Shortcut::on_mac: ⌃Tab stays); the tabs' Alt+digit is ⌘+digit, as in
+/// Terminal and iTerm2 (Option+digit types a character there); the
+/// composer's Ctrl+Space, the Mac's input source switch, is ⌘⇧. as
+/// iTerm2's composer.
+pub fn mac_default(id: &str, s: crate::keys::Shortcut) -> Option<crate::keys::Shortcut> {
+    use crate::keys::Shortcut;
+    if id == "composer" && s.key == Key::Space {
+        return Shortcut::parse("Cmd+Shift+Period");
+    }
+    let digit = matches!(s.key, Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9);
+    if s.alt && digit && !s.ctrl && !s.shift {
+        return Some(Shortcut { alt: false, cmd: true, ..s });
+    }
+    s.ctrl.then(|| s.on_mac())
+}
+
+/// A key bound with no Ctrl, Alt or ⌘ would be taken from typing: a
+/// character (Shift+letter too), or alone Enter, an arrow, Backspace. The
+/// F keys and Insert can be alone; Shift with a key that types no
+/// character can be too (Shift+PageUp scrolls in kitty, xterm, WezTerm;
+/// Shift+Enter).
+pub fn bindable(key: Key, m: Modifiers) -> bool {
+    let name = key.name();
+    let f_key = name.len() > 1 && name.starts_with('F') && name[1..].bytes().all(|b| b.is_ascii_digit());
+    let character = name.chars().count() == 1
+        || matches!(
+            key,
+            Key::Space | Key::Colon | Key::Comma | Key::Backslash | Key::Slash | Key::Pipe | Key::Questionmark | Key::Exclamationmark | Key::OpenBracket | Key::CloseBracket | Key::OpenCurlyBracket | Key::CloseCurlyBracket | Key::Backtick | Key::Minus | Key::Period | Key::Plus | Key::Equals | Key::Semicolon | Key::Quote
+        );
+    m.ctrl || m.alt || m.mac_cmd || f_key || key == Key::Insert || (m.shift && !character)
+}
+
 /// What no setting changes, under the keyboard window's commands.
 const TERM_KEYS_ALWAYS: &str = "Always as they are: the keys the system takes first (Alt+Tab, the Windows key), a key while a syllable is being composed (IME), \
 every key in copy mode (Esc leaves it), Enter in a terminal whose program ended (starts it again). Outside a terminal (the editor, a search box) weft's keys are weft's. \
@@ -662,7 +695,7 @@ impl App {
         // What is on top and takes Esc itself goes first: the palette, the
         // connect box, a question, a file dialog; a composer, a search or
         // the editor's find bar that has the keyboard.
-        if self.palette.is_some() || self.connect.is_some() || self.confirm.is_some() || self.file_op.is_some() {
+        if self.palette.is_some() || self.connect.is_some() || self.confirm.is_some() || self.file_op.is_some() || self.paste_ask.is_some() || self.clip_read.is_some() {
             return;
         }
         if let Some(f) = focused {
@@ -673,6 +706,10 @@ impl App {
         // settings.json being edited and not applied stays (Esc is not
         // Apply, nor throwing it away).
         let editing = self.settings_window.as_ref().is_some_and(|w| w.text != w.shown);
+        // A menu open (a key's, in Keyboard shortcuts): Esc is its.
+        if ctx.memory(|m| m.any_popup_open()) {
+            return;
+        }
         if !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             return;
         }
@@ -791,7 +828,10 @@ impl App {
                 None => defaults
                     .iter()
                     .filter_map(|d| parse(d).map(|s| (s, default_pass(id, d))))
-                    .map(|(s, p)| if crate::app::MAC_KEYS && s.ctrl { (s.on_mac(), KeyPass::Weft) } else { (s, p) })
+                    .map(|(s, p)| match mac_default(id, s) {
+                        Some(m) if crate::app::MAC_KEYS => (m, KeyPass::Weft),
+                        _ => (s, p),
+                    })
                     .collect(),
             };
             self.key_passes.extend(binds.iter().filter(|(_, p)| *p != KeyPass::Weft).map(|(s, p)| (*c, *s, *p)));
@@ -842,12 +882,27 @@ impl App {
         if key == Key::Escape && !m.any() {
             return;
         }
+        if !bindable(key, m) {
+            if let Some(w) = self.keys_window.as_mut() {
+                w.capture = Some(id);
+                w.note = Some(format!("{} types: add Ctrl or Alt (F keys can be alone)", crate::keys::Shortcut { ctrl: false, cmd: false, shift: m.shift, alt: false, key }.label()));
+            }
+            return;
+        }
+        if let Some(w) = self.keys_window.as_mut() {
+            w.note = None;
+        }
         let sc = crate::keys::Shortcut { ctrl: m.ctrl, cmd: m.mac_cmd, shift: m.shift, alt: m.alt, key };
         let mut list = self.bindings_of(id);
         if !list.iter().any(|(k, _)| *k == sc.label()) {
             list.push((sc.label(), KeyPass::Weft));
         }
         self.set_bindings(id, Some(list));
+    }
+
+    #[cfg(test)]
+    pub fn bindings_of_pub(&self, id: &str) -> Vec<(String, KeyPass)> {
+        self.bindings_of(id)
     }
 
     /// A command's keys now, each with who gets it in a terminal.
@@ -2258,7 +2313,12 @@ impl App {
         let clash_n = COMMANDS.iter().filter(|c| clashing(&self.keymap_labels(c.0), c.2)).count();
         crate::widgets::dialog(ctx, "Keyboard shortcuts", vec2(680.0, 600.0)).open(&mut open).resizable(true).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut w.query).hint_text("search commands or keys…").desired_width(ui.available_width() - 96.0));
+                let search = ui.add(TextEdit::singleline(&mut w.query).hint_text("search commands or keys…").desired_width(ui.available_width() - 96.0));
+                // Opened: typing searches (as VS Code's keybindings).
+                if !w.searched {
+                    w.searched = true;
+                    search.request_focus();
+                }
                 if ui.add_enabled(changed_n > 0, egui::Button::new("Reset all")).on_hover_text("every command back to its default keys").clicked() {
                     reset_all = true;
                 }
@@ -2270,7 +2330,7 @@ impl App {
                     let label = if clash_n > 0 { label.color(theme::error()) } else { label };
                     ui.toggle_value(&mut w.clashes_only, label).on_hover_text("only the commands sharing a key with another");
                 });
-                ui.label(RichText::new("+ then press the keys · click a key to remove it · the word by a key: who gets it in a terminal (click: weft → program → auto)").size(11.0).color(theme::text_faint()));
+                ui.label(RichText::new("+ then press the keys · click a key: who gets it in a terminal, or remove it (×) · the word by a key: who gets it").size(11.0).color(theme::text_faint()));
             });
             ui.add_space(2.0);
             ui.separator();
@@ -2322,7 +2382,11 @@ impl App {
                             right.add_space(22.0);
                         }
                         if capturing {
-                            right.label(RichText::new("press keys… (Esc cancels)").size(12.0).color(theme::accent()));
+                            let (said, color) = match &w.note {
+                                Some(n) => (n.as_str(), theme::warn()),
+                                None => ("press keys… (Esc cancels)", theme::accent()),
+                            };
+                            right.label(RichText::new(said).size(12.0).color(color));
                         } else if icons::button(&mut right, Icon::Plus, "add a key: click, then press it").clicked() {
                             w.capture = Some(id);
                         }
@@ -2330,18 +2394,45 @@ impl App {
                             right.label(RichText::new("no key").size(11.5).italics().color(theme::text_faint()));
                         }
                         for (k, pass) in binds.iter().rev() {
-                            // Who gets it in a terminal: click for the next.
+                            // Who gets it in a terminal, shown; chosen in the
+                            // key's menu.
                             let cmd_key = crate::keys::Shortcut::parse(k).is_some_and(|s| s.cmd);
                             let word = RichText::new(pass.name()).size(10.5).color(if *pass == KeyPass::Weft { theme::text_faint() } else { theme::accent() });
                             let tip = if cmd_key { "in a terminal: weft's (a terminal has no ⌘ key: it cannot be sent there)".to_string() } else { pass_said(*cmd, *pass, label) };
-                            if right.add_enabled(!cmd_key, egui::Button::new(word).small().frame(false)).on_hover_text(tip).on_disabled_hover_text("a terminal has no ⌘ key: it cannot be sent there").clicked() {
-                                let next = KeyPass::ALL[(KeyPass::ALL.iter().position(|x| x == pass).unwrap_or(0) + 1) % KeyPass::ALL.len()];
-                                change = Some((id, Some(binds.iter().map(|(x, p)| (x.clone(), if x == k { next } else { *p })).collect())));
-                            }
+                            let word = right.add(egui::Button::new(word).small().frame(false)).on_hover_text(tip);
                             let others: Vec<&str> = uses.get(k).map(|v| v.iter().copied().filter(|x| x != label).collect()).unwrap_or_default();
-                            if key_chip(&mut right, k, !others.is_empty(), &others).clicked() {
+                            let (chip, remove) = key_chip(&mut right, k, !others.is_empty(), &others);
+                            let menu = Id::new(("key-menu", *id, k.as_str()));
+                            if remove {
                                 change = Some((id, Some(binds.iter().filter(|(x, _)| x != k).cloned().collect())));
+                            } else if chip.clicked() || chip.secondary_clicked() || word.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(menu));
                             }
+                            egui::popup_below_widget(ui, menu, &chip, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                                ui.set_min_width(280.0);
+                                ui.label(RichText::new(format!("{k} in a terminal goes to:")).size(12.0).strong());
+                                ui.add_enabled_ui(!cmd_key, |ui| {
+                                    for p in KeyPass::ALL {
+                                        let what = match p {
+                                            KeyPass::Weft => "weft: runs the command",
+                                            KeyPass::Program => "the program: weft does nothing",
+                                            KeyPass::Auto => "auto: a full-screen program's (vim, less), else weft's",
+                                        };
+                                        if ui.radio(*pass == p, what).on_hover_text(pass_said(*cmd, p, label)).clicked() && *pass != p {
+                                            change = Some((id, Some(binds.iter().map(|(x, q)| (x.clone(), if x == k { p } else { *q })).collect())));
+                                            ui.memory_mut(|m| m.close_popup());
+                                        }
+                                    }
+                                });
+                                if cmd_key {
+                                    ui.label(RichText::new("a terminal has no ⌘ key: it cannot be sent there").size(11.0).color(theme::text_faint()));
+                                }
+                                ui.separator();
+                                if ui.button("Remove this key").clicked() {
+                                    change = Some((id, Some(binds.iter().filter(|(x, _)| x != k).cloned().collect())));
+                                    ui.memory_mut(|m| m.close_popup());
+                                }
+                            });
                         }
                         // The name gets what the right side left.
                         let name_right = right.min_rect().left() - 10.0;
@@ -2369,6 +2460,9 @@ impl App {
         }
         if open {
             self.keys_window = Some(w);
+        } else {
+            // A key's menu left open would come back with the window.
+            ctx.memory_mut(|m| m.close_popup());
         }
     }
 
@@ -4773,21 +4867,34 @@ impl App {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(500));
-        egui::Area::new(Id::new("toasts")).anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -36.0)).order(egui::Order::Tooltip).interactable(false).show(ctx, |ui| {
-            for t in &self.toasts {
+        let mut closed = None;
+        egui::Area::new(Id::new("toasts")).anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -36.0)).order(egui::Order::Tooltip).show(ctx, |ui| {
+            for (i, t) in self.toasts.iter_mut().enumerate() {
                 let col = match t.kind {
                     ToastKind::Info => theme::accent(),
                     ToastKind::Ok => theme::success(),
                     ToastKind::Error => theme::error(),
                 };
-                egui::Frame::new().fill(theme::bg_raised()).stroke(Stroke::new(1.0_f32, theme::border())).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
+                let shown = egui::Frame::new().fill(theme::bg_raised()).stroke(Stroke::new(1.0_f32, theme::border())).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
                     ui.set_max_width(380.0);
-                    let r = ui.label(RichText::new(&t.text).size(12.5).color(theme::text()));
+                    let r = ui.add(egui::Label::new(RichText::new(&t.text).size(12.5).color(theme::text())).selectable(false));
                     ui.painter().rect_filled(egui::Rect::from_min_size(pos2(r.rect.left() - 8.0, r.rect.top()), vec2(3.0, r.rect.height())), CornerRadius::same(1), col);
                 });
+                let resp = shown.response.interact(Sense::click());
+                // Read while the pointer is on it: it stays.
+                if resp.hovered() {
+                    t.at = std::time::Instant::now();
+                }
+                if resp.clicked() {
+                    closed = Some(i);
+                }
+                resp.on_hover_text("click: close");
                 ui.add_space(6.0);
             }
         });
+        if let Some(i) = closed {
+            self.toasts.remove(i);
+        }
     }
 }
 
@@ -4982,7 +5089,8 @@ fn group(c: Cmd) -> &'static str {
 /// minutes, hours). 0 shows `zero`.
 /// A key binding drawn as keycaps ("Ctrl" "Shift" "T"); hovering shows the
 /// × that a click acts on (remove). Red when another command has it too.
-fn key_chip(ui: &mut Ui, label: &str, clash: bool, others: &[&str]) -> egui::Response {
+/// A key as caps, and its × (true: the × was clicked: remove it).
+fn key_chip(ui: &mut Ui, label: &str, clash: bool, others: &[&str]) -> (egui::Response, bool) {
     let font = FontId::monospace(11.5);
     let parts: Vec<&str> = if label.ends_with("++") { vec![label.trim_end_matches("++"), "+"] } else { label.split('+').collect() };
     let widths: Vec<f32> = parts.iter().map(|p| text_width(ui.painter(), p, font.clone()) + 10.0).collect();
@@ -5001,9 +5109,18 @@ fn key_chip(ui: &mut Ui, label: &str, clash: bool, others: &[&str]) -> egui::Res
         x += pw + gap;
     }
     let cx = rect.right() - cross / 2.0 - 3.0;
-    ui.painter().text(pos2(cx, rect.center().y), Align2::CENTER_CENTER, "\u{00d7}", FontId::proportional(13.0), if hot { theme::error() } else { theme::text_faint() });
-    let tip = if others.is_empty() { "click to remove this key".to_string() } else { format!("also bound to: {} · click to remove", others.join(", ")) };
-    resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
+    let on_x = |p: Option<egui::Pos2>| p.is_some_and(|p| p.x >= cx - cross / 2.0);
+    let x_hot = hot && on_x(resp.hover_pos());
+    ui.painter().text(pos2(cx, rect.center().y), Align2::CENTER_CENTER, "\u{00d7}", FontId::proportional(13.0), if x_hot { theme::error() } else { theme::text_faint() });
+    let remove = resp.clicked() && on_x(resp.interact_pointer_pos());
+    let tip = if x_hot {
+        "remove this key".to_string()
+    } else if others.is_empty() {
+        "click: who gets it in a terminal, or remove it".to_string()
+    } else {
+        format!("also bound to: {} · click: who gets it, or remove it", others.join(", "))
+    };
+    (resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand), remove)
 }
 
 fn secs_input(ui: &mut Ui, id: &str, secs: &mut u64, zero: &str) -> bool {
@@ -5543,6 +5660,25 @@ fn close_menu(ui: &mut Ui, at: usize, n: usize) -> Option<CloseWhich> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mac_gets_its_own_keys() {
+        use crate::keys::Shortcut;
+        let mac = |id: &str, k: &str| super::mac_default(id, Shortcut::parse(k).unwrap()).map(|s| s.label());
+        assert_eq!(mac("tab_1", "Alt+1").as_deref(), Some("Cmd+1"), "Option+digit types there");
+        assert_eq!(mac("composer", "Ctrl+Space").as_deref(), Some("Cmd+Shift+Period"), "Ctrl+Space switches the input source");
+        assert_eq!(mac("new_tab", "Ctrl+Shift+T").as_deref(), Some("Cmd+Shift+T"));
+        assert_eq!(mac("next_tab", "Ctrl+Tab").as_deref(), Some("Ctrl+Tab"), "Cmd+Tab is the system's");
+        assert_eq!(mac("focus_left", "Alt+Left"), None);
+    }
+
+    #[test]
+    fn a_key_that_types_is_not_bound_alone() {
+        use egui::{Key, Modifiers};
+        assert!(!super::bindable(Key::A, Modifiers::NONE) && !super::bindable(Key::A, Modifiers::SHIFT) && !super::bindable(Key::Enter, Modifiers::NONE));
+        assert!(super::bindable(Key::PageUp, Modifiers::SHIFT) && super::bindable(Key::Enter, Modifiers::SHIFT) && !super::bindable(Key::Comma, Modifiers::SHIFT) && !super::bindable(Key::ArrowUp, Modifiers::NONE));
+        assert!(super::bindable(Key::A, Modifiers::CTRL) && super::bindable(Key::F5, Modifiers::NONE) && super::bindable(Key::Insert, Modifiers::SHIFT) && super::bindable(Key::F12, Modifiers::SHIFT));
+    }
+
     #[test]
     fn the_palette_matches_fuzzy_text_glob_or_regex() {
         use super::{palette_matches, COMMANDS};

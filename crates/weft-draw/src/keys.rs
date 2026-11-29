@@ -76,6 +76,12 @@ impl Shortcut {
         self.ctrl as u8 + self.cmd as u8 + self.shift as u8 + self.alt as u8
     }
 
+    /// The modifiers held for it, as egui gives them (command: ⌘ on a
+    /// Mac, Ctrl elsewhere).
+    pub fn modifiers_held(&self) -> Modifiers {
+        Modifiers { alt: self.alt, ctrl: self.ctrl, shift: self.shift, mac_cmd: self.cmd, command: if cfg!(target_os = "macos") { self.cmd } else { self.ctrl } }
+    }
+
     /// The key a Mac has for one of weft's defaults: its Ctrl is ⌘ there
     /// (as in every Mac app and terminal; Ctrl stays the program's). Not
     /// with Tab or Space: ⌘Tab and ⌘Space are the system's (switching

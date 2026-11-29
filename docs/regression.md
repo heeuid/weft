@@ -300,7 +300,7 @@ What the numbers don't show:
 | The status bar: text size and UI scale buttons, the terminal's size, an agent that is not there with reconnect and password… | `regress::the_status_bar` |
 | Dialogs fit a small window | `regress::dialogs_fit_a_small_window` |
 | Esc closes every dialog, menu and picker; it goes to what has the keyboard (the shell, a composer or the palette on top) | `regress::every_dialog_closes_on_escape`, `regress::escape_goes_to_what_has_the_keyboard` |
-| The composer sends on Enter; Tab completes | `regress::the_composer_sends_on_enter`, `app::tests::completion_lcp_then_cycle` |
+| The composer sends on Enter (its text then its Enter, not asked about as a paste, bracketed or not); Tab completes | `regress::the_composer_sends_on_enter`, `app::tests::completion_lcp_then_cycle` |
 | A memo is typed and saved by its button; its tab is named after its first line; the list, newest first | `regress::a_memo_is_typed_and_saved`, `ui_panels::tests::memo_tab_is_named_after_the_first_line`, `app::tests::memo_list_newest_first_with_titles` |
 | Privacy: "never" reads 0 while typed in | `ui_panels::tests::never_reads_zero_once_clicked` |
 | Restart: a newer weft lights the button | `regress::a_newer_weft_offers_a_restart` |
@@ -370,6 +370,13 @@ What the numbers don't show:
 | Ctrl+V in a full-screen program (vim, nano) sends ^V to it, not a paste; Ctrl+Shift+V and Shift+Insert paste there; at a prompt Ctrl+V pastes | `regress::ctrl_v_is_a_full_screen_programs_own` |
 | Ctrl+V with no text on the clipboard (egui drops the press, only the release comes): still vim's ^V and copy mode's block, Ctrl let go first or not; at a prompt "nothing to paste" is said; after a paste that came, its release sends nothing more and leaves nothing behind; a v typed is a v; Shift+Delete is the key, not ^X | `regress::ctrl_v_works_whatever_is_copied` |
 | Settings opens on Ctrl+, and closes on Esc; settings.json edited and not applied keeps it open | `regress::settings_opens_on_ctrl_comma_and_closes_on_esc` |
+| A paste that would run line by line (no bracketed paste) is asked first: nothing typed until Enter (counted once seen), Esc pastes nothing; one meanwhile is not pasted and said; bracketed it pastes at once; switched off nothing is asked | `regress::a_paste_that_would_run_is_asked_first` |
+| When a paste is asked about: a line break with no bracketed paste, or more than 5 KiB | `paste_ask::tests::a_paste_is_asked_about_when_it_would_run_or_flood` |
+| Ctrl+V given to a full-screen program ("auto") with text copied: said once a run where pasting is | `regress::ctrl_v_given_to_a_full_screen_program_is_said_once` |
+| Keyboard shortcuts: a click on a key opens its menu (who gets it, remove), Esc closes the menu only, the × removes; a key that types is not taken and says why; the search has the keyboard on opening | `regress::the_keys_window_asks_before_it_removes` |
+| Toasts: kept while hovered, a click closes one, an error stays until clicked (notes make room first), a note goes | `regress::toasts_stay_while_read` |
+| Mac defaults: Alt+digit tabs are ⌘+digit, the composer is ⌘⇧., Ctrl is ⌘ (⌃Tab stays) | `ui_panels::tests::a_mac_gets_its_own_keys` |
+| A key that types (a letter, Shift+letter, Enter, an arrow) is not bound alone; F keys, Insert and Shift with a key that types no character (Shift+PageUp, Shift+Enter) can be | `ui_panels::tests::a_key_that_types_is_not_bound_alone` |
 | Each of weft's keys says who gets it in a terminal (settings "keys": a list, or each key with "weft"/"program"/"auto"): a key given to the program reaches it and its command does not run; paste's Ctrl+V is "auto" by default, "program" ^V at a prompt, "weft" a paste in vim; a key taken off paste is the program's; paste on F5 asks the clipboard; ⌘ keys stay weft's; outside a terminal the keys are weft's | `regress::each_key_says_who_gets_it_in_a_terminal` |
 | Ctrl and ⌘ are two keys; a Mac's defaults have ⌘ for Ctrl (settings read as written); "Cmd+" read and written | `keys::tests::ctrl_and_cmd_are_two_keys`, `keys::tests::parse_and_label` |
 | Table cells: letters, a cell, a block; Ctrl+C; the menu | `ui_panels::tests::a_table_selection_copies_letters_a_cell_or_a_block`, `regress::table_cells_select_and_copy` |

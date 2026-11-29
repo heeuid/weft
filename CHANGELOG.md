@@ -5,6 +5,40 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## 0.13.5
+
+Usability, set against how other terminals and the platforms do it.
+
+Added
+- **A paste that would run is asked about first.** Text with a line
+  break into a terminal with no bracketed paste (cmd.exe, a serial
+  console, a shell that did not ask for it) runs line by line as it is
+  pasted; weft asks first, as Windows Terminal does (also for more than
+  5 KB). Enter pastes, Esc does not; off in Settings or in the dialog.
+  The composer's own text, written to run, is not asked about.
+- **Ctrl+V given to a full-screen program says so once.** With text
+  copied and Ctrl+V "auto", vim (and tmux, which is full screen too)
+  gets ^V; the first time a run, weft says which key pastes.
+
+Changed
+- **Closing questions take the keyboard.** While "Close weft?", "Still
+  running" or "Unsaved changes" is asked, no key reaches the terminal
+  behind; Enter is the first button (Save and close / Close anyway) once
+  the question has been in view a moment, Esc cancels, as the clipboard
+  question already did.
+- **Keyboard shortcuts: a click on a key no longer removes it.** It
+  opens the key's menu (who gets it in a terminal: weft, the program or
+  auto; Remove); its × removes it. A key that types (a letter,
+  Shift+letter, Enter) is not taken alone and says why. The search field
+  has the keyboard when the window opens.
+- **Toasts stay while read.** The pointer on one keeps it, a click closes
+  it; an error stays until clicked (as VS Code's; notes make room
+  first); a longer note stays longer.
+- **Mac defaults:** tabs are ⌘1…⌘9 (Option+digit types a character
+  there; Terminal and iTerm2 use ⌘), and the composer is ⌘⇧. (iTerm2's
+  composer key; Ctrl+Space switches the input source on a Mac). Keys
+  set in settings.json are read as written.
+
 ## 0.13.4
 
 Fixed

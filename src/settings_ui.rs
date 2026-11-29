@@ -286,6 +286,7 @@ impl App {
                 ui.end_row();
             });
             ui.checkbox(&mut s.confirm_running, "Ask before closing a terminal where a command is running");
+            ui.checkbox(&mut s.confirm_paste, "Ask before pasting lines that would run (no bracketed paste), or a lot of text");
             ui.checkbox(&mut s.guess_blocks, "Show command blocks guessed from the output (shells weft has no integration for)");
             ui.horizontal(|ui| {
                 ui.label("Graphics backend:");

@@ -19,6 +19,13 @@ impl App {
         }
         self.poll();
         self.clip_read_keys(ctx);
+        self.paste_ask_keys(ctx);
+        self.confirm_keys(ctx);
+        if self.clip_read.is_some() || self.paste_ask.is_some() || self.confirm.is_some() {
+            for p in self.panes.values_mut() {
+                p.preedit.clear();
+            }
+        }
         self.handle_global_keys(ctx);
         self.escape_closes_windows(ctx);
 
@@ -55,6 +62,7 @@ impl App {
         self.ui_host_key(ctx);
         self.ui_display_test(ctx);
         self.ui_clip_read(ctx);
+        self.ui_paste_ask(ctx);
         self.ui_toasts(ctx);
         self.ui_dock_drop(ctx);
         self.apply_actions();

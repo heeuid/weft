@@ -447,6 +447,17 @@ fn closing_an_unsaved_file_asks() {
     // Esc: as Cancel.
     h.key(Key::Escape, Modifiers::NONE);
     assert!(h.app.confirm.is_none() && h.app.editor.files.len() == 1 && h.app.editor.files[0].dirty);
+    // Enter as it comes up is no answer (and goes nowhere else); once seen
+    // a moment it is the first button: Save and close.
+    h.app.ask_close_files(i, CloseWhich::This);
+    h.frames(2);
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.app.confirm.is_some() && h.app.editor.files.len() == 1, "an Enter at once: no answer");
+    h.app.confirm.as_mut().unwrap().quiet.since = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.wait_for(20.0, |h| h.app.editor.files.is_empty()), "Enter: saved and closed");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
+    let (file, i) = dirty_file(&mut h, "a.txt");
     // Save and close.
     h.app.ask_close_files(i, CloseWhich::This);
     h.frames(2);
@@ -763,16 +774,24 @@ fn the_editor_buttons_stay_put() {
     assert_eq!(at(&h, "Reload"), clean, "unsaved: Reload stays");
 }
 
-/// The composer sends its line on Enter and closes.
+/// The composer sends its line on Enter and closes; written to run, it
+/// is not asked about as a paste (its text, then its Enter, with no
+/// bracketed paste too).
 #[test]
 fn the_composer_sends_on_enter() {
     let mut h = Harness::new(json!({}));
     let pane = h.app.active_pane_id().unwrap();
+    h.frames(3);
+    h.app.panes.get_mut(&pane).unwrap().term.bracketed_paste = false;
+    h.app.panes.get_mut(&pane).unwrap().sent_log.clear();
     h.command("composer");
     h.type_text("echo hi");
+    h.app.panes.get_mut(&pane).unwrap().composer.as_mut().unwrap().text.push_str("\necho two");
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
     assert!(h.app.panes[&pane].composer.is_none(), "closed after sending");
+    assert!(h.app.paste_ask.is_none(), "not asked");
+    assert!(String::from_utf8_lossy(&h.app.panes[&pane].sent_log).ends_with("echo hi\recho two\r"), "its text, then its Enter");
 }
 
 /// Side panels and editors can be split into more, each a panel of its own.
@@ -2061,6 +2080,146 @@ fn ctrl_v_works_whatever_is_copied() {
     assert!(p.copy.is_some() && p.sel.is_some_and(|s| s.mode == crate::app::SelMode::Block), "a block");
 }
 
+/// A paste that would run line by line (no bracketed paste) is asked
+/// about first, as Windows Terminal does: nothing is typed until Enter
+/// (counted once seen a moment) pastes; Esc pastes nothing. Bracketed, a
+/// few lines paste at once; switched off, nothing is asked.
+#[test]
+fn a_paste_that_would_run_is_asked_first() {
+    let mut h = Harness::new(json!({}));
+    h.frames(3);
+    let id = h.app.active_pane_id().unwrap();
+    let sent = |h: &mut Harness| String::from_utf8_lossy(&std::mem::take(&mut h.app.panes.get_mut(&id).unwrap().sent_log)).into_owned();
+    let seen = |h: &mut Harness| h.app.paste_ask.as_mut().unwrap().quiet.since = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    h.app.panes.get_mut(&id).unwrap().term.bracketed_paste = false;
+    sent(&mut h);
+    h.frame_held(vec![Event::Paste("echo one\necho two".into())], CTRL);
+    h.frames(2);
+    assert!(h.shows("Paste 2 lines?") && sent(&mut h).is_empty(), "asked, nothing typed");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.app.paste_ask.is_some() && sent(&mut h).is_empty(), "an Enter at once: no answer");
+    seen(&mut h);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(1);
+    assert_eq!(sent(&mut h), "echo one\recho two", "Enter pastes it");
+    // A paste while one is asked: not pasted, and said.
+    h.frame_held(vec![Event::Paste("one\ntwo".into())], CTRL);
+    h.frames(1);
+    h.app.paste_or_ask(id, "three\nfour".into());
+    assert!(h.app.toasts.iter().any(|t| t.text.contains("a paste is waiting")), "said");
+    seen(&mut h);
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(1);
+    assert!(sent(&mut h).is_empty());
+    h.frame_held(vec![Event::Paste("rm -rf build\n".into())], CTRL);
+    h.frames(2);
+    seen(&mut h);
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(1);
+    assert!(h.app.paste_ask.is_none() && sent(&mut h).is_empty(), "Esc: nothing");
+    // Bracketed: the shell takes it as one, not run.
+    h.app.panes.get_mut(&id).unwrap().term.bracketed_paste = true;
+    h.frame_held(vec![Event::Paste("a\nb".into())], CTRL);
+    h.frames(1);
+    assert!(h.app.paste_ask.is_none() && sent(&mut h).contains("a\rb"), "pasted at once");
+    // Switched off: pasted as it is.
+    h.app.panes.get_mut(&id).unwrap().term.bracketed_paste = false;
+    h.app.settings.confirm_paste = false;
+    h.frame_held(vec![Event::Paste("a\nb".into())], CTRL);
+    h.frames(1);
+    assert!(h.app.paste_ask.is_none() && sent(&mut h) == "a\rb", "off: pasted");
+}
+
+/// Ctrl+V in a full-screen program with text copied is the program's
+/// ("auto"): said once a run where pasting is (tmux is full screen too).
+#[test]
+fn ctrl_v_given_to_a_full_screen_program_is_said_once() {
+    let mut h = Harness::new(json!({}));
+    h.frames(3);
+    let id = h.app.active_pane_id().unwrap();
+    let p = h.app.panes.get_mut(&id).unwrap();
+    p.term.feed(&mut p.parser, b"\x1b[?1049h");
+    let said = |h: &Harness| h.app.toasts.iter().filter(|t| t.text.contains("went to the full-screen program")).count();
+    h.frame_held(vec![Event::Paste("x".into())], CTRL);
+    h.frames(1);
+    assert_eq!(said(&h), 1, "said: {:?}", h.app.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
+    assert!(h.app.toasts.iter().any(|t| t.text.contains("To paste: Ctrl+Shift+V")), "where pasting is");
+    h.frame_held(vec![Event::Paste("x".into())], CTRL);
+    h.frames(1);
+    assert_eq!(said(&h), 1, "once");
+}
+
+/// The keyboard window: a click on a key opens its menu (who gets it in a
+/// terminal, remove), not a removal; its × removes it. A key that types
+/// (a letter, Shift+letter) is not taken, and says why; the search field
+/// has the keyboard on opening.
+#[test]
+fn the_keys_window_asks_before_it_removes() {
+    let mut h = Harness::new(json!({}));
+    h.frames(3);
+    h.command("keys");
+    h.frames(2);
+    h.type_text("split right");
+    h.frames(2);
+    assert_eq!(h.app.keys_window.as_ref().unwrap().query, "split right", "typing searches");
+    h.click(h.at_exact("D"));
+    h.frames(2);
+    assert!(h.shows("Remove this key") && h.app.bindings_of_pub("split_right").len() == 1, "a menu, nothing removed");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
+    assert!(!h.shows("Remove this key") && h.app.keys_window.is_some(), "Esc: the menu closes, not the window");
+    h.click(h.at_exact("D"));
+    h.frames(2);
+    h.click_text("the program: weft does nothing");
+    h.frames(2);
+    assert_eq!(h.app.bindings_of_pub("split_right")[0].1, crate::app::KeyPass::Program, "chosen in the menu");
+    h.click(h.at_exact("D"));
+    h.frames(2);
+    h.click_text("Remove this key");
+    h.frames(2);
+    assert!(h.app.bindings_of_pub("split_right").is_empty(), "removed");
+    // A key that types: not taken.
+    h.app.keys_window.as_mut().unwrap().capture = Some("split_right");
+    h.key(Key::A, Modifiers::SHIFT);
+    h.frames(2);
+    assert!(h.app.bindings_of_pub("split_right").is_empty() && h.shows("types: add Ctrl or Alt"), "said why");
+    h.key(Key::F7, Modifiers::NONE);
+    h.frames(1);
+    assert_eq!(h.app.bindings_of_pub("split_right")[0].0, "F7", "an F key alone is");
+}
+
+/// A toast stays while the pointer is on it, a click closes it; an error
+/// stays until clicked, a note goes after a while.
+#[test]
+fn toasts_stay_while_read() {
+    use crate::app::ToastKind;
+    let mut h = Harness::new(json!({}));
+    h.frames(3);
+    h.app.toast("a note", ToastKind::Info);
+    h.app.toast("an error", ToastKind::Error);
+    h.frames(2);
+    for t in &mut h.app.toasts {
+        t.at -= std::time::Duration::from_secs(60);
+    }
+    h.frames(2);
+    assert!(!h.shows("a note") && h.shows("an error"), "the error stays");
+    h.click_text("an error");
+    h.frames(2);
+    assert!(h.app.toasts.is_empty(), "clicked: closed");
+    h.app.toast("kept error", ToastKind::Error);
+    for n in 0..6 {
+        h.app.toast(format!("note {n}"), ToastKind::Info);
+    }
+    assert!(h.app.toasts.iter().any(|t| t.text == "kept error"), "notes make room before an error");
+    h.app.toasts.clear();
+    h.app.toast("read me", ToastKind::Info);
+    h.frames(2);
+    h.app.toasts[0].at -= std::time::Duration::from_secs(3);
+    h.hover(h.at("read me"));
+    h.frames(1);
+    assert!(h.app.toasts[0].at.elapsed() < std::time::Duration::from_secs(1), "its time starts again while hovered");
+}
+
 /// Settings opens on Ctrl+, (⌘, on a Mac) as in other terminals and
 /// closes on Esc like weft's other windows; settings.json edited and not
 /// applied keeps it open.
@@ -2180,7 +2339,7 @@ fn a_clipboard_read_is_asked_first() {
     let ask = |h: &mut Harness, bell: bool| h.app.handle_term_event(id, TermEvent::ClipboardRead { target: "c".into(), bell });
     // In view a moment with nothing typed, as if waited for.
     let seen = |h: &mut Harness| {
-        if let Some(t) = h.app.clip_read.as_mut().and_then(|r| r.quiet.as_mut()) {
+        if let Some(t) = h.app.clip_read.as_mut().and_then(|r| r.quiet.since.as_mut()) {
             *t -= std::time::Duration::from_secs(1);
         }
     };

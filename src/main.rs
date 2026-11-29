@@ -7,6 +7,8 @@
 
 mod app;
 mod clipread;
+mod modal;
+mod paste_ask;
 mod confirm;
 mod copymode;
 mod display_test;

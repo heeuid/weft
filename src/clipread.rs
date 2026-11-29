@@ -5,7 +5,7 @@
 //! it is now, Esc gives it nothing (an empty answer: it does not wait).
 //! While it is asked no key reaches a terminal, and Enter (or the button)
 //! counts only after the question has been in view a moment with nothing
-//! typed: an Enter meant for the shell is never a yes.
+//! typed: an Enter meant for the shell is never a yes (crate::modal).
 
 use crate::app::{App, ToastKind};
 use base64::Engine;
@@ -15,10 +15,6 @@ use std::time::{Duration, Instant};
 /// empty clipboard sends none: a paste of the user's own after it is
 /// theirs, not the program's).
 pub const READ_WAIT: Duration = Duration::from_secs(1);
-
-/// The question in view this long, with no key pressed and weft in front,
-/// before Enter or its button gives the clipboard.
-const SEEN_FIRST: Duration = Duration::from_millis(600);
 
 /// A program refused asks again within this: refused again, unasked.
 const REFUSED_FOR: Duration = Duration::from_secs(10);
@@ -37,8 +33,7 @@ pub struct ClipRead {
     pub target: String,
     pub bell: bool,
     pub at: Instant,
-    /// In view with nothing typed since (None: not drawn yet).
-    pub quiet: Option<Instant>,
+    pub quiet: crate::modal::Quiet,
 }
 
 /// The OSC 52 answer: the text, or nothing.
@@ -57,7 +52,7 @@ impl App {
             self.send_clip(pane, &answer(&target, bell, ""));
             return;
         }
-        self.clip_read = Some(ClipRead { pane, host, target, bell, at: Instant::now(), quiet: None });
+        self.clip_read = Some(ClipRead { pane, host, target, bell, at: Instant::now(), quiet: Default::default() });
     }
 
     fn send_clip(&mut self, pane: usize, bytes: &[u8]) {
@@ -73,42 +68,10 @@ impl App {
             self.clip_read = None;
         }
         if let Some(r) = self.clip_read.as_mut() {
-            // Every key is held back while it is asked: Enter and Esc (no
-            // other key held) answer, any other key or weft not in front
-            // starts the moment again.
-            let (enter, esc, busy) = ctx.input_mut(|i| {
-                let plain = i.modifiers.is_none();
-                let (mut enter, mut esc, mut busy) = (false, false, !i.focused);
-                i.events.retain(|e| match e {
-                    egui::Event::Key { key, pressed, .. } => {
-                        if *pressed {
-                            match key {
-                                egui::Key::Enter if plain => enter = true,
-                                egui::Key::Escape if plain => esc = true,
-                                _ => busy = true,
-                            }
-                        }
-                        false
-                    }
-                    egui::Event::Text(_) | egui::Event::Ime(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut => {
-                        busy = true;
-                        false
-                    }
-                    _ => true,
-                });
-                (enter, esc, busy)
-            });
-            let ready = !busy && r.quiet.is_some_and(|t| t.elapsed() >= SEEN_FIRST);
-            if esc && r.quiet.is_some() {
-                self.clip_refuse();
-            } else if enter && ready {
-                self.clip_allow(ctx);
-            } else {
-                if (enter || busy) && r.quiet.is_some() {
-                    r.quiet = Some(Instant::now());
-                }
-                let left = r.quiet.map_or(SEEN_FIRST, |t| SEEN_FIRST.saturating_sub(t.elapsed()));
-                ctx.request_repaint_after(left.max(Duration::from_millis(16)));
+            match r.quiet.keys(ctx) {
+                Some(crate::modal::Said::Esc) => self.clip_refuse(),
+                Some(crate::modal::Said::Enter) => self.clip_allow(ctx),
+                None => {}
             }
         }
         let Some(r) = self.clip_reply.as_ref() else { return };
@@ -156,8 +119,8 @@ impl App {
     /// The question, while one is asked.
     pub fn ui_clip_read(&mut self, ctx: &egui::Context) {
         let Some(r) = self.clip_read.as_mut() else { return };
-        let since = *r.quiet.get_or_insert_with(Instant::now);
-        let ready = since.elapsed() >= SEEN_FIRST && ctx.input(|i| i.focused);
+        r.quiet.shown();
+        let ready = r.quiet.ready(ctx);
         let host = r.host.clone();
         let (mut allow, mut refuse) = (false, false);
         crate::widgets::dialog(ctx, "Clipboard", egui::vec2(420.0, 140.0)).resizable(false).show(ctx, |ui| {

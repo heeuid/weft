@@ -5,7 +5,7 @@
 
 use crate::app::*;
 use crate::theme;
-use egui::{vec2, Key, Modifiers, RichText};
+use egui::{vec2, RichText};
 
 /// What is waiting for an answer.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +24,15 @@ pub struct Confirm {
     pub unsaved: Vec<(String, String)>,
     /// The commands this would end.
     pub running: Vec<String>,
+    /// Keys are held back while asked; Enter answers once it has been seen.
+    pub quiet: crate::modal::Quiet,
+    pub said: Option<crate::modal::Said>,
+}
+
+impl Confirm {
+    fn new(ask: Ask, unsaved: Vec<(String, String)>, running: Vec<String>) -> Self {
+        Confirm { ask, unsaved, running, quiet: Default::default(), said: None }
+    }
 }
 
 /// After "Save": what goes on once these files are saved.
@@ -79,7 +88,7 @@ impl App {
         if unsaved.is_empty() {
             self.close_files(at, which);
         } else {
-            self.confirm = Some(Confirm { ask: Ask::Files { target: (f.host.clone(), f.path.clone()), which }, unsaved, running: Vec::new() });
+            self.confirm = Some(Confirm::new(Ask::Files { target: (f.host.clone(), f.path.clone()), which }, unsaved, Vec::new()));
             self.focus_term = false;
         }
     }
@@ -92,7 +101,7 @@ impl App {
                 self.close_pane(id);
             }
         } else {
-            self.confirm = Some(Confirm { ask: Ask::Panes(ids), unsaved: Vec::new(), running });
+            self.confirm = Some(Confirm::new(Ask::Panes(ids), Vec::new(), running));
             self.focus_term = false;
         }
     }
@@ -132,7 +141,7 @@ impl App {
         if unsaved.is_empty() && running.is_empty() {
             return true;
         }
-        self.confirm = Some(Confirm { ask: Ask::Quit { restart }, unsaved, running });
+        self.confirm = Some(Confirm::new(Ask::Quit { restart }, unsaved, running));
         self.focus_term = false;
         false
     }
@@ -192,7 +201,7 @@ impl App {
         if unsaved.is_empty() {
             self.carry_out(wait.ask);
         } else {
-            self.confirm = Some(Confirm { ask: wait.ask, unsaved, running: Vec::new() });
+            self.confirm = Some(Confirm::new(wait.ask, unsaved, Vec::new()));
             self.focus_term = false;
         }
     }
@@ -249,9 +258,27 @@ impl App {
         }
     }
 
+    /// Before the terminal sees the keys: while asked, Enter is the first
+    /// button (Save and close / Close anyway), Esc is Cancel.
+    pub fn confirm_keys(&mut self, ctx: &egui::Context) {
+        if self.clip_read.is_some() || self.paste_ask.is_some() {
+            return;
+        }
+        if let Some(c) = self.confirm.as_mut() {
+            if let Some(s) = c.quiet.keys(ctx) {
+                c.said = Some(s);
+            }
+        }
+    }
+
     pub fn ui_confirm(&mut self, ctx: &egui::Context) {
         self.after_save();
-        let Some(c) = self.confirm.take() else { return };
+        // One question in view at a time: this one waits.
+        if self.clip_read.is_some() || self.paste_ask.is_some() {
+            return;
+        }
+        let Some(mut c) = self.confirm.take() else { return };
+        c.quiet.shown();
         #[derive(PartialEq)]
         enum Answer {
             Save,
@@ -291,16 +318,16 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if !c.unsaved.is_empty() {
-                    if ui.button(format!("Save and {}", verb.to_lowercase())).clicked() {
+                    if ui.button(format!("Save and {} (Enter)", verb.to_lowercase())).clicked() {
                         answer = Some(Answer::Save);
                     }
                     if ui.button(format!("{verb} without saving")).clicked() {
                         answer = Some(Answer::Go);
                     }
-                } else if ui.button(format!("{verb} anyway")).clicked() {
+                } else if ui.button(format!("{verb} anyway (Enter)")).clicked() {
                     answer = Some(Answer::Go);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button("Cancel (Esc)").clicked() {
                     answer = Some(Answer::Cancel);
                 }
             });
@@ -318,8 +345,14 @@ impl App {
             self.settings.confirm_running = ask_running;
             self.save_settings();
         }
-        // Esc cancels wherever the keyboard is.
-        if !open || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        // Keys (held back while asked): Enter is the first button, Esc
+        // cancels.
+        match c.said.take() {
+            Some(crate::modal::Said::Esc) => answer = Some(Answer::Cancel),
+            Some(crate::modal::Said::Enter) if answer.is_none() => answer = Some(if c.unsaved.is_empty() { Answer::Go } else { Answer::Save }),
+            _ => {}
+        }
+        if !open {
             answer = Some(Answer::Cancel);
         }
         match answer {

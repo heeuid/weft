@@ -74,7 +74,7 @@ const FEATURES_KO: &[(&str, &str)] = &[
          접기, 에디터로 열기 버튼이 나옵니다. 알려 주지 않는 셸은 출력이 멈춘 것을 보고 블록을 추정합니다(종료 코드 없음).",
     ),
     (
-        "컴포저 (Ctrl+Space)",
+        "컴포저 (Ctrl+Space, Mac은 ⌘⇧.)",
         "프롬프트 자리에 뜨는 여러 줄 입력창. Tab = 경로 완성, ↑↓ = 앞부분이 같은 히스토리, → = 제안 받기, \
          Enter = 실행, Shift+Enter = 줄바꿈, Esc = 닫기.",
     ),
@@ -154,7 +154,7 @@ const FEATURES_KO: &[(&str, &str)] = &[
         "패널 손잡이(⋮⋮)를 끌어 어디로든 옮기고, 경계선을 끌어 크기를 바꿉니다. 사이드 패널과 에디터는 손잡이 옆 \
          분할 버튼으로 여러 개로 나눕니다(클릭 = 아래, 우클릭 = 오른쪽; 사이드 패널은 각자 다른 탭, 에디터는 각자 다른 파일). \
          터미널 페인은 헤더를 끌어 같은 탭의 다른 페인 가장자리(그쪽으로 분할)나 가운데(자리 바꾸기)에 놓습니다. \
-         탭 이동: Alt+1…8 / Alt+9(마지막), Ctrl+Tab / Ctrl+Shift+Tab. 분할된 페인 크기: Alt+Shift+←↑→↓. 탭 줄의 Aa = 터미널 폰트와 아이콘 폰트 \
+         탭 이동: Alt+1…8 / Alt+9(마지막; Mac은 ⌘1…9), Ctrl+Tab / Ctrl+Shift+Tab. 분할된 페인 크기: Alt+Shift+←↑→↓. 탭 줄의 Aa = 터미널 폰트와 아이콘 폰트 \
          (내장 Nerd Font, data/fonts, 설치된 폰트), 해/달 = 테마. 상태바의 A− A+ = 글자 크기, − % + = 화면 배율. \
          폰트에 없는 글자(다른 나라 문자 등)는 이 컴퓨터에 설치된 폰트에서 찾아 보여 줍니다.",
     ),
@@ -181,7 +181,7 @@ const FEATURES_EN: &[(&str, &str)] = &[
          its output stops (no exit code).",
     ),
     (
-        "Composer (Ctrl+Space)",
+        "Composer (Ctrl+Space, ⌘⇧. on a Mac)",
         "A many-line input where the prompt is. Tab = complete a path, ↑↓ = history starting the same, → = take the suggestion, \
          Enter = run, Shift+Enter = a new line, Esc = close.",
     ),
@@ -265,7 +265,7 @@ const FEATURES_EN: &[(&str, &str)] = &[
         "Layout and looks",
         "Drag a panel's handle (⋮⋮) anywhere, and its edges to size it. The side panel and the editor split with the button beside the handle \
          (click = below, right-click = to the right; each side panel its own tab, each editor its own file). Drag a terminal pane's header to \
-         another pane's edge (split that way) or middle (swap). Tabs: Alt+1…8 / Alt+9 (the last), Ctrl+Tab / Ctrl+Shift+Tab. Split panes' size: \
+         another pane's edge (split that way) or middle (swap). Tabs: Alt+1…8 / Alt+9 (the last; ⌘1…9 on a Mac), Ctrl+Tab / Ctrl+Shift+Tab. Split panes' size: \
          Alt+Shift+←↑→↓. Aa on the tab row = the terminal's font and the icon font (built-in Nerd Font, data/fonts, installed fonts), sun/moon = \
          the theme. In the status bar, A− A+ = text size, − % + = zoom. A character the fonts lack (another script) is drawn with a font \
          installed on this computer that has it.",

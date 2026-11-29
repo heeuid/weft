@@ -1204,6 +1204,8 @@ impl App {
             let to_app = |k: Key, m: Modifiers| crate::ui_panels::key_to_app(&key_pass, k, m, t_alt);
             // weft's copy or paste, if this key press is one here.
             let clip_of = |k: Key, m: Modifiers| if to_app(k, m) { None } else { crate::keys::lookup(&clip, k, m, |_| true) };
+            // Given to the program by "auto" (full screen now).
+            let auto_given = |k: Key, m: Modifiers| t_alt && key_pass.iter().any(|(p, s)| *p == crate::app::KeyPass::Auto && s.iter().any(|s| s.matches(k, m)));
             let report = p.term.mouse_mode != 0 && !mods.shift && (t_alt || p.scroll == 0);
             let events = ui.input(|i| i.events.clone());
             let lost = lost_paste_presses(&events, mods, &mut p.paste_watch, p.paste_asked.is_some());
@@ -1314,7 +1316,16 @@ impl App {
                         // The program's (given to it, or no key of weft's
                         // copy or paste): the key as it is (Ctrl+V: ^V, vim's
                         // block selection, nano's next page).
-                        _ if clipboard => out.extend(key_bytes(k, m, p.term.app_cursor).unwrap_or_default()),
+                        _ if clipboard => {
+                            // Text copied, the key "auto" in full screen
+                            // (tmux is too): said once where pasting is.
+                            if matches!(ev, Event::Paste(_)) && auto_given(k, m) {
+                                let paste = clip.iter().filter(|(c, _)| *c == Cmd::Paste).flat_map(|(_, s)| s).find(|s| !to_app(s.key, s.modifiers_held())).map(|s| s.label());
+                                let how = paste.unwrap_or_else(|| "the palette's Paste".to_string());
+                                acts.push(Action::Hint("auto-paste", format!("{} went to the full-screen program (vim's ^V; tmux is full screen too). To paste: {how}. Who gets it: Keyboard shortcuts.", crate::keys::Shortcut { ctrl: m.ctrl, cmd: m.mac_cmd, shift: m.shift, alt: m.alt, key: k }.label())));
+                            }
+                            out.extend(key_bytes(k, m, p.term.app_cursor).unwrap_or_default())
+                        }
                         // A typed key: sent with the others.
                         _ => {}
                     }
@@ -2156,7 +2167,8 @@ impl App {
             let text = std::mem::take(&mut c.text);
             p.composer = None;
             if !text.trim().is_empty() {
-                acts.push(Action::Paste(id, text));
+                // Written to run: typed with its Enter, not asked about.
+                acts.push(Action::Type(id, text));
                 acts.push(Action::Send(id, b"\r".to_vec()));
             }
             self.focus_term = true;

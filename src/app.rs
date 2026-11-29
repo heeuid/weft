@@ -612,6 +612,10 @@ pub struct Settings {
     /// Ask before closing a terminal where a command is still running.
     #[serde(default = "d_true")]
     pub confirm_running: bool,
+    /// Ask before a paste that would run line by line (no bracketed
+    /// paste) or is large.
+    #[serde(default = "d_true")]
+    pub confirm_paste: bool,
     /// Windows: the console host terminals run on. Empty: a conpty.dll
     /// beside weft.exe if there is one, else Windows' own. Or the path of a
     /// conpty.dll (or of its folder; OpenConsole.exe beside it). Read when
@@ -748,7 +752,7 @@ impl Default for Settings {
                 },
             });
         }
-        Settings { font_size: d_font(), ui_scale: 1.0, profiles, sidebar: true, layout: Layout::default(), show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), session: Vec::new(), side_tabs: Default::default(), open: Default::default(), confirm_unsaved: true, confirm_running: true, console_host: String::new(), renderer: String::new(), search: Default::default(), remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), restore_windows: d_restore() }
+        Settings { font_size: d_font(), ui_scale: 1.0, profiles, sidebar: true, layout: Layout::default(), show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), session: Vec::new(), side_tabs: Default::default(), open: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, console_host: String::new(), renderer: String::new(), search: Default::default(), remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), restore_windows: d_restore() }
     }
 }
 
@@ -1629,6 +1633,10 @@ pub struct FontMenu {
 pub struct KeysWindow {
     pub query: String,
     pub capture: Option<&'static str>,
+    /// Why the key pressed was not taken (it types).
+    pub note: Option<String>,
+    /// The search field has been given the keyboard (on opening).
+    pub searched: bool,
     /// Show only the commands whose keys were changed / that share a key.
     pub changed_only: bool,
     pub clashes_only: bool,
@@ -1869,8 +1877,12 @@ pub enum Action {
     Run(usize, String),
     Paste(usize, String),
     Copy(String),
+    /// Text typed in as pasted, never asked about (the composer's own).
+    Type(usize, String),
     /// A word to the user (a toast).
     Note(String),
+    /// A word said once a run (its name: already said).
+    Hint(&'static str, String),
     OpenUrl(String),
     OpenFile(String, String, usize),
     OpenScratch(String, String),
@@ -1952,6 +1964,10 @@ pub struct App {
     /// A program asking for the clipboard, waiting for the user's word; and
     /// one allowed, waiting for the clipboard's text (crate::clipread).
     pub clip_read: Option<crate::clipread::ClipRead>,
+    /// Hints said this run (Action::Hint).
+    pub hinted: HashSet<&'static str>,
+    /// A paste that would run or flood, asked about first.
+    pub paste_ask: Option<crate::paste_ask::PasteAsk>,
     pub clip_reply: Option<crate::clipread::ClipRead>,
     /// The pane whose ask was refused last, and when.
     pub clip_refused: Option<(usize, Instant)>,
@@ -2305,6 +2321,8 @@ impl App {
             key_passes: Vec::new(),
             keys_window: None,
             clip_read: None,
+            paste_ask: None,
+            hinted: HashSet::new(),
             clip_reply: None,
             clip_refused: None,
         };
@@ -3525,7 +3543,8 @@ impl App {
         self.data.log(&format!("toast: {text}"));
         self.toasts.push(Toast { text, kind, at: Instant::now() });
         if self.toasts.len() > 5 {
-            self.toasts.remove(0);
+            let i = self.toasts.iter().position(|t| t.kind != ToastKind::Error).unwrap_or(0);
+            self.toasts.remove(i);
         }
     }
 
@@ -3889,7 +3908,9 @@ impl App {
         if self.last_save.elapsed() > Duration::from_secs(10) {
             self.autosave_settings();
         }
-        self.toasts.retain(|t| t.at.elapsed() < Duration::from_secs(if t.kind == ToastKind::Error { 8 } else { 4 }));
+        // Long enough to read (4 s, more for a longer one); an error stays
+        // until clicked, as VS Code's.
+        self.toasts.retain(|t| t.kind == ToastKind::Error || t.at.elapsed() < Duration::from_secs((4 + t.text.len() / 30).min(12) as u64));
     }
 
     fn record_history(&mut self, host: &str, cmd: String) {
@@ -4334,13 +4355,19 @@ impl App {
                     }
                 }
                 Action::Run(id, cmd) => self.run_in_pane(id, &cmd),
-                Action::Paste(id, t) => self.paste_into(id, &t),
+                Action::Paste(id, t) => self.paste_or_ask(id, t),
+                Action::Type(id, t) => self.paste_into(id, &t),
                 Action::Copy(t) => {
                     let n = t.chars().count();
                     self.ctx.copy_text(t);
                     self.toast(format!("copied {n} chars"), ToastKind::Ok);
                 }
                 Action::Note(t) => self.toast(t, ToastKind::Info),
+                Action::Hint(name, t) => {
+                    if self.hinted.insert(name) {
+                        self.toast(t, ToastKind::Info);
+                    }
+                }
                 Action::OpenUrl(u) => self.ctx.open_url(egui::OpenUrl::new_tab(u)),
                 Action::OpenFile(h, p, l) => self.open_file(&h, &p, l),
                 Action::OpenScratch(t, s) => self.open_scratch(&t, s),
