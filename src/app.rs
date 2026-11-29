@@ -349,27 +349,58 @@ impl Layout {
         match self {
             Layout::Panel { region, n } => panels.push((PanelId { region: *region, n: *n }, rect)),
             Layout::Split { id, vertical, ratio, a, b } => {
-                let gap = 4.0;
-                let (ra, rb, handle) = if *vertical {
-                    let x = rect.left() + rect.width() * ratio;
-                    (
-                        Rect::from_min_max(rect.min, egui::pos2(x - gap / 2.0, rect.bottom())),
-                        Rect::from_min_max(egui::pos2(x + gap / 2.0, rect.top()), rect.max),
-                        Rect::from_min_max(egui::pos2(x - gap / 2.0, rect.top()), egui::pos2(x + gap / 2.0, rect.bottom())),
-                    )
-                } else {
-                    let y = rect.top() + rect.height() * ratio;
-                    (
-                        Rect::from_min_max(rect.min, egui::pos2(rect.right(), y - gap / 2.0)),
-                        Rect::from_min_max(egui::pos2(rect.left(), y + gap / 2.0), rect.max),
-                        Rect::from_min_max(egui::pos2(rect.left(), y - gap / 2.0), egui::pos2(rect.right(), y + gap / 2.0)),
-                    )
-                };
+                let (ra, rb, handle) = halves(rect, *vertical, *ratio);
                 dividers.push((*id, handle, *vertical, rect));
                 a.rects(ra, panels, dividers);
                 b.rects(rb, panels, dividers);
             }
         }
+    }
+
+    /// Each border at the place given for it (along its own axis, in the
+    /// window), the others left as they are. Moving one border this way,
+    /// with every other one given where it is now, changes only the two
+    /// panels beside it (as VS Code's): its ratio alone stretched every
+    /// panel on either side of it (side panel | terminal dragged, the
+    /// editor left of the terminal grew too).
+    pub fn refit(&mut self, rect: Rect, at: &HashMap<u32, f32>) {
+        let Layout::Split { id, vertical, ratio, a, b } = self else { return };
+        let (start, len) = if *vertical { (rect.left(), rect.width()) } else { (rect.top(), rect.height()) };
+        if let Some(&x) = at.get(id).filter(|_| len > 0.0) {
+            *ratio = ((x - start) / len).clamp(0.08, 0.92);
+        }
+        let (ra, rb, _) = halves(rect, *vertical, *ratio);
+        a.refit(ra, at);
+        b.refit(rb, at);
+    }
+
+    /// Each split's ratio.
+    pub fn ratios(&self, out: &mut Vec<(u32, f32)>) {
+        if let Layout::Split { id, ratio, a, b, .. } = self {
+            out.push((*id, *ratio));
+            a.ratios(out);
+            b.ratios(out);
+        }
+    }
+}
+
+/// A split's two sides and the border between them.
+fn halves(rect: Rect, vertical: bool, ratio: f32) -> (Rect, Rect, Rect) {
+    let gap = 4.0;
+    if vertical {
+        let x = rect.left() + rect.width() * ratio;
+        (
+            Rect::from_min_max(rect.min, egui::pos2(x - gap / 2.0, rect.bottom())),
+            Rect::from_min_max(egui::pos2(x + gap / 2.0, rect.top()), rect.max),
+            Rect::from_min_max(egui::pos2(x - gap / 2.0, rect.top()), egui::pos2(x + gap / 2.0, rect.bottom())),
+        )
+    } else {
+        let y = rect.top() + rect.height() * ratio;
+        (
+            Rect::from_min_max(rect.min, egui::pos2(rect.right(), y - gap / 2.0)),
+            Rect::from_min_max(egui::pos2(rect.left(), y + gap / 2.0), rect.max),
+            Rect::from_min_max(egui::pos2(rect.left(), y - gap / 2.0), egui::pos2(rect.right(), y + gap / 2.0)),
+        )
     }
 }
 
@@ -460,6 +491,41 @@ mod layout_tests {
         let mut dividers = Vec::new();
         Layout::default().rects(Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 1000.0)), &mut Vec::new(), &mut dividers);
         assert!(super::panel_junctions(&dividers).is_empty());
+    }
+
+    /// A border dragged moves the two panels beside it only: editor |
+    /// terminal | side panel, the terminal | side border dragged, the
+    /// editor keeps its width (it grew with the terminal before).
+    #[test]
+    fn a_border_moves_its_two_panels_only() {
+        // (editor | terminal) | side panel: border 1 is terminal | side.
+        let l = Layout::Split {
+            id: 1,
+            vertical: true,
+            ratio: 0.8,
+            a: Box::new(Layout::Split { id: 2, vertical: true, ratio: 0.3, a: Box::new(Layout::panel(EDITOR)), b: Box::new(Layout::panel(TERMS)) }),
+            b: Box::new(Layout::panel(SIDE)),
+        };
+        let area = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 1000.0));
+        let at_of = |p: PanelId, l: &Layout| order(l).into_iter().find(|x| x.0 == p).unwrap().1;
+        let mut dividers = Vec::new();
+        l.rects(area, &mut Vec::new(), &mut dividers);
+        let now: HashMap<u32, f32> = dividers.iter().map(|d| (d.0, d.1.center().x)).collect();
+        let (ed, side) = (at_of(EDITOR, &l), at_of(SIDE, &l));
+        // Terminal | side dragged 150 to the left: the editor stays.
+        let mut at = now.clone();
+        at.insert(1, now[&1] - 150.0);
+        let mut moved = l.clone();
+        moved.refit(area, &at);
+        assert_eq!(at_of(EDITOR, &moved), ed, "the editor stays as it was");
+        assert!((at_of(SIDE, &moved)[0] - (side[0] - 150)).abs() <= 1, "the side panel grew to the left");
+        // Editor | terminal dragged: the side panel stays.
+        let mut at = now.clone();
+        at.insert(2, now[&2] + 100.0);
+        let mut moved = l.clone();
+        moved.refit(area, &at);
+        assert_eq!(at_of(SIDE, &moved), side, "the side panel stays as it was");
+        assert!((at_of(EDITOR, &moved)[2] - (ed[2] + 100)).abs() <= 1);
     }
 
     #[test]
@@ -1844,6 +1910,13 @@ pub enum Pending {
     GitUnderwayApply { top: String, names: Vec<String> },
     /// A page of a work tree's log (crate::gitlog_ui), by its asking.
     GitLog { top: String, asking: u64 },
+    /// The branches and tags a work tree's log may show.
+    GitRefs { top: String, asking: u64 },
+    /// The Branches section's refs, its stashes.
+    GitRefList { top: String, asking: u64 },
+    GitStashList { top: String, asking: u64 },
+    /// The stashes read again just before a pop or drop of this one.
+    GitStashThen { top: String, hash: String, pop: bool },
     /// A Files widget's folder (wls), listed for it.
     WidgetFiles { pane: usize, id: String },
     Open { path: String, line: usize },
@@ -3707,6 +3780,7 @@ impl App {
         let mut new_history: Vec<(String, String)> = Vec::new();
         let mut new_records: Vec<crate::records::Record> = Vec::new();
         let mut timings: Vec<String> = Vec::new();
+        let mut prompted_hosts: Vec<String> = Vec::new();
         let mut guessing = false;
         for (id, pane) in self.panes.iter_mut() {
             // Shells without OSC 133: prompts and command ends are guessed when
@@ -3818,6 +3892,7 @@ impl App {
                 if !pane.seen.1 && pane.term.shell_prompted() {
                     pane.seen.1 = true;
                     timings.push(format!("startup: pane {id} [{}] first prompt at {}", pane.host, crate::since_start()));
+                    prompted_hosts.push(pane.host.clone());
                 }
                 if !pane.exited && ended {
                     pane.exited = true;
@@ -3889,6 +3964,16 @@ impl App {
         }
         for t in timings {
             self.data.log(&t);
+        }
+        // A terminal (started again) got into its host while that host's
+        // agent is gone (the network was down a while: a VPN dropped and
+        // came back): the agent tries again too, once for each such start.
+        prompted_hosts.dedup();
+        for h in prompted_hosts {
+            if matches!(self.conns.get(&h).map(|c| &c.status), Some(ConnStatus::Failed(_))) {
+                self.data.log(&format!("agent [{h}] tried again: a terminal got in"));
+                self.reconnect(&h);
+            }
         }
         for (id, host, code, said) in never_started {
             self.shell_failed(id, &host, code, &said);
@@ -4141,6 +4226,10 @@ impl App {
             }
             Pending::DiffDoc { id, asking } => self.on_diff(id, asking, ok, &r, err),
             Pending::GitLog { top, asking } => self.on_git_log(host, top, asking, ok, &r, err),
+            Pending::GitRefs { top, asking } => self.on_git_refs(host, top, asking, ok, &r),
+            Pending::GitRefList { top, asking } => self.on_git_ref_list(host, top, asking, false, ok, &r, err),
+            Pending::GitStashList { top, asking } => self.on_git_ref_list(host, top, asking, true, ok, &r, err),
+            Pending::GitStashThen { top, hash, pop } => self.on_git_stash_then(host, top, hash, pop, ok, &r),
             p @ (Pending::GitRoot { .. } | Pending::GitStatus { .. } | Pending::GitDone { .. } | Pending::GitUnderway { .. } | Pending::GitUnderwayApply { .. }) => self.on_git(host, p, ok, &r, err),
             Pending::SerialPorts { host } => {
                 if let Some(d) = self.serial_dialog.as_mut().filter(|d| d.host == host) {
@@ -4798,6 +4887,31 @@ mod tests {
         h.app.save_file(h.app.editor.files.len() - 1, false);
         h.frames(3);
         assert!(!h.app.editor.files.last().unwrap().saving);
+    }
+
+    /// The network went away a while (a VPN dropped): the agent ended and
+    /// its one try again was spent at once. The terminal started again
+    /// (Enter) gets in: the agent tries again too, and again at the next.
+    #[test]
+    fn a_terminal_that_gets_in_again_brings_the_agent_back() {
+        let runs = std::env::temp_dir().join(format!("weft-agent-runs-{}", std::process::id()));
+        let _ = std::fs::remove_file(&runs);
+        let py = crate::testkit::py();
+        let agent = format!("open(r'{}', 'a').write('x')", runs.display());
+        let shell = "import sys, time\nsys.stdout.write('\\x1b]133;A\\x07$ \\x1b]133;B\\x07')\nsys.stdout.flush()\ntime.sleep(120)\n";
+        let mut h = crate::testkit::Harness::new(json!({"profiles": [{"name": "v", "kind": "custom", "pty": [py, "-c", shell], "agent": [py, "-c", agent]}], "session": [{"t": "Pane", "host": "v", "cwd": null}]}));
+        let count = || std::fs::read_to_string(&runs).map(|s| s.len()).unwrap_or(0);
+        let failed = |h: &crate::testkit::Harness| matches!(h.app.conns.get("v").map(|c| &c.status), Some(ConnStatus::Failed(_)));
+        assert!(h.wait_for(30.0, |h| failed(h) && h.app.panes.values().any(|p| p.seen.1)), "the agent ended, the terminal got in");
+        h.frames(10);
+        let before = count();
+        assert!(before >= 1 && failed(&h));
+        let id = h.app.active_pane_id().unwrap();
+        for n in 1..=2 {
+            h.app.actions.push(Action::Restart(id));
+            assert!(h.wait_for(30.0, |h| count() > before + n - 1 && failed(h)), "start {n}: the agent tried again ({} runs)", count());
+        }
+        let _ = std::fs::remove_file(&runs);
     }
 
     /// A file renamed while its save is on its way: the answer still finds

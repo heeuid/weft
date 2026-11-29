@@ -131,6 +131,8 @@ pub struct GitState {
     pub history: HashMap<(String, String), crate::gitlog_ui::History>,
     /// A branch or a tag being named.
     pub naming: Option<crate::gitlog_ui::Naming>,
+    /// Each work tree's branches, tags and stashes, by (host, top).
+    pub refs: HashMap<(String, String), crate::gitrefs_ui::RefsView>,
     /// A folder's work tree, by (host, folder): its top and the folder's
     /// place in it; None, in none.
     roots: HashMap<(String, String), Option<(String, String)>>,
@@ -360,6 +362,13 @@ impl App {
         self.git.repos.get(&(host.to_string(), top.to_string())).and_then(|r| r.busy.as_ref().map(|b| b.0.clone()))
     }
 
+    /// A command of ours there under way (`what`), or none now: the
+    /// buttons that would start another wait meanwhile.
+    pub fn git_set_busy(&mut self, host: &str, top: &str, what: Option<&str>) {
+        let repo = self.git.repos.entry((host.to_string(), top.to_string())).or_default();
+        repo.busy = what.map(|w| (w.to_string(), Instant::now()));
+    }
+
     /// A git command of ours there (the History's menu), its state and
     /// history asked again after it.
     pub fn git_command(&mut self, host: &str, top: &str, what: &str, args: Vec<String>) {
@@ -434,6 +443,7 @@ impl App {
                     self.diffs_follow(host, &top, &st);
                     if moved {
                         self.history_moved(host, &top);
+                        self.refs_changed(host, &top);
                     }
                 } else {
                     repo.error = Some(if ok { said } else { err });
@@ -482,6 +492,7 @@ impl App {
                 }
                 self.git_refresh(host, &top);
                 self.history_changed(host, &top);
+                self.refs_changed(host, &top);
             }
             Pending::GitUnderway { top } => {
                 let names: Vec<String> = r["entries"].as_array().map(|a| a.iter().filter_map(|e| e["n"].as_str().map(String::from)).collect()).unwrap_or_default();
@@ -571,6 +582,7 @@ impl App {
             }
             if crate::icons::button(ui, crate::icons::Icon::Refresh, "ask git again").clicked() {
                 self.git_refresh(&host, &top);
+                self.refs_changed(&host, &top);
             }
             if let Some((b, _)) = &busy {
                 ui.label(RichText::new(format!("{b}…")).size(11.5).color(theme::text_faint()));
@@ -592,8 +604,17 @@ impl App {
         // The changes, or the history.
         ui.horizontal(|ui| {
             use crate::gitlog_ui::Section;
-            for (s, label, tip) in [(Section::Changes, "Changes", "what changed: stage, discard, commit"), (Section::History, "Log", "the log: its graph, find a commit, see its changes")] {
+            for (s, label, tip) in [
+                (Section::Changes, "Changes", "what changed: stage, discard, commit"),
+                (Section::History, "Log", "the log: its graph, find a commit, see its changes"),
+                (Section::Refs, "Branches", "branches, remote branches, tags and stashes: check out, make, rename, delete; stash and apply"),
+            ] {
                 if ui.selectable_label(self.git.section == s, RichText::new(label).size(12.5)).on_hover_text(tip).clicked() {
+                    // The branches read again on coming to them (a fetch,
+                    // a stash or a tag made in a terminal moves no HEAD).
+                    if s == Section::Refs && self.git.section != s {
+                        self.refs_changed(&host, &top);
+                    }
                     self.git.section = s;
                 }
             }
@@ -601,6 +622,11 @@ impl App {
         if self.git.section == crate::gitlog_ui::Section::History {
             ui.separator();
             self.ui_git_history(ui, &host, &top);
+            return;
+        }
+        if self.git.section == crate::gitlog_ui::Section::Refs {
+            ui.separator();
+            self.ui_git_refs(ui, &host, &top, st.files.is_empty());
             return;
         }
         // A merge, a rebase… in progress: go on with it, or back out of it.

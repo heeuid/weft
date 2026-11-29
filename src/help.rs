@@ -94,7 +94,9 @@ const FEATURES_KO: &[(&str, &str)] = &[
          U 충돌, 폴더의 • = 안에 변경 있음. Files 위 줄 = 브랜치, ↑↓ 앞섬·뒤처짐, 변경 개수(누르면 Git 탭). Git 탭: 파일 클릭 = 변경 내용, \
          + 스테이지, − 해제, ↶ 되돌리기(5초 안에 한 번 더), 메시지를 쓰고 Commit(Ctrl+Enter). 목록을 클릭한 뒤 ↑↓ = 옮기며 보기, Enter = 열기, \
          Space = 스테이지/해제. diff 탭: Inline / Side by side, 바뀐 줄을 한 줄로, F7 / Shift+F7 = 다음 / 이전 변경. Log: 커밋 그래프, \
-         메시지·작성자·경로·내용·해시로 찾기, 우클릭 = 비교·브랜치·태그·체크아웃·cherry-pick·revert·reset. Ctrl+Shift+G = Git 탭. \
+         메시지·작성자·경로·내용·해시로 찾기, Branches: 메뉴 = 보여 줄 브랜치(체크아웃한 것, 전부, 고른 것), 우클릭 = 비교·브랜치·태그·체크아웃·cherry-pick·revert·reset. \
+         Branches(구역): 브랜치·원격 브랜치·태그·stash, 더블클릭 = 체크아웃, 우클릭 = 체크아웃·새 브랜치·이름 바꾸기·삭제·Log에서 보기·비교, \
+         Stash changes(메시지 선택), stash 우클릭 = Apply·Pop·Drop. Ctrl+Shift+G = Git 탭. \
          fetch·pull·push는 그 호스트의 터미널에서 실행합니다.",
     ),
     (
@@ -136,7 +138,7 @@ const FEATURES_KO: &[(&str, &str)] = &[
     ),
     (
         "메모 (Ctrl+Shift+M)",
-        "에디터 탭 줄의 + 로 새 메모, 그 옆 Memos(또는 팔레트 Open memo…)로 목록에서 찾아 열기·삭제. data/memos 아래 마크다운 파일이고 따로 저장할 필요 없이 바로 저장됩니다. \
+        "에디터 탭 줄의 + 로 새 메모, 그 옆 Tabs(또는 팔레트 Open memo…)로 목록에서 찾아 열기·삭제. Tabs는 열린 탭을 종류별(Files, Git)로, 그 아래 모든 메모를 보여 주고 한 칸으로 함께 찾습니다. data/memos 아래 마크다운 파일이고 따로 저장할 필요 없이 바로 저장됩니다. \
          탭 이름은 첫 줄, 빈 채로 닫으면 지워집니다.",
     ),
     (
@@ -212,7 +214,10 @@ const FEATURES_EN: &[(&str, &str)] = &[
          changes (a click: the Git tab). The Git tab: click a file = its changes, + stage, − unstage, ↶ discard (again within 5 s), write a \
          message and Commit (Ctrl+Enter). Click in a list, then ↑↓ = move and show, Enter = open, Space = stage / unstage. The diff tab: \
          Inline / Side by side, a changed line as one, F7 / Shift+F7 = the next / previous change. The Log: the commit graph, found by \
-         message, author, path, content or hash; right-click = compare, branch, tag, check out, cherry-pick, revert, reset. Ctrl+Shift+G = \
+         message, author, path, content or hash; the Branches: menu = whose commits (the one checked out, all, those ticked); right-click = \
+         compare, branch, tag, check out, cherry-pick, revert, reset. Branches (the section): branches, remote branches, tags, stashes; \
+         double-click = check out, right-click = check out, new branch, rename, delete, show in the Log, compare; Stash changes (with a \
+         message or none), a stash's right-click = Apply, Pop, Drop. Ctrl+Shift+G = \
          the Git tab. fetch, pull and push run in a terminal of that host.",
     ),
     (
@@ -258,7 +263,7 @@ const FEATURES_EN: &[(&str, &str)] = &[
     ),
     (
         "Memos (Ctrl+Shift+M)",
-        "The + on the editor's tab row makes a memo; Memos beside it (or the palette's Open memo…) finds, opens and deletes them. They are \
+        "The + on the editor's tab row makes a memo; Tabs beside it (or the palette's Open memo…) finds, opens and deletes them. Tabs lists every open tab by its kind (Files, Git) and every memo below, found by one search. They are \
          Markdown files under data/memos, saved as they are typed. A memo's tab is named by its first line; closed empty, it is deleted.",
     ),
     (

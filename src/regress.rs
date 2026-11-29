@@ -3575,6 +3575,37 @@ fn the_memo_picker_lists_finds_and_deletes() {
     assert_eq!(h.app.editor.files.len(), n + 1);
 }
 
+/// The editor's Tabs list: every open tab by its kind, and every memo,
+/// found by one search; a click there goes to the tab (the strip only
+/// shows so many).
+#[test]
+fn the_tabs_list_shows_each_kind_and_goes_to_a_tab() {
+    let mut h = Harness::new(json!({}));
+    let dir = h.app.memo_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(std::path::Path::new(&dir).join("one.md"), "# Groceries\n\nmilk\n").unwrap();
+    h.app.open_scratch("alpha.txt", "a".into());
+    h.app.open_scratch("beta.txt", "b".into());
+    h.app.editor.visible = true;
+    h.app.editor.active = 1;
+    h.frames(3);
+    h.click(h.at("Tabs 2"));
+    h.frames(2);
+    assert!(h.has("Files \u{00b7} 2") && h.has("Memos") && h.has("Groceries"), "{:?}", h.texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+    // One search for tabs and memos.
+    h.click(h.at("search tabs and memos"));
+    h.type_text("alpha");
+    h.frames(2);
+    assert!(!h.has("Groceries") && h.has("Files \u{00b7} 1"), "found by name");
+    // The row in the list (below the strip's tab) goes to that tab.
+    let row = h.texts.iter().filter(|t| t.0 == "alpha.txt").max_by(|a, b| a.1.top().total_cmp(&b.1.top())).unwrap().1.center();
+    h.click(row);
+    h.frames(2);
+    assert_eq!(h.app.editor.active, 0);
+    assert!(!h.has("Files \u{00b7} 1"), "the list closed");
+    h.app.memo_query.clear();
+}
+
 /// The theme menu picks a theme (and marks it), follows the system, and
 /// closes on its ×, on Esc and on a click elsewhere.
 #[test]
@@ -6312,6 +6343,109 @@ fn diff_tabs_preview_keep_and_follow() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The Git tab's Branches: branches, a remote's, tags and stashes listed;
+/// a branch checked out and renamed from its menu; the changes stashed and
+/// popped back; a tag deleted at a second press; a branch shown in the Log.
+#[test]
+fn the_branches_section_checks_out_renames_stashes_and_deletes() {
+    let git = |dir: &std::path::Path, args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map(|o| o.status.success()).unwrap_or(false);
+    let out = |dir: &std::path::Path, args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let dir = std::env::temp_dir().join(format!("weft-refs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    if !git(&dir, &["init", "-q", "-b", "main"]) {
+        return; // no git here (or one too old for -b)
+    }
+    for (k, v) in [("user.name", "weft test"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("tag.gpgsign", "false")] {
+        git(&dir, &["config", k, v]);
+    }
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    assert!(git(&dir, &["add", "a.txt"]) && git(&dir, &["commit", "-q", "-m", "first commit"]));
+    assert!(git(&dir, &["branch", "side"]) && git(&dir, &["tag", "v1"]) && git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]));
+    let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
+    let root = dir.display().to_string().replace('\\', "/");
+    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.set_root("local", &root);
+    h.app.side.tab = crate::app::SideTab::Git;
+    assert!(h.wait_for(20.0, |h| h.has("Branches")), "the Git tab");
+    h.click(h.at_exact("Branches"));
+    let texts = |h: &Harness| h.texts.iter().map(|t| t.0.clone()).take(80).collect::<Vec<_>>();
+    assert!(h.wait_for(15.0, |h| h.has("Branches \u{00b7} 2") && h.has("\u{25cf} main") && h.has("side") && h.has("origin/main") && h.has("v1") && h.has("Stashes \u{00b7} 0")), "listed: {:?}", texts(&h));
+    let said = |h: &Harness| h.app.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    let idle = |h: &Harness| h.app.git.repos_busy() == 0;
+    // Checked out from its menu.
+    h.right_click(h.at_exact("side"));
+    assert!(h.wait_for(5.0, |h| h.has("Check out")), "its menu");
+    h.click(h.at_exact("Check out"));
+    assert!(h.wait_for(15.0, |_| out(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]) == "side"), "checked out: {:?}", said(&h));
+    assert!(h.wait_for(15.0, |h| h.has("\u{25cf} side") && idle(h)), "the list follows: {:?}", texts(&h));
+    // Renamed in its place.
+    h.right_click(h.at_exact("main"));
+    assert!(h.wait_for(5.0, |h| h.has("Rename\u{2026}")));
+    h.click(h.at_exact("Rename\u{2026}"));
+    assert!(h.wait_for(5.0, |h| h.has("Rename") && h.has("Cancel")), "its new name asked");
+    h.key(Key::A, Modifiers::COMMAND);
+    h.type_text("trunk");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.wait_for(15.0, |_| out(&dir, &["branch", "--list", "trunk"]).contains("trunk")), "renamed: {} {:?}", out(&dir, &["branch"]), said(&h));
+    assert!(h.wait_for(15.0, |h| h.has("trunk") && !h.has("main") && idle(h)), "{:?}", texts(&h));
+    // The changes stashed with what they are, then popped back.
+    std::fs::write(dir.join("a.txt"), "one\nhalf\n").unwrap();
+    h.app.git_refresh("local", &root);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while h.app.git_status_at("local", &root).is_none_or(|v| v.status.files.is_empty()) {
+        assert!(std::time::Instant::now() < deadline, "the change seen");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.frames(1);
+    }
+    h.click(h.at("what it is (optional)"));
+    h.type_text("half done");
+    h.frames(2);
+    h.click(h.at_exact("Stash changes"));
+    assert!(h.wait_for(15.0, |h| out(&dir, &["stash", "list"]).contains("half done") && idle(h)), "stashed: {:?}", said(&h));
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap().replace("\r\n", "\n"), "one\n", "put away");
+    assert!(h.wait_for(15.0, |h| h.has("Stashes \u{00b7} 1") && h.has("On side: half done") && idle(h)), "{:?}", texts(&h));
+    // Another put away in a terminal meanwhile (its number now 0, ours 1,
+    // the list here not read again): ours is the one popped.
+    std::fs::write(dir.join("b.txt"), "other\n").unwrap();
+    assert!(git(&dir, &["stash", "push", "-q", "--include-untracked", "-m", "other"]));
+    h.right_click(h.at_exact("On side: half done"));
+    assert!(h.wait_for(5.0, |h| h.has("Pop")));
+    h.click(h.at_exact("Pop"));
+    assert!(h.wait_for(15.0, |h| !out(&dir, &["stash", "list"]).contains("half done") && idle(h)), "popped: {:?}", said(&h));
+    assert!(out(&dir, &["stash", "list"]).contains("On side: other"), "the other one kept: {}", out(&dir, &["stash", "list"]));
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap().replace("\r\n", "\n"), "one\nhalf\n", "back");
+    assert!(h.wait_for(15.0, |h| h.has("Stashes \u{00b7} 1") && h.has("On side: other") && idle(h)), "{:?}", texts(&h));
+    // A tag deleted: the first press only arms it.
+    h.right_click(h.at_exact("v1"));
+    assert!(h.wait_for(5.0, |h| h.has("Delete tag\u{2026}")));
+    h.click(h.at_exact("Delete tag\u{2026}"));
+    assert!(h.wait_for(5.0, |h| h.has("Delete tag: press again")), "armed, the menu still open");
+    assert!(out(&dir, &["tag"]).contains("v1"), "not yet");
+    h.click(h.at_exact("Delete tag: press again"));
+    assert!(h.wait_for(15.0, |_| !out(&dir, &["tag"]).contains("v1")), "deleted: {:?}", said(&h));
+    assert!(h.wait_for(15.0, |h| !h.has("v1") && idle(h)));
+    // Shown in the Log: that branch's commits only.
+    h.right_click(h.at_exact("trunk"));
+    assert!(h.wait_for(5.0, |h| h.has("Show in the Log")));
+    h.click(h.at_exact("Show in the Log"));
+    assert!(h.wait_for(15.0, |h| h.has("Branches: trunk") && h.shows("first commit")), "{:?}", texts(&h));
+    // Thousands of tags: listed all, drawn only as far as in sight.
+    let head = out(&dir, &["rev-parse", "HEAD"]);
+    let refs: String = (0..2000).map(|i| format!("create refs/tags/t{i:04} {head}\n")).collect();
+    let mut child = std::process::Command::new("git").arg("-C").arg(&dir).args(["update-ref", "--stdin"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), refs.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    h.click(h.at_exact("Branches"));
+    h.app.refs_ask("local", &root);
+    assert!(h.wait_for(15.0, |h| h.has("Tags \u{00b7} 2000") && h.has("t0000")), "{:?}", texts(&h));
+    h.frames(2);
+    let drawn = h.app.git.refs.values().map(|v| v.drawn).sum::<usize>();
+    assert!((1..200).contains(&drawn), "drawn in sight only: {drawn} rows");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The Git tab's History: the log with its branches and tags, found by
 /// its message; a commit clicked shows its changes in a tab; its menu
 /// makes a branch there.
@@ -6346,6 +6480,19 @@ fn the_history_finds_and_shows_commits() {
     h.click(h.at_exact("Log"));
     assert!(h.wait_for(15.0, |h| h.shows("the needle commit") && h.shows("on the side") && h.shows("first commit")), "the log: {:?}", h.texts.iter().map(|t| &t.0).take(60).collect::<Vec<_>>());
     assert!(h.has("● main") && h.has("v1"), "the branch checked out and the tag");
+    // Branches chosen: the side branch's commits only (not main's own).
+    h.click(h.at("Branches: current"));
+    assert!(h.wait_for(5.0, |h| h.has("Remote branches") || h.has("Tags")), "the branches and tags: {:?}", h.texts.iter().map(|t| &t.0).take(60).collect::<Vec<_>>());
+    // (The menu's: under its "Branches", not the log's badge of that name.)
+    let under = h.texts.iter().filter(|t| t.0 == "Branches").map(|t| t.1.bottom()).fold(f32::MIN, f32::max);
+    let tick = h.texts.iter().filter(|t| t.0 == "side" && t.1.top() >= under).min_by(|a, b| a.1.top().total_cmp(&b.1.top())).unwrap().1.center();
+    h.click(tick);
+    assert!(h.wait_for(15.0, |h| h.shows("on the side") && !h.shows("the needle commit")), "the side branch alone");
+    assert!(h.has("Branches: side"));
+    // And back to the one checked out.
+    h.click(h.at("the one checked out"));
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.wait_for(15.0, |h| h.shows("the needle commit") && h.has("Branches: current")), "the one checked out again");
     // The list's keys, once clicked in: ↓ the next commit, its changes shown.
     h.click(h.at("the needle commit"));
     let sel = |h: &Harness| h.app.git.history.values().next().and_then(|x| x.selected.clone());

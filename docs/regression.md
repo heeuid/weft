@@ -196,7 +196,7 @@ What the numbers don't show:
 | A conflict's combined diff ends where its lines do (the next file's header not taken in); a line too long to compare is shown changed whole, at once | `gitdiff::tests::a_combined_diff_and_a_long_line` |
 | A file's diff opens in its tab: what changed inside a changed line marked (f(a, b, c) to f(a, dd)), F7 / Shift+F7 the next / previous change (in a terminal F7 is the program's), side by side the old and the new on one row, a changed line as one line; its counts; the choice kept | `regress::a_diff_tab_shows_what_changed_in_a_line` |
 | Diff tabs: a click in the Git tab shows a file's diff in one preview tab (two files of one name each shown); keep open keeps it, the next click opens another; a file staged whole, its diff follows as staged; the list's keys once clicked in: up shows the file above, Enter opens it, Space unstages it (Shift+Space nothing), Esc lets go | `regress::diff_tabs_preview_keep_and_follow` |
-| git's log read (fields apart by control characters, branches and tags, any subject); its graph (a branch and its merge: lanes into and out of each commit, the others passing); each way of finding asks git for its own (message, author, path, content, hash; all branches or one) | `gitlog::tests::a_log_is_read`, `gitlog::tests::a_branch_and_its_merge_are_drawn`, `gitlog::tests::finding_asks_git` |
+| git's log read (fields apart by control characters, branches and tags, any subject); its graph (a branch and its merge: lanes into and out of each commit, the others passing); each way of finding asks git for its own (message, author, path, content, hash; all branches, those chosen, or the one checked out); the branches and tags read (a remote's HEAD left out) | `gitlog::tests::a_log_is_read`, `gitlog::tests::a_branch_and_its_merge_are_drawn`, `gitlog::tests::finding_asks_git` |
 | A search's commits shown apart (no graph), the whole log with its graph | `gitlog_ui::tests::a_search_has_no_graph` |
 | The Git tab's History: the log with the branch checked out and a tag, found by its message; a commit clicked shows its changes in a tab; its menu makes a branch there (each step waited for, git's words said on failure); the log follows HEAD moving; a name git would take for an option is refused; Esc closes the naming window | `regress::the_history_finds_and_shows_commits` |
 | A diff's lines as shown: a CRLF file's \r not (a change of the line ending alone said), a minified line cut past 10,000 characters | `gitdiff::tests::a_line_is_shown_as_read` |
@@ -327,6 +327,10 @@ What the numbers don't show:
 | What | Test |
 |---|---|
 | Panels move anywhere; junctions; hidden keep place | `app::layout_tests::*`, `app::tests::layout_split_and_remove` |
+| The Git tab's Branches: branches, a remote's, tags and stashes listed; check out, rename in place, stash with a message and pop, a tag deleted at a second press, a branch shown in the Log | `regress::the_branches_section_checks_out_renames_stashes_and_deletes` |
+| Refs and stashes read (a remote's HEAD left out, the one checked out); each act's git arguments, never an option | `gitrefs::tests::refs_and_stashes_are_read`, `gitrefs::tests::each_act_asks_git` |
+| The editor's Tabs list shows every open tab by kind (files, git) and every memo, one search, a click goes to the tab | `regress::the_tabs_list_shows_each_kind_and_goes_to_a_tab` |
+| A border dragged changes only the two panels beside it (terminal | side dragged, the editor left of the terminal changed too) | `app::layout_tests::a_border_moves_its_two_panels_only` |
 | Split side panels / editors; old settings load | `app::layout_tests::a_second_editor_beside_the_first`, `settings_from_before_split_panels_still_load`, `ui_term::tests::dragging_a_pane_header_moves_the_pane` (second editor by its grip) |
 | Side panels following the terminal | `ui_panels::tests::side_panels_that_follow_the_terminal_follow_it` |
 | Files follows the terminal that has the keyboard: a click on a tab, Alt+number, Ctrl+Shift+Tab, the tab left after one is closed, a click in a pane of a split; switched on it goes there at once, switched off it stays (a tab click left it in the folder of the tab before) | `regress::files_follow_the_terminal_that_has_the_keyboard` |
@@ -401,6 +405,7 @@ What the numbers don't show:
 | Saving then closing asks about what changed meanwhile; Cancel closes nothing later | `regress::saving_then_closing_asks_about_what_changed_meanwhile` |
 | A save finds its file after a rename | `app::tests::a_save_finds_its_file_after_a_rename` |
 | What waited for an agent that died fails, and says so (a save stayed "saving" for good) | `app::tests::what_waited_for_a_dead_agent_fails` |
+| A terminal started again that gets into its host brings a dead agent back, at each start (Files stayed "agent offline" after a VPN dropped and came back) | `app::tests::a_terminal_that_gets_in_again_brings_the_agent_back` |
 | Typed on while a save was on its way: still unsaved when the answer comes | `app::tests::a_save_answered_after_more_typing_leaves_the_file_unsaved` |
 | A few laid-out files are kept, not every one ever opened | `regress::laid_out_files_are_not_kept_for_ever` |
 | Esc closes the find bar | `regress::escape_closes_composer_search_and_find` |

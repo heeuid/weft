@@ -5,6 +5,44 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## 0.14.1
+
+Added
+- **Branches** in the Git tab (with Changes and the Log): the branches,
+  remote branches, tags and stashes, found by one search. A click shows
+  a ref's commit (a stash's changes) in a diff tab; a branch
+  double-clicked is checked out. Each one's menu: check out (a remote
+  branch as the local branch following it, a new one if none; a tag
+  detached), a new branch there, rename in place, delete (`-d`; one not
+  merged and a tag at a second press), show it alone in the Log, compare
+  with the work tree, copy its name. Stash changes (untracked files too,
+  with a message or none); a stash applied, popped or dropped (a second
+  press). Thousands of tags stay quick (only the rows in sight drawn).
+- **The Log's branches:** a `Branches:` menu shows the one checked out,
+  all branches and tags, or those ticked (branches, remote branches and
+  tags, with a search); one ticked that is deleted is let go of.
+- **The editor's tabs listed:** `Tabs N` lists every open tab by kind
+  (files, git diffs) and every memo, with one search; a click goes to
+  that tab, × closes it. Each tab shows its kind's icon.
+
+Fixed
+- **A commit's or tag's message could make up a record** (git's own
+  marks in it): one whose "hash" was an option (`--output=FILE`) wrote
+  that file when clicked. Records are taken only whole (a full hash, a
+  time, a line end after each); a name git would read as an option is
+  never sent.
+- **A stash popped or dropped by its old number** lost another one when
+  one was put away since (in a terminal, another work tree): it goes by
+  its hash, its number asked just before.
+- **The Log read again** keeps its list until the new one comes (it went
+  blank and lost its scroll after each command); a commit made in a
+  terminal just after one of ours is no longer missed; a hash search
+  never takes a branch for a file of its name (`--` always).
+- **Files said "agent offline"** after a VPN dropped and the terminal got
+  in again with Enter: the agent comes back with the terminal.
+- **Dragging the border between the terminals and the side panel** moved
+  the editor's border too: a border moves only its two panels.
+
 ## 0.14.0
 
 Added

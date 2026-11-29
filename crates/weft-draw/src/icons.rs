@@ -36,6 +36,8 @@ pub enum Icon {
     Maximize,
     /// Window-style "restore down": two overlapping squares.
     Restore,
+    /// A diff: a plus over a minus.
+    Diff,
 }
 
 pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -144,6 +146,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Maximize => {
             p.rect_stroke(r(3.0, 3.0, 13.0, 13.0), CornerRadius::same(1), st, StrokeKind::Middle);
             line(&[(3.0, 5.0), (13.0, 5.0)]);
+        }
+        Icon::Diff => {
+            line(&[(4.5, 5.0), (11.5, 5.0)]);
+            line(&[(8.0, 1.5), (8.0, 8.5)]);
+            line(&[(4.5, 12.5), (11.5, 12.5)]);
         }
         Icon::Restore => {
             p.rect_stroke(r(3.0, 6.0, 10.0, 13.0), CornerRadius::same(1), st, StrokeKind::Middle);

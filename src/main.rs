@@ -20,6 +20,7 @@ mod help;
 mod fileops;
 mod frame;
 mod gitlog_ui;
+mod gitrefs_ui;
 mod gitui;
 #[cfg(test)]
 mod testkit;

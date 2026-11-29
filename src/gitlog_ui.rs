@@ -25,6 +25,8 @@ pub enum Section {
     #[default]
     Changes,
     History,
+    /// Branches, remote branches, tags, stashes (crate::gitrefs_ui).
+    Refs,
 }
 
 #[derive(Default)]
@@ -38,9 +40,16 @@ pub struct History {
     pub error: Option<String>,
     pub query: String,
     pub find: Find,
+    /// Every branch and tag; else those in `refs`; else (none) the one
+    /// checked out.
     pub all: bool,
-    /// What the list shows (its search when it was asked for).
-    shown: Option<(String, Find, bool)>,
+    pub refs: Vec<String>,
+    /// The branches and tags there are (full names), and the search of
+    /// their list.
+    pub known: Vec<String>,
+    pub ref_query: String,
+    /// What the list shows (its search and branches when it was asked for).
+    shown: Option<(String, Find, bool, Vec<String>)>,
     asking: u64,
     pub selected: Option<String>,
     /// A commit picked to compare another with.
@@ -58,14 +67,20 @@ pub struct History {
     /// Every commit git gave for this list (duplicates too): the next
     /// page's --skip.
     fetched: usize,
-    /// When it was last read again from its start.
-    reloaded: Option<Instant>,
+    /// Read again from its start, the answer still to come: the commits
+    /// shown until it comes (no list gone blank, no scroll lost).
+    fresh: bool,
+    /// The rows as made: for a search (no graph) or not. (Until a new
+    /// search's answer comes the old rows show, drawn as they were made.)
+    rows_filtered: bool,
+    /// The branches and tags asked for (an answer to an older asking is old).
+    refs_asking: u64,
 }
 
 impl History {
     /// Found by a search: its commits apart, no graph to draw.
     fn filtered(&self) -> bool {
-        self.shown.as_ref().is_some_and(|(q, _, _)| !q.trim().is_empty())
+        self.shown.as_ref().is_some_and(|(q, ..)| !q.trim().is_empty())
     }
 }
 
@@ -94,7 +109,7 @@ impl App {
     pub fn history_ask(&mut self, host: &str, top: &str, more: bool) {
         let h = self.git.history.entry((host.to_string(), top.to_string())).or_default();
         if !more {
-            h.shown = Some((h.query.clone(), h.find, h.all));
+            h.shown = Some((h.query.clone(), h.find, h.all, h.refs.clone()));
         }
         self.history_read(host, top, more, PAGE);
     }
@@ -106,17 +121,50 @@ impl App {
         if more && (h.done || h.loading) {
             return;
         }
-        if !more {
-            (h.commits, h.rows, h.lanes, h.done, h.error) = (Vec::new(), Vec::new(), Lanes::default(), false, None);
-            (h.seen, h.lane_count, h.fetched, h.reloaded) = (Default::default(), 0, 0, Some(Instant::now()));
-        }
-        let Some((q, find, all)) = h.shown.clone() else { return };
+        let Some((q, find, all, refs)) = h.shown.clone() else { return };
+        h.fresh = !more;
         h.loading = true;
         h.asking += 1;
         h.asked_n = if more { h.fetched.clamp(PAGE, PAGE_MOST) } else { count.clamp(PAGE, PAGE_MOST) };
-        let args = gitlog::args(all, Some((find, q.as_str())), h.fetched, h.asked_n);
+        let skip = if more { h.fetched } else { 0 };
+        let args = gitlog::args(all, &refs, Some((find, q.as_str())), skip, h.asked_n);
         let asking = h.asking;
+        // The branches and tags too (one made or deleted since).
+        let refs_asking = (!more).then(|| {
+            h.refs_asking += 1;
+            h.refs_asking
+        });
         self.request(host, json!({"op": "git", "dir": top, "args": args}), Pending::GitLog { top: top.to_string(), asking });
+        if let Some(asking) = refs_asking {
+            self.request(host, json!({"op": "git", "dir": top, "args": gitlog::REFS}), Pending::GitRefs { top: top.to_string(), asking });
+        }
+    }
+
+    /// The branches and tags came. One chosen that is gone (deleted, or
+    /// fetched away) is let go of, and the log read again without it
+    /// (git would refuse the whole log for it).
+    pub fn on_git_refs(&mut self, host: &str, top: String, asking: u64, ok: bool, r: &Value) {
+        if !(ok && r["code"].as_i64() == Some(0)) {
+            return;
+        }
+        let Some(h) = self.git.history.get_mut(&(host.to_string(), top.clone())) else { return };
+        if h.refs_asking != asking {
+            return;
+        }
+        h.known = gitlog::parse_refs(r["out"].as_str().unwrap_or(""));
+        let known = &h.known;
+        h.refs.retain(|r| known.contains(r));
+        // The log as it shows (its search as asked, not the field as typed
+        // since), without the one gone.
+        let gone = h.shown.as_mut().is_some_and(|s| {
+            let before = s.3.len();
+            s.3.retain(|r| known.contains(r));
+            s.3.len() != before
+        });
+        if gone {
+            let had = h.commits.len();
+            self.history_read(host, &top, false, had);
+        }
     }
 
     /// A page of the log came.
@@ -126,6 +174,11 @@ impl App {
             return;
         }
         h.loading = false;
+        // The first page of a reading again: the list as it was goes now.
+        if std::mem::take(&mut h.fresh) {
+            (h.commits, h.rows, h.lanes, h.done, h.error) = (Vec::new(), Vec::new(), Lanes::default(), false, None);
+            (h.seen, h.lane_count, h.fetched) = (Default::default(), 0, 0);
+        }
         let code = r["code"].as_i64().unwrap_or(-1);
         if !(ok && code == 0) {
             let said = r["err"].as_str().unwrap_or("").trim().lines().last().unwrap_or("").to_string();
@@ -143,6 +196,7 @@ impl App {
         // (Cut short by the agent: more to come.)
         h.done = page.len() < h.asked_n && !r["cut"].as_bool().unwrap_or(false);
         let filtered = h.filtered();
+        h.rows_filtered = filtered;
         for c in page {
             if !h.seen.insert(c.hash.clone()) {
                 continue;
@@ -165,12 +219,12 @@ impl App {
     }
 
     /// HEAD moved (seen by the state asked now and then: a commit in a
-    /// terminal): as a change, unless just read again (our own command's).
+    /// terminal): read again. (Also after one of ours, read again at its
+    /// end already: once more is cheap, and the list stays until the new
+    /// one comes; skipping it by time lost a commit made in a terminal
+    /// just after one of ours.)
     pub fn history_moved(&mut self, host: &str, top: &str) {
-        let recent = self.git.history.get(&(host.to_string(), top.to_string())).and_then(|h| h.reloaded).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5));
-        if !recent {
-            self.history_changed(host, top);
-        }
+        self.history_changed(host, top);
     }
 
     /// The History section of the Git tab.
@@ -192,6 +246,10 @@ impl App {
         if h.hard_armed.as_ref().is_some_and(|(_, t)| t.elapsed().as_secs() >= 5) {
             h.hard_armed = None;
         }
+        // (Drawn again when it lapses: its "really?" not left showing.)
+        if h.hard_armed.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
         // The search.
         ui.horizontal(|ui| {
             let r = ui.add(TextEdit::singleline(&mut h.query).hint_text(h.find.hint()).desired_width((ui.available_width() - 90.0).max(80.0)));
@@ -211,9 +269,56 @@ impl App {
             });
         });
         ui.horizontal(|ui| {
-            if ui.checkbox(&mut h.all, RichText::new("all branches").size(12.0)).on_hover_text("every branch and tag's commits, not only the one checked out").changed() {
-                ask = true;
-            }
+            // Which branches the log shows: the one checked out, all, or
+            // those chosen (as a Git GUI's branch filter).
+            let which = if h.all {
+                "all".to_string()
+            } else {
+                match h.refs.as_slice() {
+                    [] => "current".to_string(),
+                    [one] => gitlog::ref_short(one).to_string(),
+                    more => format!("{} chosen", more.len()),
+                }
+            };
+            ui.menu_button(RichText::new(format!("Branches: {which}")).size(12.0), |ui| {
+                ui.set_width(300.0);
+                if ui.radio(!h.all && h.refs.is_empty(), "the one checked out (HEAD)").clicked() {
+                    (h.all, ask) = (false, true);
+                    h.refs.clear();
+                }
+                if ui.radio(h.all, "all branches and tags").clicked() {
+                    (h.all, ask) = (true, true);
+                    h.refs.clear();
+                }
+                ui.separator();
+                ui.add(TextEdit::singleline(&mut h.ref_query).hint_text("find a branch or tag\u{2026}").desired_width(f32::INFINITY));
+                let tf = crate::find::TextFilter::new(&h.ref_query);
+                ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    if h.known.is_empty() {
+                        ui.label(RichText::new("no branches yet").size(12.0).color(theme::text_faint()));
+                    }
+                    for (title, prefix) in [("Branches", "refs/heads/"), ("Remote branches", "refs/remotes/"), ("Tags", "refs/tags/")] {
+                        let names: Vec<String> = h.known.iter().filter(|r| r.starts_with(prefix) && tf.hit(gitlog::ref_short(r))).cloned().collect();
+                        if names.is_empty() {
+                            continue;
+                        }
+                        ui.label(RichText::new(title).size(11.5).color(theme::text_faint()));
+                        for r in names {
+                            let mut on = h.refs.contains(&r);
+                            if ui.checkbox(&mut on, gitlog::ref_short(&r)).on_hover_text(&r).changed() {
+                                if on {
+                                    h.refs.push(r.clone());
+                                } else {
+                                    h.refs.retain(|x| x != &r);
+                                }
+                                (h.all, ask) = (false, true);
+                            }
+                        }
+                    }
+                });
+            })
+            .response
+            .on_hover_text("which branches' commits the log shows: the one checked out, all, or those you tick");
             if crate::icons::button(ui, crate::icons::Icon::Refresh, "read the log again").clicked() {
                 ask = true;
             }
@@ -243,7 +348,7 @@ impl App {
         }
         // The list: the graph, then each commit.
         let lane_w = 12.0;
-        let lanes = if h.filtered() { 0 } else { h.lane_count.min(16) };
+        let lanes = if h.rows_filtered { 0 } else { h.lane_count.min(16) };
         let graph_w = lanes as f32 * lane_w + 6.0;
         let row_h = 22.0;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -253,7 +358,7 @@ impl App {
         let list_id = egui::Id::new(("git-log-list", host, top));
         let has_keys = ui.memory(|m| m.has_focus(list_id));
         let paths_of = |h: &History| match h.shown.as_ref() {
-            Some((q, Find::Path, _)) if !q.trim().is_empty() => vec![q.trim().to_string()],
+            Some((q, Find::Path, ..)) if !q.trim().is_empty() => vec![q.trim().to_string()],
             _ => Vec::new(),
         };
         let cur = h.selected.as_ref().and_then(|s| h.commits.iter().position(|c| &c.hash == s));
@@ -358,7 +463,7 @@ impl App {
                     ui.memory_mut(|m| m.request_focus(list_id));
                     h.selected = Some(c.hash.clone());
                     let paths = match h.shown.as_ref() {
-                        Some((q, Find::Path, _)) if !q.trim().is_empty() => vec![q.trim().to_string()],
+                        Some((q, Find::Path, ..)) if !q.trim().is_empty() => vec![q.trim().to_string()],
                         _ => Vec::new(),
                     };
                     show = Some((DiffSpec::Commit { rev: c.hash.clone(), paths }, true));
@@ -476,6 +581,9 @@ impl App {
     /// The window naming a new branch or tag at a commit.
     pub fn ui_git_naming(&mut self, ctx: &egui::Context) {
         let Some(mut n) = self.git.naming.take() else { return };
+        // Another command of ours still at it there: not two at once (git's
+        // locks).
+        let busy = self.git_busy(&n.host, &n.top);
         let mut open = true;
         let mut go = false;
         let mut cancel = false;
@@ -499,7 +607,7 @@ impl App {
                 ui.checkbox(&mut n.switch, "check it out now");
             }
             ui.horizontal(|ui| {
-                if ui.add_enabled(!n.name.trim().is_empty() && !bad, egui::Button::new("Create")).clicked() {
+                if ui.add_enabled(!n.name.trim().is_empty() && !bad && busy.is_none(), egui::Button::new("Create")).on_disabled_hover_text(busy.as_deref().map(|b| format!("{b} is still running")).unwrap_or_default()).clicked() {
                     go = true;
                 }
                 if ui.button("Cancel").clicked() {
@@ -507,7 +615,7 @@ impl App {
                 }
             });
         });
-        if go && !n.name.trim().is_empty() && !gitlog::option_like(&n.name) && !n.name.trim().contains(char::is_whitespace) {
+        if go && busy.is_none() && !n.name.trim().is_empty() && !gitlog::option_like(&n.name) && !n.name.trim().contains(char::is_whitespace) {
             let name = n.name.trim().to_string();
             let args: Vec<String> = match (n.tag, n.message.trim().is_empty(), n.switch) {
                 (true, true, _) => vec!["tag".into(), name.clone(), n.at.clone()],
@@ -533,9 +641,9 @@ mod tests {
     fn a_search_has_no_graph() {
         let mut h = History::default();
         assert!(!h.filtered());
-        h.shown = Some(("fix".into(), Find::Message, false));
+        h.shown = Some(("fix".into(), Find::Message, false, Vec::new()));
         assert!(h.filtered());
-        h.shown = Some(("  ".into(), Find::Message, false));
+        h.shown = Some(("  ".into(), Find::Message, false, Vec::new()));
         assert!(!h.filtered());
     }
 }

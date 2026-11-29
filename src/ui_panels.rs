@@ -3716,7 +3716,7 @@ impl App {
         let near = |i: usize| {
             pointer.is_some_and(|p| junctions.iter().any(|j| (j.0.contains(&i) || j.1.contains(&i)) && egui::Rect::from_center_size(j.2, vec2(JUNCTION, JUNCTION)).contains(p)))
         };
-        for (i, &(id, handle, vertical, parent)) in dividers.iter().enumerate() {
+        for (i, &(id, handle, vertical, _)) in dividers.iter().enumerate() {
             let did = Id::new(("panel-divider", id));
             if near(i) && !ui.ctx().is_being_dragged(did) {
                 ui.painter().rect_filled(handle, CornerRadius::ZERO, theme::border());
@@ -3730,10 +3730,7 @@ impl App {
             ui.painter().rect_filled(handle, CornerRadius::ZERO, if hot { theme::tint(theme::accent(), 140) } else { theme::border() });
             if resp.dragged() {
                 if let Some(p) = resp.interact_pointer_pos() {
-                    let r = if vertical { (p.x - parent.left()) / parent.width() } else { (p.y - parent.top()) / parent.height() };
-                    if let Some(ratio) = self.settings.layout.ratio_mut(id) {
-                        *ratio = r.clamp(0.08, 0.92);
-                    }
+                    self.move_borders(&tree, rect, &dividers, &[(id, if vertical { p.x } else { p.y })]);
                 }
             }
             if resp.drag_stopped() {
@@ -3751,22 +3748,29 @@ impl App {
             if resp.dragged() {
                 if let Some(p) = resp.interact_pointer_pos() {
                     // Every border there: verticals follow x, horizontals y.
-                    for &i in &vs {
-                        let (id, _, _, parent) = dividers[i];
-                        if let Some(r) = self.settings.layout.ratio_mut(id) {
-                            *r = ((p.x - parent.left()) / parent.width()).clamp(0.08, 0.92);
-                        }
-                    }
-                    for &i in &hs {
-                        let (id, _, _, parent) = dividers[i];
-                        if let Some(r) = self.settings.layout.ratio_mut(id) {
-                            *r = ((p.y - parent.top()) / parent.height()).clamp(0.08, 0.92);
-                        }
-                    }
+                    let moves: Vec<(u32, f32)> = vs.iter().map(|&i| (dividers[i].0, p.x)).chain(hs.iter().map(|&i| (dividers[i].0, p.y))).collect();
+                    self.move_borders(&tree, rect, &dividers, &moves);
                 }
             }
             if resp.drag_stopped() {
                 self.save_settings();
+            }
+        }
+    }
+
+    /// Borders moved to these places (window coordinates along each one's
+    /// axis), every other border shown kept where it is: only the panels
+    /// beside a moved border change.
+    fn move_borders(&mut self, shown: &crate::app::Layout, rect: egui::Rect, dividers: &[(u32, egui::Rect, bool, egui::Rect)], moves: &[(u32, f32)]) {
+        let mut at: HashMap<u32, f32> = dividers.iter().map(|d| (d.0, if d.2 { d.1.center().x } else { d.1.center().y })).collect();
+        at.extend(moves.iter().copied());
+        let mut fitted = shown.clone();
+        fitted.refit(rect, &at);
+        let mut ratios = Vec::new();
+        fitted.ratios(&mut ratios);
+        for (id, r) in ratios {
+            if let Some(ratio) = self.settings.layout.ratio_mut(id) {
+                *ratio = r;
             }
         }
     }
@@ -3851,23 +3855,58 @@ impl App {
         if icons::button(ui, Icon::Plus, "new memo — a markdown note, saved automatically (Ctrl+Shift+M)").clicked() {
             self.actions.push(Action::NewMemo);
         }
-        let mut pick = None;
-        ui.menu_button(RichText::new("Memos").size(12.0).color(theme::text_dim()), |ui| {
-            ui.set_width(340.0);
-            ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                pick = self.memo_rows(ui, usize::MAX, true);
+        let memo_dir = format!("{}/", self.memo_dir());
+        // Every open tab by its kind, and every memo: the tab strip only
+        // shows so many (as VS Code's Open Editors, JetBrains' tab list).
+        let tabs: Vec<(TabKind, usize, String, String)> = self.editor.files.iter().enumerate().map(|(i, f)| (TabKind::of(f, &memo_dir), i, tab_name(f, &memo_dir), tab_tip(f))).collect();
+        let (mut pick, mut go, mut shut) = (None, None, None);
+        ui.menu_button(RichText::new(format!("Tabs {}", tabs.len())).size(12.0).color(theme::text_dim()), |ui| {
+            ui.set_width(360.0);
+            ui.add(TextEdit::singleline(&mut self.memo_query).hint_text("search tabs and memos\u{2026}").desired_width(f32::INFINITY));
+            let tf = find::TextFilter::new(&self.memo_query);
+            ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+                for kind in [TabKind::File, TabKind::Git] {
+                    let rows: Vec<_> = tabs.iter().filter(|t| t.0 == kind && (tf.hit(&t.2) || tf.hit(&t.3))).collect();
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    ui.label(RichText::new(format!("{} \u{00b7} {}", kind.label(), rows.len())).size(11.5).color(theme::text_faint()));
+                    for (k, i, name, tip) in rows {
+                        ui.horizontal(|ui| {
+                            let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                            icons::paint(ui.painter(), ir, k.icon(), theme::text_dim());
+                            let r = ui.selectable_label(*i == self.editor.active, RichText::new(weft_core::shown(name)).size(12.5)).on_hover_text(tip);
+                            if r.clicked() {
+                                go = Some(*i);
+                            }
+                            if icons::button(ui, Icon::Cross, "close").clicked() {
+                                shut = Some(*i);
+                            }
+                        });
+                    }
+                    ui.add_space(4.0);
+                }
+                ui.label(RichText::new("Memos").size(11.5).color(theme::text_faint()));
+                pick = self.memo_rows(ui, usize::MAX, false);
             });
-            if pick.is_some() {
+            if pick.is_some() || go.is_some() {
                 ui.close_menu();
             }
         })
         .response
-        .on_hover_text("open a memo (Open memo… in the palette)");
+        .on_hover_text("every open tab, by kind (files, git), and every memo");
         if let Some(p) = pick {
             self.apply_memo_pick(p);
         }
+        if let Some(i) = go {
+            self.editor.active = i;
+            ui.ctx().data_mut(|d| d.insert_temp(Id::new("editor-tab-reveal"), true));
+        }
+        if let Some(i) = shut {
+            close = Some((i, CloseWhich::This));
+        }
+        let reveal = ui.ctx().data_mut(|d| d.remove_temp::<bool>(Id::new("editor-tab-reveal"))).unwrap_or(false);
         ui.add_space(6.0);
-        let memo_dir = format!("{}/", self.memo_dir());
         // A thin scrollbar of its own below the tabs: egui's default floats
         // over the content and hid the tab names. The plain (vertical) wheel
         // scrolls the strip sideways; egui only does that when asked to.
@@ -3882,25 +3921,20 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let n = self.editor.files.len();
                 for (i, f) in self.editor.files.iter().enumerate() {
-                    let memo = f.host == "local" && f.path.starts_with(&memo_dir);
-                    let name = if memo {
-                        memo_title(&f.text)
-                    } else if let Some(d) = &f.diff {
-                        // A diff's tab: Δ and its file's name (all of it on hover).
-                        d.spec.label()
-                    } else {
-                        f.path.rsplit('/').next().unwrap_or(&f.path).to_string()
-                    };
+                    let kind = TabKind::of(f, &memo_dir);
+                    let memo = kind == TabKind::Memo;
                     let sel = i == self.editor.active;
                     // Memos save themselves, so no unsaved dot for them.
-                    let name = weft_core::shown(&name).into_owned();
+                    let name = weft_core::shown(&tab_name(f, &memo_dir)).into_owned();
                     let label = RichText::new(if f.dirty && !memo { format!("● {name}") } else { name }).size(12.5).color(if f.outdated.is_some() { theme::warn() } else if sel { theme::text() } else { theme::text_dim() });
                     let label = if memo { label.italics() } else { label };
-                    let tip = match &f.diff {
-                        Some(d) => format!("{}:{}  {}", f.host, d.top, d.spec.title()),
-                        None => format!("{}:{}", f.host, f.path),
-                    };
-                    let r = ui.selectable_label(sel, label).on_hover_text(tip);
+                    // Its kind at a glance: a file, a memo, a diff.
+                    let (ir, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                    icons::paint(ui.painter(), ir, kind.icon(), if sel { theme::text_dim() } else { theme::text_faint() });
+                    let r = ui.selectable_label(sel, label).on_hover_text(tab_tip(f));
+                    if sel && reveal {
+                        r.scroll_to_me(None);
+                    }
                     if r.clicked() {
                         self.editor.active = i;
                     }
@@ -6049,5 +6083,60 @@ mod tests {
         secs_frame(&ctx, &mut secs, vec![egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
         let after = secs_frame(&ctx, &mut secs, vec![]);
         assert!(after.iter().any(|t| t.0 == "never"), "after: {:?}", after.iter().map(|t| &t.0).collect::<Vec<_>>());
+    }
+}
+
+/// What an editor tab holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabKind {
+    File,
+    Memo,
+    /// A diff (Git's).
+    Git,
+}
+
+impl TabKind {
+    fn of(f: &EditorFile, memo_dir: &str) -> TabKind {
+        if f.diff.is_some() {
+            TabKind::Git
+        } else if f.host == "local" && f.path.starts_with(memo_dir) {
+            TabKind::Memo
+        } else {
+            TabKind::File
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            TabKind::File => Icon::File,
+            TabKind::Memo => Icon::Editor,
+            TabKind::Git => Icon::Diff,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            TabKind::File => "Files",
+            TabKind::Memo => "Memos",
+            TabKind::Git => "Git",
+        }
+    }
+}
+
+/// A tab's name: a memo's first line, a diff's file (with a delta), a
+/// file's name.
+fn tab_name(f: &EditorFile, memo_dir: &str) -> String {
+    match TabKind::of(f, memo_dir) {
+        TabKind::Memo => memo_title(&f.text),
+        TabKind::Git => f.diff.as_ref().map(|d| d.spec.label()).unwrap_or_default(),
+        TabKind::File => f.path.rsplit('/').next().unwrap_or(&f.path).to_string(),
+    }
+}
+
+/// All of where a tab's file is (its tooltip).
+fn tab_tip(f: &EditorFile) -> String {
+    match &f.diff {
+        Some(d) => format!("{}:{}  {}", f.host, d.top, d.spec.title()),
+        None => format!("{}:{}", f.host, f.path),
     }
 }
