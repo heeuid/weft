@@ -1,7 +1,8 @@
 # weft shell integration for PowerShell (pwsh 7 and Windows PowerShell 5.1,
 # local or remote): prompt and command marks (OSC 133) and the current
-# directory (OSC 7). Passed on the command line locally (-EncodedCommand) and
-# through the WEFT_PS environment variable on a remote host.
+# directory (OSC 7). Passed through the WEFT_PS environment variable here and
+# on a POSIX host (not -EncodedCommand, which antivirus takes for malware);
+# over ssh to a Windows host, -EncodedCommand.
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8

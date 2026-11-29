@@ -836,8 +836,8 @@ pub fn local_shell(choice: LocalShell) -> (Vec<String>, Vec<(String, String)>) {
             vec!["nu.exe".into(), "-e".into(), "try { $env.config.shell_integration.osc133 = true; $env.config.shell_integration.osc7 = true } catch { $env.config.shell_integration = true }".into()],
             Vec::new(),
         ),
-        LocalShell::Powershell => (powershell_argv("powershell.exe"), Vec::new()),
-        _ => (local_shell_argv(), Vec::new()),
+        LocalShell::Powershell => powershell_local("powershell.exe"),
+        _ => powershell_local(if which("pwsh.exe").is_some() { "pwsh.exe" } else { "powershell.exe" }),
     }
 }
 
@@ -864,26 +864,14 @@ pub fn local_shell_with(choice: LocalShell, unix_shell: &str) -> (Vec<String>, V
     local_shell(choice)
 }
 
-fn powershell_argv(exe: &str) -> Vec<String> {
-    let utf16: Vec<u8> = PWSH_PS1.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    vec![exe.into(), "-NoLogo".into(), "-NoExit".into(), "-EncodedCommand".into(), encoded]
-}
-
-fn local_shell_argv() -> Vec<String> {
-    let init = PWSH_PS1;
-    let utf16: Vec<u8> = init.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    let shell = if cfg!(windows) {
-        if which("pwsh.exe").is_some() {
-            "pwsh.exe"
-        } else {
-            "powershell.exe"
-        }
-    } else {
-        return vec![std::env::var("SHELL").unwrap_or_else(|_| posix_sh()), "-i".into()];
-    };
-    vec![shell.into(), "-NoLogo".into(), "-NoExit".into(), "-EncodedCommand".into(), encoded]
+/// A local PowerShell with weft's integration: the script in WEFT_PS (it
+/// takes that out of the environment first), run as a script block, as on
+/// a remote host. Not -EncodedCommand: a base64 command line is what
+/// antivirus behaviour detection takes for malware (issue #6). Not a file
+/// either: Windows PowerShell's default policy runs no script file.
+fn powershell_local(exe: &str) -> (Vec<String>, Vec<(String, String)>) {
+    let argv = vec![exe.into(), "-NoLogo".into(), "-NoExit".into(), "-Command".into(), ". ([ScriptBlock]::Create($env:WEFT_PS))".into()];
+    (argv, vec![("WEFT_PS".into(), PWSH_PS1.into())])
 }
 
 /// The POSIX sh: the one on PATH (POSIX names no path for it: Termux has
@@ -3132,7 +3120,8 @@ mod loopback {
     #[cfg(windows)]
     fn powershell_block_time_is_the_command_only() {
         let home = std::env::var("USERPROFILE").unwrap();
-        let mut pty = Pty::spawn(&local_shell_argv(), Some(&home), &[], 120, 30, || {}).expect("spawn");
+        let (argv, env) = local_shell(LocalShell::Auto);
+        let mut pty = Pty::spawn(&argv, Some(&home), &env, 120, 30, || {}).expect("spawn");
         let mut t = Term::new(120, 30);
         let mut p = vte::Parser::new();
         // Read often: the block times are taken when the bytes are parsed.
@@ -3173,7 +3162,8 @@ mod loopback {
     #[cfg(windows)]
     fn powershell_cursor_follows_typing() {
         let home = std::env::var("USERPROFILE").unwrap();
-        let mut pty = Pty::spawn(&local_shell_argv(), Some(&home), &[], 120, 30, || {}).expect("spawn");
+        let (argv, env) = local_shell(LocalShell::Auto);
+        let mut pty = Pty::spawn(&argv, Some(&home), &env, 120, 30, || {}).expect("spawn");
         let mut t = Term::new(120, 30);
         let mut p = vte::Parser::new();
         assert!(pump(&mut pty, &mut t, &mut p, |t| !t.blocks.is_empty(), 30), "first prompt");
