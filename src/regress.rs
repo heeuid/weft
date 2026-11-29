@@ -2003,6 +2003,85 @@ fn ctrl_v_is_a_full_screen_programs_own() {
     assert!(String::from_utf8_lossy(&sent).contains("at the prompt") && !sent.contains(&0x16), "Ctrl+V pastes at a prompt: {sent:?}");
 }
 
+/// Ctrl+V with nothing on the clipboard that is text (empty, a picture):
+/// egui drops its press, only the release comes. It is still vim's ^V,
+/// copy mode's block; at a prompt weft says there is nothing to paste.
+/// After a paste that came, its release sends nothing more.
+#[test]
+fn ctrl_v_works_whatever_is_copied() {
+    let mut h = Harness::new(json!({}));
+    h.frames(3);
+    let id = h.app.active_pane_id().unwrap();
+    let sent = |h: &mut Harness| std::mem::take(&mut h.app.panes.get_mut(&id).unwrap().sent_log);
+    let release = |m: Modifiers| Event::Key { key: Key::V, physical_key: None, pressed: false, repeat: false, modifiers: m };
+    let p = h.app.panes.get_mut(&id).unwrap();
+    p.term.feed(&mut p.parser, b"[?1049h");
+    sent(&mut h);
+    // In vim, the clipboard empty: ^V on the release.
+    h.frame_held(vec![release(CTRL)], CTRL);
+    h.frames(1);
+    assert_eq!(sent(&mut h), [0x16], "vim's ^V");
+    // A paste that came (text copied): ^V once, nothing on the release.
+    h.frame_held(vec![Event::Paste("x".into())], CTRL);
+    h.frame_held(vec![release(CTRL)], CTRL);
+    h.frames(1);
+    assert_eq!(sent(&mut h), [0x16], "once");
+    // Ctrl let go before V: its release has no Ctrl, still ^V.
+    h.frame_held(vec![], CTRL);
+    h.frame_held(vec![release(Modifiers::NONE)], Modifiers::NONE);
+    h.frames(1);
+    assert_eq!(sent(&mut h), [0x16], "Ctrl let go first");
+    // A paste, Ctrl let go first: nothing on the release, and the next
+    // Ctrl+V with nothing copied is ^V again.
+    h.frame_held(vec![Event::Paste("x".into())], CTRL);
+    h.frame_held(vec![release(Modifiers::NONE)], Modifiers::NONE);
+    h.frame_held(vec![release(CTRL)], CTRL);
+    h.frames(1);
+    assert_eq!(sent(&mut h), [0x16, 0x16], "nothing left over");
+    // A v typed is a v.
+    h.frame_held(vec![Event::Key { key: Key::V, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text("v".into()), release(Modifiers::NONE)], Modifiers::NONE);
+    h.frames(1);
+    assert_eq!(sent(&mut h), b"v", "a v");
+    // At a prompt: weft's paste, and nothing to paste is said.
+    let p = h.app.panes.get_mut(&id).unwrap();
+    p.term.feed(&mut p.parser, b"[?1049l");
+    h.frame_held(vec![release(CTRL)], CTRL);
+    h.frames(2);
+    assert!(sent(&mut h).is_empty() && h.shows("nothing to paste"), "said, nothing sent");
+    // Shift+Delete (egui's cut on Windows): the key, not ^X.
+    h.frame_held(vec![Event::Cut], Modifiers::SHIFT);
+    h.frames(1);
+    assert_eq!(sent(&mut h), b"[3;2~", "Shift+Delete");
+    // Copy mode: its block.
+    h.app.run_command_id("copy_mode");
+    h.frames(1);
+    h.frame_held(vec![release(CTRL)], CTRL);
+    h.frames(1);
+    let p = &h.app.panes[&id];
+    assert!(p.copy.is_some() && p.sel.is_some_and(|s| s.mode == crate::app::SelMode::Block), "a block");
+}
+
+/// Settings opens on Ctrl+, (⌘, on a Mac) as in other terminals and
+/// closes on Esc like weft's other windows; settings.json edited and not
+/// applied keeps it open.
+#[test]
+fn settings_opens_on_ctrl_comma_and_closes_on_esc() {
+    let mut h = Harness::new(json!({}));
+    h.frames(3);
+    h.key(Key::Comma, CTRL);
+    h.frames(2);
+    assert!(h.app.settings_window.is_some(), "opened");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(1);
+    assert!(h.app.settings_window.is_none(), "closed");
+    h.key(Key::Comma, CTRL);
+    h.frames(2);
+    h.app.settings_window.as_mut().unwrap().text.push(' ');
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(1);
+    assert!(h.app.settings_window.is_some(), "an edit not applied stays");
+}
+
 /// Each of weft's keys says who gets it in a terminal (settings "keys"):
 /// a key given to the program ("program") reaches it and its command does
 /// not run; paste's Ctrl+V is "auto" unless said (^V in vim), "program" ^V
@@ -2066,6 +2145,11 @@ fn each_key_says_who_gets_it_in_a_terminal() {
     h.frame_held(vec![Event::Paste("from the clipboard".into())], Modifiers::NONE);
     h.frames(1);
     assert!(String::from_utf8_lossy(&sent(&mut h)).contains("from the clipboard"));
+    // F5 with no text on the clipboard: said, not left waiting.
+    h.key(Key::F5, Modifiers::NONE);
+    h.app.panes.get_mut(&id).unwrap().paste_asked = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
+    h.frames(2);
+    assert!(h.app.panes[&id].paste_asked.is_none() && h.app.toasts.iter().any(|t| t.text.starts_with("nothing to paste")), "nothing to paste, said");
     // ⌘X (a Mac's cut): no key a terminal has, nothing sent (^X left nano).
     h.frame_held(vec![Event::Cut], cmd);
     h.frames(1);

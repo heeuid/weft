@@ -1245,6 +1245,8 @@ pub struct Pane {
     /// A paste asked of the clipboard for it (a paste key that brings no
     /// text: F5, the palette): when, the text to come in a moment.
     pub paste_asked: Option<Instant>,
+    /// What the paste keys did lately (see ui_term::lost_paste_presses).
+    pub paste_watch: crate::ui_term::PasteWatch,
     /// What was sent to it (tests read it).
     #[cfg(test)]
     pub sent_log: Vec<u8>,
@@ -1320,6 +1322,7 @@ impl Pane {
             started_at: Instant::now(),
             lines_sent: 0,
             paste_asked: None,
+            paste_watch: Default::default(),
             #[cfg(test)]
             sent_log: Vec::new(),
             booted: None,
@@ -1866,6 +1869,8 @@ pub enum Action {
     Run(usize, String),
     Paste(usize, String),
     Copy(String),
+    /// A word to the user (a toast).
+    Note(String),
     OpenUrl(String),
     OpenFile(String, String, usize),
     OpenScratch(String, String),
@@ -4335,6 +4340,7 @@ impl App {
                     self.ctx.copy_text(t);
                     self.toast(format!("copied {n} chars"), ToastKind::Ok);
                 }
+                Action::Note(t) => self.toast(t, ToastKind::Info),
                 Action::OpenUrl(u) => self.ctx.open_url(egui::OpenUrl::new_tab(u)),
                 Action::OpenFile(h, p, l) => self.open_file(&h, &p, l),
                 Action::OpenScratch(t, s) => self.open_scratch(&t, s),

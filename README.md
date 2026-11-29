@@ -296,6 +296,7 @@ Windows에서 OpenGL로 그리면 절전·잠금을 몇 번 거친 뒤 다시 �
 | 키 | 동작 |
 |---|---|
 | `Ctrl+Shift+P` | 커맨드 팔레트. 기본은 **fuzzy**(fzf와 같은 알고리즘, 글자 순서만 맞으면: `spldn` → Split down, 가장 잘 맞는 것이 위). 입력칸 옆 버튼을 누르면 `text`(그대로, 대소문자 무시) / `glob`(Files와 같은 globset: `*`, `?`, `{a,b}`, 패턴은 이름 전체, 와일드카드가 없으면 포함) / `regex`(대문자가 있으면 대소문자 구분)로 바뀌고 기억됩니다 |
+| `Ctrl+,` | 설정 창 (Mac은 `⌘,`). Esc로 닫힘(Advanced에서 적용하지 않은 settings.json 편집이 있으면 그대로 둠) |
 | `Ctrl+Shift+T` / `Ctrl+Shift+N` | 새 탭(같은 호스트·cwd) / 연결 |
 | `Ctrl+Shift+D` / `Ctrl+Shift+E` / `Ctrl+Shift+W` | 오른쪽 분할 / 아래 분할 / 패널 닫기 |
 | `Ctrl+Shift+Enter` | **집중 모드**: 터미널(분할 포함)만 화면 가득. 사이드 패널·에디터·탭 줄·상태바를 숨기고, 다시 누르면(또는 오른쪽 위 `FOCUS` 클릭) 원래대로 |
@@ -309,7 +310,7 @@ Windows에서 OpenGL로 그리면 절전·잠금을 몇 번 거친 뒤 다시 �
 | 드래그 / 더블클릭 / 세 번 클릭 / `Alt+드래그` | 글자 / 단어 / 줄 / 사각형(열) 단위 선택 (더블·세 번 클릭 후 드래그하면 그 단위로 늘어남; 마우스를 쓰는 앱 안에서는 Shift와 함께) |
 | `Ctrl+Shift+X` | **복사 모드**(WezTerm처럼): `hjkl` `w b e` `0 ^ $` `gg G` `H M L` `Ctrl+u/d/b/f`로 이동, `v` 글자 / `V` 줄 / `Ctrl+v` 사각형 선택, `o` 반대쪽 끝, `y`·`Enter` 복사(선택 없으면 그 줄), `Esc`·`q` 나가기. 스크롤백과 nvim 같은 전체 화면 앱 화면 모두 |
 | `Ctrl+C` | 선택 영역 있으면 복사, 없으면 `^C` |
-| `Ctrl+V` | 붙여넣기 (bracketed paste). vim·nano 같은 전체 화면 프로그램 안에서는 그 프로그램의 키(`^V`: vim의 블록 선택, 다음 키 그대로 넣기)로 가고, 그때 붙여넣기는 `Ctrl+Shift+V`나 `Shift+Insert` (클립보드가 비어 있으면 vim에도 가지 않습니다: 시스템이 그 키를 알려 주지 않음. 붙여넣기 명령의 `Ctrl+V`가 `auto`; `program`이면 늘 프로그램에, `weft`면 늘 붙여넣기. Mac은 `⌘V`가 붙여넣기이고 `Ctrl+V`는 늘 프로그램에) |
+| `Ctrl+V` | 붙여넣기 (bracketed paste). vim·nano 같은 전체 화면 프로그램 안에서는 그 프로그램의 키(`^V`: vim의 블록 선택, 다음 키 그대로 넣기)로 가고, 그때 붙여넣기는 `Ctrl+Shift+V`나 `Shift+Insert` (클립보드에 무엇이 있든 같음. 붙여넣기 명령의 `Ctrl+V`가 `auto`; `program`이면 늘 프로그램에, `weft`면 늘 붙여넣기. Mac은 `⌘V`가 붙여넣기이고 `Ctrl+V`는 늘 프로그램에) |
 | `Ctrl+= / Ctrl+-` | 글꼴 크기 |
 | `Ctrl+S` | (에디터) 저장 |
 | `Ctrl+F` / `Ctrl+H` | (에디터) 찾기 / 바꾸기: `text` / `fuzzy` / `glob` / `regex`(아래 "찾는 방식", 줄 단위; 바꾸기는 text와 regex만, 바꿀 말에 `$1`), 대소문자(`Aa`), 일치마다 배경·현재 위치는 진하게, 바꾸기는 `Ctrl+Z`로 되돌림, `Enter`·`F3` 다음, `Shift+Enter`·`Shift+F3` 이전, `Replace`(하나) / `All`(전부), `Esc` 닫기 |

@@ -5,6 +5,24 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## 0.13.4
+
+Fixed
+- **Ctrl+V reaches vim whatever is copied.** With nothing on the
+  clipboard that is text (empty, a picture) the window system gave weft
+  no key at all, so vim's block selection did nothing then; now it is
+  ^V as always (copy mode's Ctrl+v block too). At a prompt a paste with
+  no text says so ("nothing to paste") instead of doing nothing, and so
+  does a paste key with no text of its own (F5, the palette).
+  Ctrl let go before V counts the same.
+- **Shift+Delete on Windows is the Delete key** (as in xterm), not ^X,
+  which quit nano.
+
+Added
+- **Ctrl+, opens Settings** (⌘, on a Mac), as in other terminals and
+  editors, and Esc closes it like weft's other windows (settings.json
+  edited under Advanced and not applied keeps it open).
+
 ## 0.13.3
 
 Added

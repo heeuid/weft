@@ -539,6 +539,71 @@ pub fn key_bytes(key: Key, m: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
     })
 }
 
+/// A paste key as egui-winit takes it: Ctrl+V (⌘V), and Shift+Insert on
+/// Windows.
+fn paste_chord(k: Key, m: Modifiers) -> bool {
+    (k == Key::V && m.command) || (cfg!(windows) && k == Key::Insert && m.shift)
+}
+
+/// How long a paste, or Ctrl/⌘/Shift held, still speaks for a paste
+/// key's release (a key held longer repeats, and so pastes again).
+const PASTE_HELD: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What the paste keys did lately (see lost_paste_presses), kept whoever
+/// has the keyboard.
+#[derive(Default)]
+pub struct PasteWatch {
+    /// V / Insert went down as a key (not taken for a paste).
+    down: [bool; 2],
+    /// A paste came (its key's release is then nothing more).
+    pasted: Option<std::time::Instant>,
+    /// The modifiers last held with Ctrl/⌘ or Shift: a release after Ctrl
+    /// was let go has none.
+    chord: Option<(Modifiers, std::time::Instant)>,
+}
+
+/// egui-winit drops a paste key's press when the clipboard has no text
+/// (empty, a picture): no paste, no key; only its release comes. A V or
+/// Insert let go that never went down as a key, with no paste since, is
+/// that lost press (with the modifiers held with it, Ctrl let go first or
+/// not), so Ctrl+V is vim's ^V whatever is copied. `asked`: a paste now is
+/// the answer to F5 / the palette, not a key's.
+fn lost_paste_presses(events: &[Event], mods: Modifiers, w: &mut PasteWatch, asked: bool) -> Vec<(Key, Modifiers)> {
+    let now = std::time::Instant::now();
+    let fresh = |t: std::time::Instant| now.duration_since(t) < PASTE_HELD;
+    let mut lost = Vec::new();
+    for e in events {
+        match e {
+            Event::Paste(_) if !asked => w.pasted = Some(now),
+            Event::Key { key: k @ (Key::V | Key::Insert), pressed, modifiers, .. } => {
+                let down = &mut w.down[(*k == Key::Insert) as usize];
+                if *pressed {
+                    *down = true;
+                    continue;
+                }
+                if std::mem::take(down) {
+                    continue;
+                }
+                let pasted = w.pasted.take().is_some_and(fresh);
+                let m = match w.chord {
+                    _ if paste_chord(*k, *modifiers) => *modifiers,
+                    Some((c, t)) if fresh(t) && paste_chord(*k, c) => c,
+                    // Pressed somewhere else.
+                    _ => continue,
+                };
+                if !pasted {
+                    lost.push((*k, m));
+                }
+            }
+            _ => {}
+        }
+    }
+    if mods.command || mods.shift {
+        w.chord = Some((mods, now));
+    }
+    lost
+}
+
 /// Bytes for the PTY from this frame's text, IME and key events.
 ///
 /// IME composition (Hangul etc.) needs care. While a syllable is being
@@ -1141,6 +1206,7 @@ impl App {
             let clip_of = |k: Key, m: Modifiers| if to_app(k, m) { None } else { crate::keys::lookup(&clip, k, m, |_| true) };
             let report = p.term.mouse_mode != 0 && !mods.shift && (t_alt || p.scroll == 0);
             let events = ui.input(|i| i.events.clone());
+            let lost = lost_paste_presses(&events, mods, &mut p.paste_watch, p.paste_asked.is_some());
             let mut out: Vec<u8> = Vec::new();
             let mut mouse_out: Vec<u8> = Vec::new();
 
@@ -1163,13 +1229,15 @@ impl App {
                 let ctrl_key = |k: Key| events.iter().any(|e| matches!(e, Event::Key { key, pressed: true, modifiers, .. } if *key == k && modifiers.ctrl));
                 let (has_c, has_v) = (ctrl_key(Key::C), ctrl_key(Key::V));
                 let mut outcome = crate::copymode::Outcome::Stay;
-                for ev in &events {
-                    let (k, m) = match ev {
-                        Event::Key { key, pressed: true, modifiers, .. } => (*key, *modifiers),
-                        Event::Copy if !has_c => (Key::C, Modifiers::CTRL),
-                        Event::Paste(_) if !has_v => (Key::V, Modifiers::CTRL),
-                        _ => continue,
-                    };
+                // Its Ctrl+v (a block), as a paste of it comes (⌘V too).
+                let lost_keys = lost.iter().filter(|(k, _)| *k == Key::V).map(|_| (Key::V, Modifiers::CTRL)).collect::<Vec<_>>();
+                let pressed = events.iter().filter_map(|ev| match ev {
+                    Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                    Event::Copy if !has_c => Some((Key::C, Modifiers::CTRL)),
+                    Event::Paste(_) if !has_v => Some((Key::V, Modifiers::CTRL)),
+                    _ => None,
+                });
+                for (k, m) in pressed.chain(lost_keys) {
                     outcome = crate::copymode::key(&mut cm, &mut p.sel, &p.term, &b, k, m);
                     if outcome != crate::copymode::Outcome::Stay {
                         break;
@@ -1241,7 +1309,8 @@ impl App {
                                 acts.push(Action::Copy(selection_text(&p.term, sel)));
                             }
                         }
-                        (_, Event::Cut) if !m.mac_cmd => out.push(0x18),
+                        // Ctrl+X: ^X; Shift+Delete (Windows): the key.
+                        (_, Event::Cut) if !m.mac_cmd => out.extend(key_bytes(k, m, p.term.app_cursor).unwrap_or_default()),
                         // The program's (given to it, or no key of weft's
                         // copy or paste): the key as it is (Ctrl+V: ^V, vim's
                         // block selection, nano's next page).
@@ -1250,12 +1319,33 @@ impl App {
                         _ => {}
                     }
                 }
+                // A paste key whose press the clipboard's having no text hid:
+                // the program's is sent (Ctrl+V: ^V), weft's paste says so.
+                for (k, m) in lost {
+                    match clip_of(k, m) {
+                        Some(Cmd::Paste) => acts.push(Action::Note("nothing to paste: the clipboard has no text".into())),
+                        Some(_) => {}
+                        None => out.extend(key_bytes(k, m, p.term.app_cursor).unwrap_or_default()),
+                    }
+                }
             }
             // A paste key that has no text with it: the clipboard's, asked
             // for (it comes as a paste in a moment).
             if ask_paste {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 ui.ctx().request_repaint();
+            }
+            // None came (nothing on the clipboard is text): said, not left.
+            if let Some(t) = p.paste_asked {
+                if t.elapsed() >= crate::clipread::READ_WAIT {
+                    p.paste_asked = None;
+                    // Gone to a field that has the keyboard: not this one's.
+                    if focused {
+                        acts.push(Action::Note("nothing to paste: the clipboard has no text".into()));
+                    }
+                } else {
+                    ui.ctx().request_repaint_after(crate::clipread::READ_WAIT - t.elapsed());
+                }
             }
 
             // Mouse.

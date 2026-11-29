@@ -191,7 +191,7 @@ const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::Trace, "record_terminal", "Record this terminal: what the program sends, what you type, where the cursor is drawn (to a file in data/logs; again to stop)", &[]),
     (Cmd::ConfirmUnsaved, "confirm_unsaved", "Ask before closing unsaved files: on / off", &[]),
     (Cmd::ConfirmRunning, "confirm_running", "Ask before ending running commands: on / off", &[]),
-    (Cmd::SettingsWindow, "settings", "Settings… (look, terminal, files, help, hosts kept; settings.json)", &[]),
+    (Cmd::SettingsWindow, "settings", "Settings… (look, terminal, files, help, hosts kept; settings.json)", &["Ctrl+,"]),
     (Cmd::Settings, "settings_file", "Open settings.json in the editor (saved, it is applied)", &[]),
     (Cmd::RemotePython, "remote_python", "Python on remote hosts… (the names and paths tried for the Files agent and serial consoles)", &[]),
     (Cmd::Shells, "shells", "Shells… (what weft supports in each shell; the shell to use here and on this host)", &[]),
@@ -633,7 +633,7 @@ impl App {
     /// shell gets no Esc for it. (A key being bound has taken its Esc by
     /// now: that cancels the binding, not the window.)
     pub fn escape_closes_windows(&mut self, ctx: &egui::Context) {
-        let windows = [self.display_test.is_some(), self.serial_dialog.is_some(), self.font_menu.is_some(), self.memo_picker, self.keys_window.is_some(), self.records_window.is_some(), self.help.is_some(), self.serial_log.is_some(), self.python_window.is_some(), self.graphics_window.is_some(), self.shells_window.is_some()];
+        let windows = [self.display_test.is_some(), self.serial_dialog.is_some(), self.font_menu.is_some(), self.memo_picker, self.keys_window.is_some(), self.records_window.is_some(), self.help.is_some(), self.serial_log.is_some(), self.python_window.is_some(), self.graphics_window.is_some(), self.shells_window.is_some(), self.settings_window.is_some()];
         let now = windows.iter().enumerate().fold(0u32, |m, (i, open)| m | ((*open as u32) << i));
         // One that has just opened takes the keyboard from the terminal;
         // a click in a terminal gives it back, and Esc is then the shell's
@@ -670,11 +670,18 @@ impl App {
                 return;
             }
         }
+        // settings.json being edited and not applied stays (Esc is not
+        // Apply, nor throwing it away).
+        let editing = self.settings_window.as_ref().is_some_and(|w| w.text != w.shown);
         if !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             return;
         }
         // One at a time, the smaller ones (opened from the others) first.
         if self.display_test.take().is_some() || self.serial_dialog.take().is_some() || self.font_menu.take().is_some() || std::mem::take(&mut self.memo_picker) || self.keys_window.take().is_some() || self.records_window.take().is_some() || self.serial_log.take().is_some() || self.python_window.take().is_some() || self.graphics_window.take().is_some() || self.shells_window.take().is_some() {
+        } else if self.settings_window.is_some() {
+            if !editing && self.settings_window.take().is_some_and(|w| w.unsaved) {
+                self.save_settings();
+            }
         } else {
             self.help = None;
         }
