@@ -91,6 +91,16 @@ impl App {
             return;
         }
         let Some(r) = self.clip_reply.take() else { return };
+        // A paste asked for meanwhile (F5) waits for the same text: given.
+        if let Some(t) = text.as_ref() {
+            let asked = self.panes.iter_mut().find(|(_, p)| p.paste_asked.is_some_and(|a| a.elapsed() < READ_WAIT)).map(|(id, p)| {
+                p.paste_asked = None;
+                *id
+            });
+            if let Some(id) = asked {
+                self.paste_or_ask(id, t.clone());
+            }
+        }
         let text = text.unwrap_or_default();
         self.send_clip(r.pane, &answer(&r.target, r.bell, &text));
         if late {

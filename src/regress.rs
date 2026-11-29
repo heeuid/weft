@@ -2057,6 +2057,11 @@ fn ctrl_v_works_whatever_is_copied() {
     h.frame_held(vec![release(CTRL)], CTRL);
     h.frames(1);
     assert_eq!(sent(&mut h), [0x16, 0x16], "nothing left over");
+    // Typed around it in the same frame: in the order pressed.
+    h.frame_held(vec![], CTRL);
+    h.frame_held(vec![Event::Text("a".into()), release(Modifiers::NONE), Event::Text("b".into())], Modifiers::NONE);
+    h.frames(1);
+    assert_eq!(sent(&mut h), b"a\x16b", "in order");
     // A v typed is a v.
     h.frame_held(vec![Event::Key { key: Key::V, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text("v".into()), release(Modifiers::NONE)], Modifiers::NONE);
     h.frames(1);
@@ -2305,9 +2310,13 @@ fn each_key_says_who_gets_it_in_a_terminal() {
     h.frames(1);
     assert!(String::from_utf8_lossy(&sent(&mut h)).contains("from the clipboard"));
     // F5 with no text on the clipboard: said, not left waiting.
-    h.key(Key::F5, Modifiers::NONE);
+    h.frame(vec![Event::Key { key: Key::F5, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
     h.app.panes.get_mut(&id).unwrap().paste_asked = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
-    h.frames(2);
+    // A second gone by in one stalled frame is no "nothing": the answer's
+    // frames come first.
+    h.frames(1);
+    assert!(h.app.panes[&id].paste_asked.is_some() && !h.app.toasts.iter().any(|t| t.text.starts_with("nothing to paste")), "not yet");
+    h.frames(3);
     assert!(h.app.panes[&id].paste_asked.is_none() && h.app.toasts.iter().any(|t| t.text.starts_with("nothing to paste")), "nothing to paste, said");
     // ⌘X (a Mac's cut): no key a terminal has, nothing sent (^X left nano).
     h.frame_held(vec![Event::Cut], cmd);
@@ -2365,6 +2374,17 @@ fn a_clipboard_read_is_asked_first() {
     h.frame_held(vec![Event::Paste("secret".into())], Modifiers::NONE);
     let out = sent(&mut h);
     assert_eq!(out, b"\x1b]52;c;c2VjcmV0\x07", "only the answer: no Enter, no paste");
+    // F5 asked for the clipboard at the same time: the one text comes
+    // once, and both get it.
+    ask(&mut h, true);
+    h.frames(2);
+    seen(&mut h);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.app.panes.get_mut(&id).unwrap().paste_asked = Some(std::time::Instant::now());
+    h.frame_held(vec![Event::Paste("shared".into())], Modifiers::NONE);
+    h.frames(1);
+    let out = String::from_utf8_lossy(&sent(&mut h)).into_owned();
+    assert!(out.contains("\x1b]52;c;c2hhcmVk") && out.contains("shared") && h.app.panes[&id].paste_asked.is_none(), "both: {out:?}");
     assert!(h.app.clip_reply.is_none());
     // Allowed, but the clipboard is empty (no text comes): the user's own
     // paste meanwhile is a paste; the program gets nothing after a while.

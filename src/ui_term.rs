@@ -568,11 +568,11 @@ pub struct PasteWatch {
 /// that lost press (with the modifiers held with it, Ctrl let go first or
 /// not), so Ctrl+V is vim's ^V whatever is copied. `asked`: a paste now is
 /// the answer to F5 / the palette, not a key's.
-fn lost_paste_presses(events: &[Event], mods: Modifiers, w: &mut PasteWatch, asked: bool) -> Vec<(Key, Modifiers)> {
+fn lost_paste_presses(events: &[Event], mods: Modifiers, w: &mut PasteWatch, asked: bool) -> Vec<(usize, Key, Modifiers)> {
     let now = std::time::Instant::now();
     let fresh = |t: std::time::Instant| now.duration_since(t) < PASTE_HELD;
     let mut lost = Vec::new();
-    for e in events {
+    for (i, e) in events.iter().enumerate() {
         match e {
             Event::Paste(_) if !asked => w.pasted = Some(now),
             Event::Key { key: k @ (Key::V | Key::Insert), pressed, modifiers, .. } => {
@@ -592,7 +592,7 @@ fn lost_paste_presses(events: &[Event], mods: Modifiers, w: &mut PasteWatch, ask
                     _ => continue,
                 };
                 if !pasted {
-                    lost.push((*k, m));
+                    lost.push((i, *k, m));
                 }
             }
             _ => {}
@@ -1232,7 +1232,7 @@ impl App {
                 let (has_c, has_v) = (ctrl_key(Key::C), ctrl_key(Key::V));
                 let mut outcome = crate::copymode::Outcome::Stay;
                 // Its Ctrl+v (a block), as a paste of it comes (⌘V too).
-                let lost_keys = lost.iter().filter(|(k, _)| *k == Key::V).map(|_| (Key::V, Modifiers::CTRL)).collect::<Vec<_>>();
+                let lost_keys = lost.iter().filter(|(_, k, _)| *k == Key::V).map(|_| (Key::V, Modifiers::CTRL)).collect::<Vec<_>>();
                 let pressed = events.iter().filter_map(|ev| match ev {
                     Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
                     Event::Copy if !has_c => Some((Key::C, Modifiers::CTRL)),
@@ -1263,6 +1263,15 @@ impl App {
                     }
                 }
             } else if focused {
+                // A lost press that is the program's goes where it was
+                // pressed, among the keys typed around it (a ^V after the
+                // "a" typed before it, not after the whole frame's).
+                let mut events = events.clone();
+                for (i, k, m) in lost.iter().rev() {
+                    if clip_of(*k, *m).is_none() {
+                        events.insert(*i, Event::Key { key: *k, physical_key: None, pressed: true, repeat: false, modifiers: *m });
+                    }
+                }
                 if p.exited && events.iter().any(|e| matches!(e, Event::Key { key: Key::Enter, pressed: true, .. })) {
                     acts.push(Action::Restart(id));
                 } else {
@@ -1294,6 +1303,7 @@ impl App {
                         (Some(Cmd::Paste), Event::Paste(s)) => acts.push(Action::Paste(id, s.clone())),
                         (Some(Cmd::Paste), _) => {
                             p.paste_asked = Some(std::time::Instant::now());
+                            p.paste_asked_pass = ui.ctx().cumulative_pass_nr();
                             ask_paste = true;
                         }
                         // Nothing selected: Ctrl+C is ^C (Ctrl+Shift+C nothing).
@@ -1331,13 +1341,9 @@ impl App {
                     }
                 }
                 // A paste key whose press the clipboard's having no text hid:
-                // the program's is sent (Ctrl+V: ^V), weft's paste says so.
-                for (k, m) in lost {
-                    match clip_of(k, m) {
-                        Some(Cmd::Paste) => acts.push(Action::Note("nothing to paste: the clipboard has no text".into())),
-                        Some(_) => {}
-                        None => out.extend(key_bytes(k, m, p.term.app_cursor).unwrap_or_default()),
-                    }
+                // weft's paste says so (the program's went with the keys).
+                if lost.iter().any(|(_, k, m)| clip_of(*k, *m) == Some(Cmd::Paste)) {
+                    acts.push(Action::Note("nothing to paste: the clipboard has no text".into()));
                 }
             }
             // A paste key that has no text with it: the clipboard's, asked
@@ -1347,15 +1353,17 @@ impl App {
                 ui.ctx().request_repaint();
             }
             // None came (nothing on the clipboard is text): said, not left.
+            // Not before the frames the answer comes in have passed: a
+            // stalled second is no "nothing" (the text would come after).
             if let Some(t) = p.paste_asked {
-                if t.elapsed() >= crate::clipread::READ_WAIT {
+                if t.elapsed() >= crate::clipread::READ_WAIT && ui.ctx().cumulative_pass_nr() >= p.paste_asked_pass + 3 {
                     p.paste_asked = None;
                     // Gone to a field that has the keyboard: not this one's.
                     if focused {
                         acts.push(Action::Note("nothing to paste: the clipboard has no text".into()));
                     }
                 } else {
-                    ui.ctx().request_repaint_after(crate::clipread::READ_WAIT - t.elapsed());
+                    ui.ctx().request_repaint_after(crate::clipread::READ_WAIT.saturating_sub(t.elapsed()).max(std::time::Duration::from_millis(16)));
                 }
             }
 

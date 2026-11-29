@@ -610,6 +610,7 @@ impl App {
             Cmd::Paste => {
                 if let Some(p) = pane.and_then(|id| self.panes.get_mut(&id)) {
                     p.paste_asked = Some(std::time::Instant::now());
+                    p.paste_asked_pass = self.ctx.cumulative_pass_nr();
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                     self.ctx.request_repaint();
                 }

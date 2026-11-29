@@ -1249,6 +1249,8 @@ pub struct Pane {
     /// A paste asked of the clipboard for it (a paste key that brings no
     /// text: F5, the palette): when, the text to come in a moment.
     pub paste_asked: Option<Instant>,
+    /// The frame it was asked in (its answer comes in one after).
+    pub paste_asked_pass: u64,
     /// What the paste keys did lately (see ui_term::lost_paste_presses).
     pub paste_watch: crate::ui_term::PasteWatch,
     /// What was sent to it (tests read it).
@@ -1326,6 +1328,7 @@ impl Pane {
             started_at: Instant::now(),
             lines_sent: 0,
             paste_asked: None,
+            paste_asked_pass: 0,
             paste_watch: Default::default(),
             #[cfg(test)]
             sent_log: Vec::new(),

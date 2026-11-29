@@ -5,6 +5,18 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## 0.13.6
+
+Fixed
+- **A paste asked for while a program's clipboard ask is answered**
+  (F5 or the palette's Paste, at the same moment as Neovim's "+p over
+  ssh): both get the one text; one was left with nothing and said
+  "nothing to paste".
+- **Ctrl+V with nothing copied, among fast typing:** its ^V goes where it
+  was pressed, not after the other keys of the same moment.
+- **"Nothing to paste" after a stall:** a second lost in one slow frame
+  (a big redraw) no longer says nothing came just before the text does.
+
 ## 0.13.5
 
 Usability, set against how other terminals and the platforms do it.
