@@ -5,6 +5,15 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## 0.15.1
+
+Fixed
+- A terminal made wider on Windows (the side panel narrowed, the window
+  resized) left its blocks' marks (the time, the exit code) below their
+  lines and the prompt above them. ConPTY paints its screen again from
+  the line that was first on it; weft had filled the screen from the
+  scrollback instead. Now the same lines stay on the screen.
+
 ## 0.15.0
 
 Added

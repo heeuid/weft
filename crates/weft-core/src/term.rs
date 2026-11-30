@@ -273,6 +273,12 @@ pub struct Term {
     typed: bool,
     /// Set by a reflow: (first old absolute line, new absolute line per old line).
     line_remap: Option<(u64, Vec<u64>)>,
+    /// Fed by Windows' ConPTY: at a new width it rewraps its own screen
+    /// and paints it all again from the top, its first line the line that
+    /// was first on the screen (none pulled back from the scrollback), the
+    /// cursor kept in sight. A reflow here keeps the same lines on the
+    /// screen, or that paint lands on other lines than the blocks' marks.
+    pub conpty: bool,
 }
 
 impl Term {
@@ -312,6 +318,7 @@ impl Term {
             xtgettcap: None,
             events: Vec::new(),
             blocks: Vec::new(),
+            conpty: false,
             next_block: 1,
             generation: 0,
             integrated: false,
@@ -577,7 +584,15 @@ impl Term {
         while new.len() > ny + 1 && new.last().map(|r| r.is_blank()).unwrap_or(false) {
             new.pop();
         }
-        let start = new.len().saturating_sub(rows);
+        // The screen: the last lines (the cursor's at the bottom); under
+        // ConPTY from the line that was first on it, as ConPTY shows it (the
+        // cursor in sight still).
+        let start = if self.conpty {
+            let top = map.get(hist_len).copied().unwrap_or(0);
+            top.max((ny + 1).saturating_sub(rows)).min(ny)
+        } else {
+            new.len().saturating_sub(rows)
+        };
         let mut screen: Vec<Row> = new.split_off(start);
         while screen.len() < rows {
             screen.push(Row::new(cols, Attr::default()));
@@ -2547,6 +2562,41 @@ mod tests {
         assert_eq!(remap.0, t.first_line());
         t.resize(40, 6);
         assert_eq!(t.block_output(&t.blocks[0]), before);
+    }
+
+    /// Under ConPTY a wider screen keeps the lines that were on it (ConPTY
+    /// paints them again from the top, none pulled back from the
+    /// scrollback): a block's marks stay on its lines after that paint.
+    /// Elsewhere the last lines fill it, as before.
+    #[test]
+    fn a_wider_screen_under_conpty_keeps_its_first_line() {
+        for conpty in [true, false] {
+            let mut t = Term::new(40, 6);
+            t.conpty = conpty;
+            for i in 0..3 {
+                run(&mut t, &format!("\x1b]133;A\x07$ \x1b]133;B\x07echo {i}\r\n\x1b]133;C\x07out{i}-xxxxxxxxxxxxxxxxxxxxxxxxx\r\n\x1b]133;D;0\x07"));
+            }
+            run(&mut t, "\x1b]133;A\x07$ ");
+            t.resize(20, 6);
+            assert!(t.screen[0].text().starts_with("out1-"), "narrower: the cursor's lines at the bottom: {:?}", t.screen[0].text());
+            t.resize(40, 6);
+            let first = t.screen[0].text();
+            if !conpty {
+                assert!(first.starts_with("out0-"), "the last lines: {first:?}");
+                continue;
+            }
+            assert!(first.starts_with("out1-"), "the line first on it before: {first:?}");
+            assert_eq!(t.cy, 3, "the cursor below it");
+            // ConPTY's paint of its screen: those lines again, from the top.
+            let paint: Vec<String> = (0..t.rows).map(|y| t.screen[y].text().trim_end().to_string()).collect();
+            run(&mut t, &format!("\x1b[H{}", paint.join("\x1b[K\r\n")));
+            for b in &t.blocks {
+                assert!(t.line(b.prompt_line).unwrap().text().starts_with('$'), "block {}: its prompt's line {}: {:?}", b.id, b.prompt_line, (t.first_line()..t.end_line()).map(|l| t.line(l).unwrap().text().trim_end().to_string()).collect::<Vec<_>>());
+                if let Some(o) = b.out_line {
+                    assert!(t.line(o).unwrap().text().starts_with("out"), "block {}: its output's line", b.id);
+                }
+            }
+        }
     }
 
     #[test]

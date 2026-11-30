@@ -104,6 +104,7 @@ What the numbers don't show:
 | Text already composed, of every script (CJK, Arabic, Hebrew, Devanagari, Thai, Vietnamese, emoji with joiners, compatibility characters), is left exactly as it is | `tests::composed_text_of_every_script_is_left_alone` |
 | Names from a Mac show as syllables in the Files tree and path, the terminal's tab, the editor's tab and path and the filter's results; the file opens by its own name | `regress::names_from_a_mac_show_as_syllables` |
 | Resize reflows, blocks move with lines | `term::tests::narrowing_then_widening_restores_the_prompt`, `reflow_moves_blocks_with_their_lines`, `resize_shrink_pushes_to_history` |
+| Wider under ConPTY (Windows): the lines that were on the screen stay on it, as ConPTY paints them again, so blocks' marks stay on their lines; a real PowerShell made narrower, wider, taller and shorter (ignored: run by hand) | `term::tests::a_wider_screen_under_conpty_keeps_its_first_line`, `host::tests::powershell_blocks_stay_on_their_lines_through_resizes` |
 | Scrollback stores no trailing blanks (memory) | `term::tests::scrollback_keeps_no_trailing_blanks` |
 | OSC 133 blocks; guessed without it | `term::tests::osc133_blocks_capture_command_and_exit`, `term::guess_tests::*` |
 | OSC 7 / 9;9 directory, OSC 7777 events, OSC 52 | `term::tests::osc7777_base64_event_and_osc7`, `osc_9_9_is_the_current_directory`, `clipboard_support_is_reported`, `a_clipboard_write_is_taken` |

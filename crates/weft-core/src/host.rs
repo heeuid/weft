@@ -3200,6 +3200,45 @@ mod loopback {
         pty.write(b"\x03");
     }
 
+    /// A local PowerShell (ConPTY) made narrower, wider, taller, shorter:
+    /// ConPTY paints its screen again each time, and each block's marks
+    /// stay on its prompt and output (they were left below the lines when
+    /// the screen grew wider, the text moved up).
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn powershell_blocks_stay_on_their_lines_through_resizes() {
+        let home = std::env::var("USERPROFILE").unwrap();
+        let (argv, env) = local_shell(LocalShell::Auto);
+        let mut pty = Pty::spawn(&argv, Some(&home), &env, 120, 20, || {}).expect("spawn");
+        let mut t = Term::new(120, 20);
+        t.conpty = true;
+        let mut p = vte::Parser::new();
+        assert!(pump(&mut pty, &mut t, &mut p, |t| !t.blocks.is_empty(), 30), "first prompt");
+        pump(&mut pty, &mut t, &mut p, |_| false, 1);
+        for i in 0..4 {
+            pty.write(format!("echo ('line{i} ' + ('x' * 70))\r").as_bytes());
+            let n = i + 2;
+            assert!(pump(&mut pty, &mut t, &mut p, |t| t.blocks.len() >= n && t.blocks.iter().filter(|b| b.end_line.is_some()).count() >= n - 1, 15), "command {i}");
+            pump(&mut pty, &mut t, &mut p, |_| false, 1);
+        }
+        // The prompt's first line (any prompt: its block's first line).
+        let prompt_text = t.line(t.blocks[0].prompt_line).unwrap().text().trim_end().to_string();
+        for (w, h) in [(60, 20), (120, 20), (90, 12), (140, 30), (50, 8), (120, 25)] {
+            t.resize(w, h);
+            pty.resize(w as u16, h as u16);
+            pump(&mut pty, &mut t, &mut p, |_| false, 2);
+            for b in &t.blocks {
+                let at = |l: u64| t.line(l).map(|r| r.text().trim_end().to_string()).unwrap_or_default();
+                assert_eq!(at(b.prompt_line), prompt_text, "{w}x{h}: block {}'s prompt", b.id);
+                if let (Some(o), Some(_)) = (b.out_line, b.end_line) {
+                    assert!(at(o).starts_with("line"), "{w}x{h}: block {}'s output: {:?}", b.id, at(o));
+                }
+            }
+        }
+        pty.write(b"exit\r");
+    }
+
     /// A shell weft knows nothing about (dash: no OSC 133): prompts and
     /// commands are still found, by guessing.
     #[test]
