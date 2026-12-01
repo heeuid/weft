@@ -180,6 +180,7 @@ What the numbers don't show:
 | A remote console keeps typing only once the port is open: the answer to "open with sudo?" and the sudo password are not kept | `serial_log::tests::typing_before_the_port_opens_is_not_kept` |
 | Serial log lines: split where the device ends them and at Enter, in the order they started; raw writes the escapes out | `serial_log::tests::traffic_becomes_lines_both_ways` |
 | The remote serial bridge on a pseudo-terminal device: a 64 KB paste reaches it whole, what it sends comes as it sent it, what is typed before Ctrl+] goes, an unplugged device ends it | `host::tests::the_serial_bridge_on_a_device` |
+| Who else has a remote port open: the agent finds it for every port in one pass over the processes' open files (one lsof where there is one), the bridge before it opens one; the holder of one port, none for the other | `host::tests::who_holds_a_port_is_found_in_one_pass` |
 | Serial log lines made piece by piece are the lines made at once (a growing log); CR alone ends a line, CR CR LF is one end | `serial_log::tests::lines_made_piece_by_piece_are_the_same`, `serial_log::tests::a_cr_alone_ends_a_line` |
 | Bytes that are not UTF-8 spoil only themselves in a serial log; a character cut by a read waits for its rest | `serial_log::tests::bad_bytes_spoil_only_themselves` |
 | The remote bridge's end cut across reads a byte at a time: none of it logged, the device's text before it whole | `serial_log::tests::the_bridges_end_cut_by_reads_is_not_logged` |

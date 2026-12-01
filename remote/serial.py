@@ -13,7 +13,6 @@ it again under sudo, which asks for the password in this terminal (weft
 keeps none of it).
 """
 
-import glob
 import errno
 import os
 import select
@@ -45,18 +44,27 @@ def _lsof_holders(dev):
     return [(p, u, c) for p, u, c in found if p.isdigit() and int(p) != os.getpid()]
 
 
+def _link(path):
+    try:
+        return os.readlink(path)
+    except OSError:
+        return None
+
+
 def holders(dev):
     """(pid, user, command) of other processes with `dev` open, and lock files."""
     if not os.path.isdir("/proc/self/fd"):
         return sorted(set(_lsof_holders(dev)))
     real = os.path.realpath(dev)
     found = set()
-    for fd in glob.glob("/proc/[0-9]*/fd/*"):
+    # Each process's open files by their links (realpath over them all took
+    # a second or more on a busy host before the port opened).
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        fds = "/proc/%s/fd" % pid
         try:
-            if os.path.realpath(fd) != real:
-                continue
-            pid = fd.split("/")[2]
-            if int(pid) == os.getpid():
+            if not any(_link(fds + "/" + n) == real for n in os.listdir(fds)):
                 continue
             with open("/proc/%s/cmdline" % pid, "rb") as f:
                 cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()

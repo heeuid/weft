@@ -53,6 +53,12 @@ Fixed
   could not search for `é` or Korean, nor open or list a folder named
   in them: Python took every name and argument for ASCII. The agent now
   starts with a UTF-8 locale the host has, and hands names on as bytes.
+- **A remote host's serial ports listed slowly** (a second or more on a
+  busy one, longer on a Mac): who has each port open was found by going
+  over every process's open files once per port, with a slow call for
+  each; on macOS lsof ran once per port. Now one pass (one lsof) for
+  them all: 20,000 open files and 4 ports, 1 s became 0.03 s. Opening a
+  port checks the same way.
 - **A new list item at the end of a memo overlapped the one above.**
   Typing `3. ` (or `- `) on the last line with nothing after it drew
   its number over the item before: that row was laid out a hair tall.

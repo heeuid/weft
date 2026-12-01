@@ -345,60 +345,88 @@ def _trash(p, home, mac):
         return
 
 
-def _lsof_holders(dev):
-    """lsof's (pid, user, command) for `dev`, where there is no /proc
-    (macOS, BSD)."""
+def _lsof_holders(devs):
+    """lsof's holders of each of `devs` ({dev: [(pid, user, command)]}),
+    where there is no /proc (macOS, BSD): one lsof for them all (one each
+    took seconds apiece on a Mac)."""
     import subprocess
+    found = dict((d, []) for d in devs)
+    if not devs:
+        return found
+    name_of = {}
+    for d in devs:
+        name_of[d] = name_of[os.path.realpath(d)] = d
     try:
-        out = subprocess.run(["lsof", "-FpcL", dev], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=5).stdout
+        out = subprocess.run(["lsof", "-FpcLn"] + list(devs), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
-        return []
-    found, cur = [], None
+        return found
+    cur = None
     for line in out.splitlines():
-        if line.startswith("p"):
-            cur = [line[1:], "?", ""]
-            found.append(cur)
-        elif cur is not None and line.startswith("c"):
-            cur[2] = line[1:]
-        elif cur is not None and line.startswith("L"):
-            cur[1] = line[1:]
-    return [(p, u, c) for p, u, c in found if p.isdigit() and int(p) != os.getpid()]
+        k, v = line[:1], line[1:]
+        if k == "p":
+            cur = [v, "?", ""] if v.isdigit() and int(v) != os.getpid() else None
+        elif cur is not None and k == "c":
+            cur[2] = v
+        elif cur is not None and k == "L":
+            cur[1] = v
+        elif cur is not None and k == "n" and v in name_of:
+            held = found[name_of[v]]
+            if not any(h[0] == cur[0] for h in held):
+                held.append(cur)
+    return dict((d, [tuple(h) for h in hs]) for d, hs in found.items())
 
 
-def _port_holders(dev):
-    """Other processes with a serial port open (pid, user, command), and
-    the pid in a lock file (minicom, screen…). Other users' processes show
-    only to root. Without /proc (macOS): lsof."""
-    import glob
+def _port_holders(devs):
+    """Other processes with each serial port open ({dev: [{pid, user,
+    cmd}]}), and the pid in a lock file (minicom, screen…). Other users'
+    processes show only to root. Every process's open files are read once
+    for all the ports, by their links (as each port's realpath over them
+    all: a second or more on a busy host). Without /proc (macOS): lsof."""
     if not os.path.isdir("/proc/self/fd"):
-        return [{"pid": int(p), "user": u, "cmd": c[:200]} for p, u, c in _lsof_holders(dev)]
-    real = os.path.realpath(dev)
-    found = {}
-    for fd in glob.glob("/proc/[0-9]*/fd/*"):
+        return dict((d, [{"pid": int(p), "user": u, "cmd": c[:200]} for p, u, c in hs]) for d, hs in _lsof_holders(devs).items())
+    dev_of = dict((os.path.realpath(d), d) for d in devs)
+    pids = dict((d, []) for d in devs)
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        fds = "/proc/%s/fd" % pid
         try:
-            if os.path.realpath(fd) != real:
+            names = os.listdir(fds)
+        except OSError:
+            continue
+        for n in names:
+            try:
+                d = dev_of.get(os.readlink(fds + "/" + n))
+            except OSError:
                 continue
-            pid = fd.split("/")[2]
-            with open("/proc/%s/cmdline" % pid, "rb") as f:
-                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
-            uid = os.stat("/proc/%s" % pid).st_uid
+            if d is not None and pid not in pids[d]:
+                pids[d].append(pid)
+    found = {}
+    for real, d in dev_of.items():
+        held = {}
+        for pid in pids[d]:
+            try:
+                with open("/proc/%s/cmdline" % pid, "rb") as f:
+                    cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+                uid = os.stat("/proc/%s" % pid).st_uid
+            except OSError:
+                continue
             try:
                 import pwd
                 user = pwd.getpwuid(uid).pw_name
             except Exception:
                 user = str(uid)
-            found[pid] = {"pid": int(pid), "user": user, "cmd": cmd[:200]}
-        except (OSError, ValueError):
-            pass
-    for lock in ("/var/lock/LCK..", "/run/lock/LCK.."):
-        try:
-            with open(lock + os.path.basename(real)) as f:
-                pid = f.read().strip().split()[0]
-            if pid not in found and os.path.exists("/proc/%s" % pid):
-                found[pid] = {"pid": int(pid), "user": "?", "cmd": "(lock file)"}
-        except (OSError, IndexError):
-            pass
-    return list(found.values())
+            held[pid] = {"pid": int(pid), "user": user, "cmd": cmd[:200]}
+        for lock in ("/var/lock/LCK..", "/run/lock/LCK.."):
+            try:
+                with open(lock + os.path.basename(real)) as f:
+                    pid = f.read().strip().split()[0]
+                if pid not in held and os.path.exists("/proc/%s" % pid):
+                    held[pid] = {"pid": int(pid), "user": "?", "cmd": "(lock file)"}
+            except (OSError, IndexError):
+                pass
+        found[d] = list(held.values())
+    return found
 
 
 def op_serial_ports(req):
@@ -430,7 +458,10 @@ def op_serial_ports(req):
                     continue
         except OSError:
             pass
-        ports.append({"port": dev, "desc": by_id.get(os.path.realpath(dev), ""), "holders": _port_holders(dev)})
+        ports.append({"port": dev, "desc": by_id.get(os.path.realpath(dev), "")})
+    held = _port_holders([p["port"] for p in ports])
+    for p in ports:
+        p["holders"] = held.get(p["port"], [])
     return {"ports": ports}
 
 

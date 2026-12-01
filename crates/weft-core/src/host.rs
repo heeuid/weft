@@ -3389,6 +3389,53 @@ print(json.dumps(out))
         assert!(pty.exited(), "and ended");
     }
 
+    /// Who else has a port open, found by the agent for every port in one
+    /// pass over the processes' open files (and by one lsof where there is
+    /// one that answers in fields, as on macOS), and by the bridge before
+    /// it opens one: the process holding one port, none for the other.
+    #[test]
+    #[cfg(unix)]
+    fn who_holds_a_port_is_found_in_one_pass() {
+        if Command::new(crate::pty::tests::python()).arg("-V").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("weft-holders-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let strip = |src: &str| src.rsplit_once("\nmain()").map(|(a, _)| a.to_string()).unwrap();
+        std::fs::write(dir.join("agent.py"), strip(AGENT_PY)).unwrap();
+        std::fs::write(dir.join("serial.py"), strip(SERIAL_PY)).unwrap();
+        let check = r#"
+import os, pty, subprocess, sys, time
+g, b = {}, {}
+exec(open(sys.argv[1]).read(), g)
+exec(open(sys.argv[2]).read(), b)
+ports = []
+for _ in range(2):
+    m, s = pty.openpty()
+    ports.append(os.ttyname(s))
+    os.close(s)
+held, free = ports
+holder = subprocess.Popen(["sleep", "30"], stdin=open(held, "rb"))
+time.sleep(0.3)
+try:
+    got = g["_port_holders"]([held, free])
+    assert [h["pid"] for h in got[held]] == [holder.pid] and got[free] == [], got
+    assert [int(h[0]) for h in b["holders"](held)] == [holder.pid] and b["holders"](free) == [], "bridge"
+    # Where there is an lsof that answers in fields (BusyBox's, Alpine's,
+    # lists every file as a table whatever it is asked: the agent uses
+    # lsof only where there is no /proc, as on macOS, which has the real one).
+    own = subprocess.run(["sh", "-c", "lsof -Fp -p $$"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout
+    if own.startswith("p"):
+        got = g["_lsof_holders"]([held, free])
+        assert [int(h[0]) for h in got[held]] == [holder.pid] and got[free] == [], got
+finally:
+    holder.kill()
+"#;
+        let out = Command::new(crate::pty::tests::python()).args(["-c", check]).arg(dir.join("agent.py")).arg(dir.join("serial.py")).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     #[test]
     fn serial_bridge_and_command() {
         // The bridge compiles (it runs on the remote host only: no termios here).
