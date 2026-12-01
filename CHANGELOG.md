@@ -5,6 +5,16 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## 0.16.0
+
+Added
+- **Every terminal tab in a list.** With more tabs than fit, the count
+  on the tab bar (`12 tabs ▾`) opens a list of them all, as the
+  editor's Tabs list: a click switches to a tab and brings it into
+  view, the box narrows the list by name (host and folder) with Enter
+  taking the first, × or a middle click closes one, a right click has
+  the tab's close menu.
+
 ## 0.15.1
 
 Fixed

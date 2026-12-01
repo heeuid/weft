@@ -969,6 +969,98 @@ impl App {
         });
     }
 
+    /// Every terminal tab in a list, a box to narrow it (by its title:
+    /// host and folder): a click switches to one, its × closes it, Enter picks the
+    /// first shown. (tab, None) to switch, (tab, Some(how)) to close.
+    fn tab_list(&self, ui: &mut Ui, opened: bool) -> Option<(usize, Option<CloseWhich>)> {
+        let query_id = Id::new("tab-list-query");
+        let mut query: String = ui.data(|d| d.get_temp(query_id)).unwrap_or_default();
+        let mut out = None;
+        ui.set_width(340.0);
+        let edit = ui.add(TextEdit::singleline(&mut query).hint_text("search tabs\u{2026}").desired_width(f32::INFINITY));
+        if opened {
+            edit.request_focus();
+        }
+        let tf = find::TextFilter::new(&query);
+        let n = self.tabs.len();
+        let rows: Vec<(usize, String, String, bool, usize)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(ti, t)| {
+                let p = self.panes.get(&t.active)?;
+                let mut leaves = Vec::new();
+                t.root.leaves(&mut leaves);
+                Some((ti, p.title(), p.host.clone(), p.term.running(), leaves.len()))
+            })
+            .filter(|(_, title, _, _, _)| tf.hit(title))
+            .collect();
+        // (A one-line box lets go of the keys on Enter: lost_focus then.)
+        if (edit.has_focus() || edit.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter)) {
+            if let Some(r) = rows.first() {
+                out = Some((r.0, None));
+            }
+        }
+        ui.add_space(2.0);
+        if rows.is_empty() {
+            ui.label(RichText::new("no tab matches").size(12.0).color(theme::text_faint()));
+        }
+        // As tall as its rows (up to 420): left to itself it kept the
+        // height it had (a popup remembers its size), and after a search
+        // shown few, the rows below were cut off when it was cleared.
+        let row_h = 24.0 + ui.spacing().item_spacing.y;
+        let tall = (rows.len() as f32 * row_h).min(420.0);
+        ScrollArea::vertical().max_height(420.0).min_scrolled_height(tall).show(ui, |ui| {
+            for (ti, title, host, running, panes) in &rows {
+                let active = *ti == self.active_tab;
+                let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+                let cr = egui::Rect::from_center_size(pos2(row.right() - 12.0, row.center().y), vec2(18.0, 18.0));
+                let cresp = ui.interact(cr, Id::new(("tab-list-close", *ti)), Sense::click());
+                if active {
+                    ui.painter().rect_filled(row, CornerRadius::same(4), theme::tint(theme::accent(), 40));
+                } else if resp.hovered() || cresp.hovered() {
+                    ui.painter().rect_filled(row, CornerRadius::same(4), theme::bg_hover());
+                }
+                let dot = pos2(row.left() + 10.0, row.center().y);
+                if *running {
+                    ui.painter().circle_filled(dot, 3.5, theme::accent());
+                    ui.painter().circle_stroke(dot, 5.5, Stroke::new(1.2_f32, theme::tint(theme::accent(), 140)));
+                } else {
+                    ui.painter().circle_filled(dot, 3.5, host_color(host));
+                }
+                // A split tab's panes on the right, the title (its host
+                // and folder) gets the rest.
+                let right = if *panes > 1 { format!("{panes} panes") } else { String::new() };
+                let rw = text_width(ui.painter(), &right, FontId::proportional(11.0));
+                let rx = cr.left() - 6.0;
+                ui.painter().text(pos2(rx, row.center().y), Align2::RIGHT_CENTER, &right, FontId::proportional(11.0), theme::text_faint());
+                let x = row.left() + 22.0;
+                text_fit(ui.painter(), pos2(x, row.center().y), title, FontId::proportional(12.5), if active { theme::text() } else { theme::text_dim() }, (rx - rw - 10.0 - x).max(0.0));
+                if resp.hovered() || cresp.hovered() || active {
+                    if cresp.hovered() {
+                        ui.painter().rect_filled(cr, CornerRadius::same(4), theme::bg_hover());
+                    }
+                    icons::paint(ui.painter(), cr.shrink(4.5), Icon::Cross, if cresp.hovered() { theme::text() } else { theme::text_faint() });
+                }
+                if cresp.clicked() {
+                    out = Some((*ti, Some(CloseWhich::This)));
+                } else if resp.clicked() {
+                    out = Some((*ti, None));
+                } else if resp.middle_clicked() {
+                    out = Some((*ti, Some(CloseWhich::This)));
+                }
+                cresp.on_hover_text("close this tab");
+                resp.on_hover_text(format!("{title}\nclick: switch · middle-click or \u{00d7}: close · right-click: more")).context_menu(|ui| {
+                    if let Some(w) = close_menu(ui, *ti, n) {
+                        out = Some((*ti, Some(w)));
+                    }
+                });
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(query_id, query));
+        out
+    }
+
     /// Terminal tabs: shrink to fit, then scroll sideways; drag one to move it.
     fn tab_strip(&mut self, ui: &mut Ui) {
         let mut activate = None;
@@ -990,8 +1082,8 @@ impl App {
         let (hid_left, hid_right): (usize, usize) = if overflow { ui.data(|d| d.get_temp(hidden_id)).unwrap_or((0, 0)) } else { (0, 0) };
         let reveal_id = Id::new("tab-reveal-to");
         let reveal_to: Option<usize> = ui.data_mut(|d| d.remove_temp(reveal_id));
-        let total_label = format!("{n_tabs} tabs");
-        let total_w = ui.painter().layout_no_wrap(total_label.clone(), FontId::proportional(11.0), theme::text_faint()).size().x + 6.0;
+        let total_label = format!("{n_tabs} tabs \u{25be}");
+        let total_w = ui.painter().layout_no_wrap(total_label.clone(), FontId::proportional(11.0), theme::text_faint()).size().x + 10.0;
         let room = if overflow { (room - 2.0 * (TAB_ARROW_W + 2.0) - total_w - 2.0).max(0.0) } else { room };
         // Overflowing, every tab is as narrow as it goes (TAB_MIN_W): the
         // strip shows a whole number of them, and comes to rest at a tab's
@@ -1258,9 +1350,36 @@ impl App {
                 ui.data_mut(|d| d.insert_temp(reveal_id, n_tabs - hid_right));
                 ui.ctx().request_repaint();
             }
-            let (rect, resp) = ui.allocate_exact_size(vec2(total_w, 28.0), Sense::hover());
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, total_label, FontId::proportional(11.0), theme::text_faint());
-            resp.on_hover_text(format!("{n_tabs} tabs open ({hid_left} out of sight on the left, {hid_right} on the right)"));
+            // How many in all: click for every tab in a list (as the
+            // editor's Tabs list, VS Code's and Chrome's tab search), to
+            // switch to one or close one.
+            let (rect, resp) = ui.allocate_exact_size(vec2(total_w, 28.0), Sense::click());
+            let list = Id::new("tab-list");
+            let open = ui.memory(|m| m.is_popup_open(list));
+            if resp.hovered() || open {
+                ui.painter().rect_filled(rect.shrink2(vec2(0.0, 3.0)), CornerRadius::same(4), theme::bg_hover());
+            }
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, total_label, FontId::proportional(11.0), if resp.hovered() || open { theme::text_dim() } else { theme::text_faint() });
+            let resp = resp.on_hover_text(format!("{n_tabs} tabs open ({hid_left} out of sight on the left, {hid_right} on the right): click for the list"));
+            if resp.clicked() {
+                ui.memory_mut(|m| m.toggle_popup(list));
+                ui.data_mut(|d| d.insert_temp(Id::new("tab-list-query"), String::new()));
+            }
+            let picked = egui::popup_below_widget(ui, list, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| self.tab_list(ui, !open));
+            if let Some((ti, which)) = picked.flatten() {
+                match which {
+                    None => {
+                        activate = Some(ti);
+                        ui.data_mut(|d| d.insert_temp(reveal_id, ti));
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                    Some(w) => close = Some((ti, w)),
+                }
+            }
+        } else if ui.memory(|m| m.is_popup_open(Id::new("tab-list"))) {
+            // All fit now (the window made wider, tabs closed): the list
+            // goes with its count, not to come back by itself later.
+            ui.memory_mut(|m| m.close_popup());
         }
         ui.add_space(4.0);
         if icons::button(ui, Icon::Plus, "new tab on the same host (Ctrl+Shift+T)").clicked() {

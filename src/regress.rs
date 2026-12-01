@@ -4810,6 +4810,78 @@ fn a_password_given_once_serves_the_waiting_terminals() {
     assert!(!shows(&h, ids[2], "logged-in"), "the one that got in was not started again");
 }
 
+/// More tabs than fit: "12 tabs ▾" opens every tab in a list (as the
+/// editor's Tabs list): a row switches to its tab and brings it into view,
+/// the box narrows the list, Enter takes the first shown, × closes one.
+#[test]
+fn the_tab_count_lists_every_tab() {
+    let mut h = Harness::new(json!({"profiles": [crate::testkit::idle_profile("local")], "session": [{"t": "Pane", "host": "local", "cwd": null}]}));
+    h.size = egui::vec2(700.0, 500.0);
+    h.frames(2);
+    for _ in 0..11 {
+        h.command("new_tab");
+    }
+    h.frames(6);
+    assert_eq!(h.app.active_tab, 11, "the last one opened");
+    // The list's rows: "local" drawn under the count, above the status bar.
+    let rows = |h: &Harness| -> Vec<egui::Rect> {
+        let Some(at) = h.find(" tabs ▾") else { return Vec::new() };
+        let mut v: Vec<egui::Rect> = h.texts.iter().filter(|(t, r)| t == "local" && r.top() > at.bottom() && r.top() < h.size.y - 40.0).map(|(_, r)| *r).collect();
+        v.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        v
+    };
+    // (The test host's agent ends at once: weft asks for a password. Not now.)
+    let open = |h: &mut Harness| {
+        if h.has("Not now") {
+            h.click_text("Not now");
+        }
+        h.click_text(" tabs ▾");
+        h.frames(2);
+    };
+    open(&mut h);
+    assert_eq!(rows(&h).len(), 12, "every tab in the list");
+    // The first row: that tab, in view (none hidden to its left).
+    let first = rows(&h)[0];
+    h.click(first.center());
+    assert!(h.wait_for(5.0, |h| h.app.active_tab == 0 && h.shows("‹ 0")), "switched to the first, brought into view");
+    assert!(rows(&h).is_empty(), "the list closed");
+    // Narrowed to nothing; Enter on a match switches.
+    open(&mut h);
+    h.type_text("zzz");
+    h.frames(2);
+    assert!(h.shows("no tab matches"), "nothing matches");
+    for _ in 0..3 {
+        h.key(Key::Backspace, Modifiers::NONE);
+    }
+    h.type_text("loc");
+    h.frames(2);
+    assert_eq!(rows(&h).len(), 12, "all match");
+    h.app.active_tab = 5;
+    h.frames(1);
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.wait_for(5.0, |h| h.app.active_tab == 0), "Enter: the first shown");
+    // × closes a tab, the list stays open. (The last row: after the search
+    // above showed none, the list was left that short, the rows below cut
+    // off.)
+    open(&mut h);
+    // (The list is 340 wide, a row's title 22 into it, its × 12 from its end.)
+    let row = *rows(&h).last().unwrap();
+    h.hover(row.center());
+    assert_eq!(h.ctx.layer_id_at(row.center()).map(|l| l.order), Some(egui::Order::Foreground), "the last row is in the list, not cut off");
+    h.click(egui::pos2(row.left() - 22.0 + 340.0 - 12.0, row.center().y));
+    assert!(h.wait_for(5.0, |h| h.app.tabs.len() == 11), "closed one");
+    h.frames(2);
+    assert_eq!(rows(&h).len(), 11, "the list stays open, one less");
+    // All fit (a wider window): the list goes with the count, and does not
+    // come back by itself when they overflow again.
+    h.size = egui::vec2(1600.0, 500.0);
+    h.frames(4);
+    assert!(!h.shows(" tabs ▾") && rows(&h).is_empty(), "all fit: no count, no list");
+    h.size = egui::vec2(700.0, 500.0);
+    h.frames(4);
+    assert!(h.shows("11 tabs ▾") && rows(&h).is_empty(), "overflowing again: the count, the list closed");
+}
+
 /// More tabs than fit: how many are out of sight on each side (‹ 3, 5 ›)
 /// and how many there are in all; an arrow brings the next one into view
 /// without switching to it. With room for all, none of it.
