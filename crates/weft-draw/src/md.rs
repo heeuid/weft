@@ -1102,10 +1102,13 @@ pub fn lay_out_hanging(job: LayoutJob, hangs: &[Hang], lay: &mut dyn FnMut(Layou
             rows.push(row);
         }
     }
-    // The empty row after a last newline, laid out alone, has no height:
-    // that of the row above (where the cursor goes at the end).
+    // The empty row after a last newline, laid out alone, has no height,
+    // nor a last list item with nothing written after its marker ("3. "
+    // at the end: its marker hidden, a hair tall, and its number, drawn
+    // on that row, over the row above): that of the row above (where the
+    // cursor goes at the end).
     if let [.., above, last] = rows.as_mut_slice() {
-        if last.glyphs.is_empty() && last.rect.height() < 1.0 {
+        if (last.glyphs.is_empty() && last.rect.height() < 1.0) || last.rect.height() < above.rect.height() * 0.5 {
             last.rect.max.y = last.rect.min.y + above.rect.height();
         }
     }
@@ -1358,6 +1361,21 @@ mod tests {
             }
         }
         out
+    }
+
+    /// A last list item with nothing after its marker ("3. " at the end)
+    /// is a whole row tall, below the one before: it was a hair tall, its
+    /// number drawn over the item above.
+    #[test]
+    fn an_empty_last_item_is_a_whole_row() {
+        for src in ["1. Manage the Context\n2. d\n3. ", "- a\n- ", "1. a\n   - "] {
+            for cursor in [None, Some(0)] {
+                let (_, g) = laid(src, cursor, 400.0);
+                let (above, last) = (&g.rows[g.rows.len() - 2], &g.rows[g.rows.len() - 1]);
+                assert!(last.rect.height() >= above.rect.height() - 0.5, "{src:?} {cursor:?}: {:?} under {:?}", last.rect, above.rect);
+                assert!(last.rect.min.y >= above.rect.max.y - 0.5, "{src:?} {cursor:?}: below it");
+            }
+        }
     }
 
     /// A list item's wrapped rows start under its text, not at the left

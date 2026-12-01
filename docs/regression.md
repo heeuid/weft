@@ -382,6 +382,7 @@ What the numbers don't show:
 | Bullets know their depth (drawn ● ○ ■ □); a task's box stands for its bullet | `md::tests::bullets_know_their_depth` |
 | An item's text is further in than its parent's whatever the spaces, a paragraph of it under its text, and nothing moves when the cursor comes to the line | `md::tests::list_text_keeps_its_place` |
 | A list item wraps under its own text (hanging indent), a link too long for the row is cut where it starts with its marker on the same row (it went to the left edge, the bullet over the row above); every char, row end and cursor place kept; wide: as egui lays it out | `md::tests::list_items_wrap_under_their_text` |
+| A last list item with nothing after its marker ("3. " at the end) is a whole row tall below the one before (it was a hair tall, its number over the item above) | `md::tests::an_empty_last_item_is_a_whole_row` |
 | Tables: fit the width, wrap in columns, rows' source | `md::tests::tables_hide_pipes_and_align_columns`, `a_wide_table_wraps_inside_its_columns` |
 | Unsaved / saved / copied marks; Rich ⇄ Source; Read mode | `regress::editor_marks_buttons_and_read_mode` |
 | Double-click selects a word (Hangul, line ends) | `widgets::word_tests::*` |

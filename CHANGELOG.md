@@ -25,6 +25,10 @@ Fixed
   Now it leaves out what git ignores as the file list does, each
   repository under the folder by its own `.gitignore`, on remote hosts
   too.
+- **A new list item at the end of a memo overlapped the one above.**
+  Typing `3. ` (or `- `) on the last line with nothing after it drew
+  its number over the item before: that row was laid out a hair tall.
+  It is a whole row now.
 
 ## 0.15.1
 
