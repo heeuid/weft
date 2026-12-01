@@ -2090,12 +2090,15 @@ fn local_tree(root: &str, hidden: bool, ignored: bool, limit: usize) -> Value {
 /// file and line, whichever thread found them.
 #[allow(clippy::too_many_arguments)]
 fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool, ignored: bool, exact: Option<&crate::find::Matcher>, limit: usize, line_max: usize) -> Result<Value, String> {
+    use grep_matcher::LineTerminator;
     use grep_searcher::{BinaryDetection, SearcherBuilder, sinks::Bytes};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
     let pat = if regex { pattern.to_string() } else { regex::escape(pattern) };
-    // Lines as text.lines() gives them: no \r\n at the end.
-    let matcher = grep_regex::RegexMatcherBuilder::new().case_insensitive(icase).crlf(true).line_terminator(Some(b'\n')).build(&pat).map_err(|e| format!("bad regex: {e}"))?;
+    // Lines as text.lines() gives them: ^ and $ at each line's ends (as
+    // ripgrep, always multi-line), a \r before the \n no part of the line
+    // (its --crlf: the matcher's and the searcher's line ends, the same).
+    let matcher = grep_regex::RegexMatcherBuilder::new().case_insensitive(icase).multi_line(true).crlf(true).build(&pat).map_err(|e| format!("bad regex: {e}"))?;
     let mut walk = ignore::WalkBuilder::new(root);
     walk.hidden(false).ignore(false).parents(!ignored).git_ignore(!ignored).git_global(!ignored).git_exclude(!ignored).follow_links(false);
     walk.filter_entry(move |e| {
@@ -2109,11 +2112,14 @@ fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool,
         !hidden_by(|| e.metadata().ok(), &name, hidden)
     });
     let hits: Mutex<Vec<(String, u64, String)>> = Mutex::new(Vec::new());
+    // A search that went wrong (not a file that could not be read): said,
+    // not taken for no hits.
+    let failed: Mutex<Option<String>> = Mutex::new(None);
     let full = AtomicBool::new(false);
     walk.build_parallel().run(|| {
         let matcher = matcher.clone();
-        let (hits, full) = (&hits, &full);
-        let mut searcher = SearcherBuilder::new().binary_detection(BinaryDetection::quit(0)).line_number(true).build();
+        let (hits, full, failed) = (&hits, &full, &failed);
+        let mut searcher = SearcherBuilder::new().binary_detection(BinaryDetection::quit(0)).line_terminator(LineTerminator::crlf()).line_number(true).build();
         Box::new(move |e| {
             if full.load(Ordering::Relaxed) {
                 return ignore::WalkState::Quit;
@@ -2125,7 +2131,7 @@ fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool,
             }
             let path = e.path().display().to_string().replace('\\', "/");
             let mut found = Vec::new();
-            let _ = searcher.search_path(&matcher, e.path(), Bytes(|n, line| {
+            let r = searcher.search_path(&matcher, e.path(), Bytes(|n, line| {
                 let line = String::from_utf8_lossy(line);
                 let line = line.trim_end_matches(['\n', '\r']);
                 if exact.filter(|m| m.exact_on_grep()).is_none_or(|m| !m.find_in(line).is_empty()) {
@@ -2133,6 +2139,12 @@ fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool,
                 }
                 Ok(found.len() < limit)
             }));
+            if let Err(err) = r {
+                if err.kind() != std::io::ErrorKind::NotFound && err.kind() != std::io::ErrorKind::PermissionDenied && err.raw_os_error().is_none() {
+                    failed.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert(err.to_string());
+                    return ignore::WalkState::Quit;
+                }
+            }
             if found.is_empty() {
                 return ignore::WalkState::Continue;
             }
@@ -2145,6 +2157,9 @@ fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool,
             ignore::WalkState::Continue
         })
     });
+    if let Some(err) = failed.into_inner().unwrap_or_else(|p| p.into_inner()) {
+        return Err(format!("search failed: {err}"));
+    }
     let mut hits = hits.into_inner().unwrap_or_else(|p| p.into_inner());
     hits.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
     let truncated = hits.len() >= limit;
@@ -3005,6 +3020,186 @@ print(json.dumps(out))
             }
         }
         assert!(tried > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fixture file is hidden, is ignored (None: never searched).
+    type Kind = Option<(bool, bool)>;
+
+    /// A folder with every kind of file search must tell apart: hidden
+    /// (a dot name, in a dot folder), git-ignored (by a repository's
+    /// .gitignore, a nested one's, an ignored folder), both, always left
+    /// out (node_modules, a binary file), and lines with grep's special
+    /// characters, Korean, é, CRLF ends. Each file with whether it is
+    /// hidden and whether git ignores it; None: never searched.
+    fn search_fixture(tag: &str) -> Option<(PathBuf, Vec<(&'static str, Kind)>)> {
+        let git = |dir: &std::path::Path, args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().is_ok_and(|o| o.status.success());
+        let dir = std::env::temp_dir().join(format!("weft-search-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = "the needle\nNEEDLE upper\nfoo.bar and fooXbar\n(a+b)*[x] {1} | ^$ \\ end\nC:\\path\\to\n$HOME/x\n\n한글 검색\nCafé É é\nvoid Start(int x);\nstash it\ngit status\n";
+        let files: Vec<(&'static str, &str, Kind)> = vec![
+            ("a.txt", text, Some((false, false))),
+            ("crlf.txt", "needle crlf\r\nend$ test\r\n\r\nCafé\r\n", Some((false, false))),
+            (".env", "needle hidden\nfoo.bar\n", Some((true, false))),
+            (".hid/b.txt", "needle in hidden dir\n", Some((true, false))),
+            ("node_modules/m.js", "needle skipped\n", None),
+            ("repo/.gitignore", "out/\n*.log\n.stash/\n", Some((true, false))),
+            ("repo/src.txt", "needle src\nfoo.bar\nstash it\n", Some((false, false))),
+            ("repo/x.log", "needle log\nCafé\n", Some((false, true))),
+            ("repo/out/deep/o.txt", "needle out\n(a+b)*\n", Some((false, true))),
+            ("repo/.stash/c.txt", "needle stashed\n", Some((true, true))),
+            ("repo/lib/inner/.gitignore", "secret.txt\n", Some((true, false))),
+            ("repo/lib/inner/secret.txt", "needle secret\ngit status\n", Some((false, true))),
+            ("repo/lib/inner/kept.txt", "needle kept\n한글\n", Some((false, false))),
+        ];
+        for (f, body, _) in &files {
+            let path = dir.join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+        }
+        std::fs::write(dir.join("bin.dat"), b"needle\0\x01").unwrap();
+        if !git(&dir.join("repo"), &["init", "-q"]) || !git(&dir.join("repo/lib/inner"), &["init", "-q"]) {
+            return None; // no git here
+        }
+        let mut list: Vec<(&'static str, Kind)> = files.iter().map(|(f, _, k)| (*f, *k)).collect();
+        list.push(("bin.dat", None));
+        Some((dir, list))
+    }
+
+    /// Search in files, every way it can be asked: each mode (text, fuzzy,
+    /// glob, regex), case, hidden and git-ignored files in or out, finds
+    /// the lines weft's own matcher says match, in the files those say,
+    /// and nothing else; here (ripgrep's parts) and on a remote host by
+    /// agent.py with rg, with grep and with neither alike. The lines as
+    /// the Search panel shows them (what a host's grep only narrowed down
+    /// matched again, as the app does).
+    #[test]
+    fn search_finds_the_same_every_way() {
+        use crate::find::{MatchMode, Matcher, Target};
+        let Some((dir, files)) = search_fixture("matrix") else { return };
+        let root = dir.display().to_string().replace('\\', "/");
+        let queries: &[(MatchMode, &[&str])] = &[
+            (MatchMode::Text, &["needle", "NEEDLE", "foo.bar", "(a+b)*", "C:\\path", "$HOME", "^$", "한글", "é", "end$", "café"]),
+            (MatchMode::Regex, &["^needle", "foo\\.bar", "(n|N)eedle [a-z]+$", "^$", "\\{1\\}", "é$", "^(git|stash) ", "Start\\(int", "[[:digit:]]"]),
+            (MatchMode::Glob, &["*needle*", "needle", "st?sh*", "*(int*", "*.bar*", "[Cc]af*", "*$"]),
+            (MatchMode::Fuzzy, &["ndl", "gst", "cafe", "한글", "nee crlf", "ndl hid"]),
+        ];
+        struct Case { mode: MatchMode, q: &'static str, icase: bool, hidden: bool, ignored: bool, m: Matcher }
+        let mut cases = Vec::new();
+        for (mode, qs) in queries {
+            for q in qs.iter() {
+                for icase in [true, false] {
+                    for hidden in [false, true] {
+                        for ignored in [false, true] {
+                            let m = Matcher::build(*mode, q, Target::Line, Some(!icase)).unwrap();
+                            cases.push(Case { mode: *mode, q, icase, hidden, ignored, m });
+                        }
+                    }
+                }
+            }
+        }
+        // What should be found: every line of the files searched, as the
+        // matcher decides (text and regex: its regex, an empty match too).
+        let expect = |c: &Case| -> Vec<String> {
+            let mut out = Vec::new();
+            for (f, kind) in &files {
+                let Some((is_hidden, is_ignored)) = kind else { continue };
+                if (*is_hidden && !c.hidden) || (*is_ignored && !c.ignored) {
+                    continue;
+                }
+                let body = std::fs::read_to_string(dir.join(f)).unwrap();
+                for (i, line) in body.lines().enumerate() {
+                    let hit = match c.m.regex() { Some(re) => re.is_match(line), None => !c.m.find_in(line).is_empty() };
+                    if hit {
+                        out.push(format!("{f}:{}:{line}", i + 1));
+                    }
+                }
+            }
+            out.sort();
+            out
+        };
+        // What the panel shows of a host's answer.
+        let shown = |c: &Case, v: &Value| -> Result<Vec<String>, String> {
+            let hits = v["hits"].as_array().ok_or_else(|| format!("{v}"))?;
+            let mut out: Vec<String> = hits.iter().filter_map(|h| {
+                let t = h[2].as_str().unwrap();
+                let t = t.strip_suffix('\r').unwrap_or(t);
+                if c.m.exact_on_grep() && c.m.find_in(t).is_empty() {
+                    return None;
+                }
+                let p = h[0].as_str().unwrap().replace('\\', "/");
+                Some(format!("{}:{}:{t}", p.strip_prefix(&format!("{root}/")).unwrap_or(&p), h[1]))
+            }).collect();
+            out.sort();
+            Ok(out)
+        };
+        let request = |c: &Case| {
+            let (pattern, regex, icase) = c.m.grep();
+            json!({"op": "grep", "path": root, "pattern": pattern, "icase": icase, "regex": regex, "hidden": c.hidden, "ignored": c.ignored,
+                   "limit": 10000, "scan": 10000, "line_max": 4000, "match": {"mode": c.mode, "query": c.q, "case": !c.icase}})
+        };
+        let mut wrong = Vec::new();
+        for c in &cases {
+            let got = shown(c, &local_op(&request(c)));
+            if got.as_ref() != Ok(&expect(c)) {
+                wrong.push(format!("local {:?} {:?} icase={} hidden={} ignored={}: {got:?}\n  want {:?}", c.mode, c.q, c.icase, c.hidden, c.ignored, expect(c)));
+            }
+        }
+        // The agent: every case in one Python, with rg, with grep, with neither.
+        let src = concat!(env!("CARGO_MANIFEST_DIR"), "/../../remote/agent.py").replace('\\', "/");
+        let have = |tool: &str| std::process::Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success());
+        let reqs: Vec<Value> = cases.iter().map(request).collect();
+        let reqs_file = dir.with_extension("json");
+        std::fs::write(&reqs_file, serde_json::to_string(&reqs).unwrap()).unwrap();
+        for (blocked, runs) in [("", have("rg")), ("rg", have("grep")), ("rg grep", true)] {
+            if !runs {
+                continue;
+            }
+            let script = format!("import json,sys,shutil\nsrc=open(r'{src}',encoding='utf-8').read().split('\\ndef main')[0]\nexec(src)\nw=shutil.which\nshutil.which=lambda n,*a: None if n in sys.argv[2].split() else w(n,*a)\nout=[]\nfor r in json.load(open(sys.argv[1],encoding='utf-8')):\n    try:\n        out.append(op_grep(r))\n    except Exception as e:\n        out.append({{'error': str(e)}})\nsys.stdout.buffer.write(json.dumps(out).encode('utf-8'))");
+            let out = std::process::Command::new(crate::pty::tests::python()).arg("-c").arg(&script).arg(&reqs_file).arg(blocked).env("PYTHONIOENCODING", "utf-8").output().expect("python");
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let answers: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+            for (c, v) in cases.iter().zip(&answers) {
+                let got = shown(c, v);
+                if got.as_ref() != Ok(&expect(c)) {
+                    wrong.push(format!("agent without {blocked:?} {:?} {:?} icase={} hidden={} ignored={}: {got:?}\n  want {:?}", c.mode, c.q, c.icase, c.hidden, c.ignored, expect(c)));
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&reqs_file);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(wrong.is_empty(), "{} of {} cases wrong:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+    }
+
+    /// The names typed in Files are looked for in: hidden and git-ignored
+    /// names in or out each way, here and by agent.py alike.
+    #[test]
+    fn tree_follows_hidden_and_ignored_every_way() {
+        let Some((dir, files)) = search_fixture("tree") else { return };
+        let root = dir.display().to_string().replace('\\', "/");
+        let src = concat!(env!("CARGO_MANIFEST_DIR"), "/../../remote/agent.py").replace('\\', "/");
+        for hidden in [false, true] {
+            for ignored in [false, true] {
+                let names = |v: &Value| -> Vec<String> {
+                    let mut n: Vec<String> = v["entries"].as_array().unwrap_or_else(|| panic!("{v}")).iter().filter(|e| e[1] == false).map(|e| e[0].as_str().unwrap().to_string()).collect();
+                    n.sort();
+                    n
+                };
+                let mut want: Vec<String> = files.iter().filter_map(|(f, kind)| match kind {
+                    Some((h, i)) if (hidden || !h) && (ignored || !i) => Some(f.to_string()),
+                    // A binary file is listed (only its contents are not searched).
+                    None if f.ends_with(".dat") => Some(f.to_string()),
+                    _ => None,
+                }).collect();
+                want.sort();
+                let local = names(&local_op(&json!({"op": "tree", "path": root, "hidden": hidden, "ignored": ignored})));
+                assert_eq!(local, want, "local, hidden={hidden} ignored={ignored}");
+                let script = format!("import json,sys\nsrc=open(r'{src}',encoding='utf-8').read().split('\\ndef main')[0]\nexec(src)\nprint(json.dumps(op_tree({{'path': sys.argv[1], 'hidden': {}, 'ignored': {}}})))", if hidden { "True" } else { "False" }, if ignored { "True" } else { "False" });
+                let out = std::process::Command::new(crate::pty::tests::python()).arg("-c").arg(&script).arg(&root).output().expect("python");
+                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+                assert_eq!(names(&serde_json::from_slice(&out.stdout).unwrap()), want, "agent.py, hidden={hidden} ignored={ignored}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

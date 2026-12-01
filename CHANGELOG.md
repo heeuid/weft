@@ -31,6 +31,14 @@ Fixed
   a whole workspace took 100 s the first time (0.9 s after), now 0.05 s.
   A remote host searches with its `rg` when it has one; with `grep`,
   lines of ignored files are left out by asking git.
+- **Search missed or mangled lines in a few cases**, found by searching
+  every mode, case and file setting on every way a host searches:
+  a regex ending in `$` (or `^$`) did not find lines of a file with
+  Windows line ends; on a Windows host with grep, a pattern with a
+  backslash (any text with `(`, `.`, `$`) was refused or matched every
+  line, and with hidden files on nothing was found (the drive's colon
+  cut the path); with no grep, `[[:digit:]]` and the like were an error.
+  A search that went wrong now says so instead of finding nothing.
 - **A new list item at the end of a memo overlapped the one above.**
   Typing `3. ` (or `- `) on the last line with nothing after it drew
   its number over the item before: that row was laid out a hair tall.

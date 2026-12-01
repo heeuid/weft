@@ -15,6 +15,7 @@ globset = "0.4.16"
 ignore = "0.4"
 grep-searcher = "0.1"
 grep-regex = "0.1"
+grep-matcher = "0.1"
 # What changed inside a changed line of a diff (words and signs).
 similar = "2.7"
 vte = "0.15"

@@ -564,13 +564,25 @@ def _ignored_files(paths, known):
     return set(p for p in paths if known.get(p))
 
 
+# grep -E's [:class:] in brackets, as Python's re has them.
+_POSIX_CLASSES = {"alpha": "a-zA-Z", "digit": "0-9", "alnum": "a-zA-Z0-9", "upper": "A-Z", "lower": "a-z",
+                  "space": "\\s", "blank": " \\t", "xdigit": "0-9A-Fa-f", "word": "\\w", "cntrl": "\\x00-\\x1f\\x7f",
+                  "print": "\\x20-\\x7e", "graph": "\\x21-\\x7e", "punct": "!-/:-@\\[-`{-~"}
+
+
+def _posix_classes(p):
+    for k, v in _POSIX_CLASSES.items():
+        p = p.replace("[:" + k + ":]", v)
+    return p
+
+
 def _grep_python(root, pattern, icase, hidden, limit, line_max=400, ignored=True):
     """grep -rnIE in Python, where there is no grep (a Windows host): the
     same folders left out, binary files skipped, the pattern as Python's re
     reads it (the extended syntax grep -E has, near enough); what git
     ignores too unless `ignored`."""
     import re
-    rx = re.compile(pattern, re.IGNORECASE if icase else 0)
+    rx = re.compile(_posix_classes(pattern), re.IGNORECASE if icase else 0)
     hits = []
     # Folders in a repository: git asked what in them it ignores.
     in_repo = {}
@@ -609,10 +621,43 @@ def _grep_python(root, pattern, icase, hidden, limit, line_max=400, ignored=True
     return hits
 
 
+def _ere_crlf(p):
+    """An extended regex whose $ also ends a line before a \\r (a file with
+    Windows line ends, which grep keeps in the line): each $ outside a
+    bracket and not escaped, as \\r?$."""
+    out, i, n = [], 0, len(p)
+    while i < n:
+        c = p[i]
+        if c == "\\" and i + 1 < n:
+            out.append(p[i:i + 2])
+            i += 2
+            continue
+        if c == "[":
+            # To its ], a ] first (or after ^) being in it; [:class:] whole.
+            j = i + 1
+            if j < n and p[j] == "^":
+                j += 1
+            if j < n and p[j] == "]":
+                j += 1
+            while j < n and p[j] != "]":
+                if p[j] == "[" and j + 1 < n and p[j + 1] in ":.=":
+                    k = p.find(p[j + 1] + "]", j + 2)
+                    j = k + 2 if k >= 0 else n
+                    continue
+                j += 1
+            out.append(p[i:j + 1])
+            i = j + 1
+            continue
+        out.append("\r?$" if c == "$" else c)
+        i += 1
+    return "".join(out)
+
+
 def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max):
     """ripgrep, where the host has it: every core, and what git ignores
     left out by ripgrep itself (not read at all)."""
-    cmd = [rg, "--no-config", "--no-heading", "--with-filename", "--line-number", "--null", "--color", "never",
+    # --crlf: $ before a \r\n too (a file with Windows line ends).
+    cmd = [rg, "--no-config", "--no-heading", "--with-filename", "--line-number", "--null", "--color", "never", "--crlf",
            "--no-ignore-dot", "-g", "!{" + ",".join(_GREP_SKIP) + "}/"]
     if icase:
         cmd.append("-i")
@@ -671,22 +716,31 @@ def op_grep(req):
     # as typed goes escaped. -F with -i crashes some greps (msys).
     if not req.get("regex"):
         pattern = "".join("\\" + c if c in ".[]()*+?{}|^$\\" else c for c in pattern)
-    cmd += ["-E", "-e", pattern]
-    cwd = None
-    if hidden:
-        cmd.append(root)
-    else:
-        # Skip names starting with a dot. grep applies --exclude-dir to the
-        # folders it is given too, by any part of their path (so all of
-        # ~/.config/x would go): give it the folder's visible entries,
-        # from inside it, and let the rule work on names below.
-        entries = sorted(e for e in os.listdir(root) if not e.startswith("."))
-        if not entries:
-            return {"root": root, "pattern": pattern, "hits": [], "truncated": False}
+    # On Windows the pattern goes in on stdin: a Windows program starting
+    # msys' grep has its backslashes taken out of the command line on the
+    # way (Start\( arrived as Start( and was a bad pattern).
+    ere = _ere_crlf(pattern)
+    cmd += ["-E", "-f", "-"] if os.name == "nt" else ["-E", "-e", ere]
+    # The folder's entries, from inside it: what grep prints starts with
+    # their names (a whole path "C:/x/a.txt:3:..." was cut at the drive's
+    # colon). Without hidden ones, names starting with a dot skipped; grep
+    # applies --exclude-dir to the folders it is given too, by any part of
+    # their path (so all of ~/.config/x would go): the rule works on names
+    # below.
+    entries = sorted(e for e in os.listdir(root) if hidden or not e.startswith("."))
+    if not entries:
+        return {"root": root, "pattern": pattern, "hits": [], "truncated": False}
+    if not hidden:
         cmd[1:1] = ["--exclude=.*", "--exclude-dir=.*"]
-        cmd += ["--"] + entries
-        cwd = root
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
+    cmd += ["--"] + entries
+    cwd = root
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
+    try:
+        if os.name == "nt":
+            proc.stdin.write((ere + "\n").encode("utf-8"))
+        proc.stdin.close()
+    except OSError:
+        pass
     hits = []
     # Lines of files git ignores are dropped, git asked for a batch of
     # them at a time (grep itself still reads those files).
@@ -703,7 +757,7 @@ def op_grep(req):
         path, _, rest = line.partition(":")
         num, _, text = rest.partition(":")
         if num.isdigit():
-            pending.append([os.path.join(root, path) if cwd else path, int(num), text[:line_max]])
+            pending.append([os.path.join(root, path), int(num), text[:line_max]])
         if len(hits) + len(pending) >= limit or len(pending) >= 200:
             flush()
         if len(hits) >= limit:
