@@ -221,7 +221,11 @@ const FIND_PY: &str = r#"PL=$(printf %s "$PY64" | base64 -d 2>/dev/null || print
 
 /// Agent bootstrap: find Python (FIND_PY), read `<len>\n<source>` from stdin
 /// and exec it in memory.
-const AGENT_BOOT: &str = r#"exec "$P" -u -c "import sys;exec(sys.stdin.buffer.read(int(sys.stdin.buffer.readline())))""#;
+/// With no locale (a command run by ssh often has none) the agent gets a
+/// UTF-8 one the host has: Python 3.6 there took every name and argument
+/// for ASCII (a folder named in Korean could not be opened, a search for
+/// é failed). A locale the user set is kept.
+const AGENT_BOOT: &str = r#"case ${LC_ALL:-${LC_CTYPE:-$LANG}} in ''|C|POSIX) for l in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do if locale -a 2>/dev/null | grep -qx $l; then LC_ALL=$l; export LC_ALL; break; fi; done;; esac; exec "$P" -u -c "import sys;exec(sys.stdin.buffer.read(int(sys.stdin.buffer.readline())))""#;
 
 pub fn b64(s: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(s.as_bytes())
@@ -3080,7 +3084,7 @@ print(json.dumps(out))
         let root = dir.display().to_string().replace('\\', "/");
         let queries: &[(MatchMode, &[&str])] = &[
             (MatchMode::Text, &["needle", "NEEDLE", "foo.bar", "(a+b)*", "C:\\path", "$HOME", "^$", "한글", "é", "end$", "café"]),
-            (MatchMode::Regex, &["^needle", "foo\\.bar", "(n|N)eedle [a-z]+$", "^$", "\\{1\\}", "é$", "^(git|stash) ", "Start\\(int", "[[:digit:]]"]),
+            (MatchMode::Regex, &["^needle", "foo\\.bar", "(n|N)eedle [a-z]+$", "^$", "\\{1\\}", "é$", "^(git|stash) ", "Start\\(int", "[[:digit:]]", "\\d", "(?i)needle", "ne+?dle", "\\bstash\\b"]),
             (MatchMode::Glob, &["*needle*", "needle", "st?sh*", "*(int*", "*.bar*", "[Cc]af*", "*$"]),
             (MatchMode::Fuzzy, &["ndl", "gst", "cafe", "한글", "nee crlf", "ndl hid"]),
         ];
@@ -3118,13 +3122,14 @@ print(json.dumps(out))
             out.sort();
             out
         };
-        // What the panel shows of a host's answer.
+        // What the panel shows of a host's answer: every line matched again
+        // by weft's matcher (as the app does).
         let shown = |c: &Case, v: &Value| -> Result<Vec<String>, String> {
             let hits = v["hits"].as_array().ok_or_else(|| format!("{v}"))?;
             let mut out: Vec<String> = hits.iter().filter_map(|h| {
                 let t = h[2].as_str().unwrap();
                 let t = t.strip_suffix('\r').unwrap_or(t);
-                if c.m.exact_on_grep() && c.m.find_in(t).is_empty() {
+                if !c.m.regex().map_or_else(|| !c.m.find_in(t).is_empty(), |re| re.is_match(t)) {
                     return None;
                 }
                 let p = h[0].as_str().unwrap().replace('\\', "/");
@@ -3151,22 +3156,55 @@ print(json.dumps(out))
         let reqs: Vec<Value> = cases.iter().map(request).collect();
         let reqs_file = dir.with_extension("json");
         std::fs::write(&reqs_file, serde_json::to_string(&reqs).unwrap()).unwrap();
-        for (blocked, runs) in [("", have("rg")), ("rg", have("grep")), ("rg grep", true)] {
+        // BusyBox's grep (Alpine's), where there is a busybox: as `grep`
+        // first on the PATH.
+        let busybox = dir.with_extension("bin");
+        let _ = std::fs::create_dir_all(&busybox);
+        #[cfg(unix)]
+        let has_busybox = std::process::Command::new("sh").arg("-c").arg("command -v busybox").output().ok().filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .is_some_and(|b| std::os::unix::fs::symlink(b, busybox.join("grep")).is_ok());
+        #[cfg(not(unix))]
+        let has_busybox = false;
+        for (blocked, runs, path) in [("", have("rg"), None), ("rg", have("grep"), None), ("rg", has_busybox, Some(&busybox)), ("rg grep", true, None)] {
             if !runs {
                 continue;
             }
+            let blocked_as = if path.is_some() { "rg (BusyBox grep)" } else { blocked };
             let script = format!("import json,sys,shutil\nsrc=open(r'{src}',encoding='utf-8').read().split('\\ndef main')[0]\nexec(src)\nw=shutil.which\nshutil.which=lambda n,*a: None if n in sys.argv[2].split() else w(n,*a)\nout=[]\nfor r in json.load(open(sys.argv[1],encoding='utf-8')):\n    try:\n        out.append(op_grep(r))\n    except Exception as e:\n        out.append({{'error': str(e)}})\nsys.stdout.buffer.write(json.dumps(out).encode('utf-8'))");
-            let out = std::process::Command::new(crate::pty::tests::python()).arg("-c").arg(&script).arg(&reqs_file).arg(blocked).env("PYTHONIOENCODING", "utf-8").output().expect("python");
+            let mut py = std::process::Command::new(crate::pty::tests::python());
+            py.arg("-c").arg(&script).arg(&reqs_file).arg(blocked).env("PYTHONIOENCODING", "utf-8");
+            if let Some(bin) = path {
+                py.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+            }
+            // As a command run by ssh often is: no locale (grep's -i then
+            // knew only A-Z), and Python taking it as 3.6 does (names and
+            // arguments ASCII: a search for é failed).
+            if cfg!(unix) {
+                py.env("LC_ALL", "C").env("LANG", "C").env_remove("LC_CTYPE").env("PYTHONUTF8", "0").env("PYTHONCOERCECLOCALE", "0");
+            }
+            let out = py.output().expect("python");
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             let answers: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
             for (c, v) in cases.iter().zip(&answers) {
+                // How it searched, said: rg with none; else a note why not.
+                let via = v["via"].as_str().unwrap_or("");
+                let fits = match blocked_as {
+                    "" => via == "rg" && v["note"].is_null(),
+                    "rg" => (via == "grep" || via == "python") && v["note"].is_string(),
+                    _ => via == "python" && v["note"].is_string(),
+                };
+                if !fits && v["error"].is_null() {
+                    wrong.push(format!("agent without {blocked_as:?} {:?} {:?}: searched via {via:?}, note {}", c.mode, c.q, v["note"]));
+                }
                 let got = shown(c, v);
                 if got.as_ref() != Ok(&expect(c)) {
-                    wrong.push(format!("agent without {blocked:?} {:?} {:?} icase={} hidden={} ignored={}: {got:?}\n  want {:?}", c.mode, c.q, c.icase, c.hidden, c.ignored, expect(c)));
+                    wrong.push(format!("agent without {blocked_as:?} {:?} {:?} icase={} hidden={} ignored={}: {got:?}\n  want {:?}", c.mode, c.q, c.icase, c.hidden, c.ignored, expect(c)));
                 }
             }
         }
         let _ = std::fs::remove_file(&reqs_file);
+        let _ = std::fs::remove_dir_all(&busybox);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(wrong.is_empty(), "{} of {} cases wrong:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
     }

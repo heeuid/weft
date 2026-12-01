@@ -85,20 +85,30 @@ def op_list(req):
     return {"path": d, "entries": out}
 
 
+def _args(args):
+    """A command's arguments as bytes on POSIX (text as UTF-8, a name as
+    the OS gave it): Python 3.6 with no locale made only ASCII ones, and a
+    search for é or a folder named in Korean failed."""
+    if os.name == "nt":
+        return args
+    return [a if isinstance(a, bytes) else a.encode("utf-8", "surrogateescape") for a in args]
+
+
 def _git_ignored(d, names):
     """The names in folder `d` that git ignores (.gitignore and friends);
     none outside a repository or without git."""
     if not names:
         return set()
+    by_bytes = dict((n.encode("utf-8", "surrogateescape"), n) for n in names)
     try:
-        p = subprocess.run(["git", "-C", d, "check-ignore", "-z", "--stdin"], input="\0".join(names).encode(),
+        p = subprocess.run(_args(["git", "-C", d, "check-ignore", "-z", "--stdin"]), input=b"\0".join(by_bytes),
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return set()
     # 0: some ignored, 1: none, 128: not a repository.
     if p.returncode != 0:
         return set()
-    return set(x for x in p.stdout.decode("utf-8", "replace").split("\0") if x)
+    return set(by_bytes[x] for x in p.stdout.split(b"\0") if x in by_bytes)
 
 
 def op_stat(req):
@@ -588,7 +598,7 @@ def _grep_python(root, pattern, icase, hidden, limit, line_max=400, ignored=True
     in_repo = {}
     if not ignored:
         try:
-            in_repo[root] = subprocess.run(["git", "-C", root, "rev-parse", "--is-inside-work-tree"], stdout=subprocess.PIPE,
+            in_repo[root] = subprocess.run(_args(["git", "-C", root, "rev-parse", "--is-inside-work-tree"]), stdout=subprocess.PIPE,
                                            stderr=subprocess.DEVNULL, timeout=10).returncode == 0
         except (OSError, subprocess.SubprocessError):
             in_repo[root] = False
@@ -619,6 +629,31 @@ def _grep_python(root, pattern, icase, hidden, limit, line_max=400, ignored=True
                     if len(hits) >= limit:
                         return hits
     return hits
+
+
+_UTF8_ENV = []
+
+
+def _utf8_env():
+    """The environment grep runs in: as it is, with a UTF-8 locale if it
+    has none (a command run by ssh often has no LANG: grep -i then knows
+    only A-Z's case, and é did not find É), the first the host has."""
+    if _UTF8_ENV:
+        return _UTF8_ENV[0]
+    env = None
+    cur = os.environ.get("LC_ALL") or os.environ.get("LC_CTYPE") or os.environ.get("LANG") or ""
+    if os.name != "nt" and "utf-8" not in cur.lower() and "utf8" not in cur.lower():
+        try:
+            have = subprocess.run(["locale", "-a"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10).stdout.decode("utf-8", "replace").split()
+        except (OSError, subprocess.SubprocessError):
+            have = []
+        for name in ("C.UTF-8", "C.utf8", "en_US.UTF-8", "en_US.utf8", "UTF-8"):
+            if name in have:
+                env = dict(os.environ)
+                env["LC_ALL"] = name
+                break
+    _UTF8_ENV.append(env)
+    return env
 
 
 def _ere_crlf(p):
@@ -666,7 +701,7 @@ def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max):
     if ignored:
         cmd.append("--no-ignore")
     cmd += ["-e", pattern, "--", root]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(_args(cmd), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     hits = []
     for raw in proc.stdout:
         path, _, rest = raw.partition(b"\0")
@@ -687,38 +722,57 @@ def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max):
     return hits
 
 
-def op_grep(req):
-    pattern = req["pattern"]
-    root = _path(req.get("path"))
-    # How many lines and how long each: a glob or fuzzy search asks for more
-    # ("scan"), weft deciding which of them match.
-    limit = int(req.get("scan", req.get("limit", 500)))
-    line_max = int(req.get("line_max", 400))
-    # What git ignores is searched unless asked not to (as before).
-    ignored = req.get("ignored") is not False
-    hidden = bool(req.get("hidden"))
-    if not req.get("regex"):
-        literal = "".join("\\" + c if c in ".[]()*+?{}|^$\\" else c for c in pattern)
-    else:
-        literal = pattern
-    import shutil
-    rg = shutil.which("rg")
-    if rg:
-        hits = _grep_rg(rg, root, literal, bool(req.get("icase")), hidden, ignored, limit, line_max)
-        return {"root": root, "pattern": literal, "hits": hits, "truncated": len(hits) >= limit}
-    if not shutil.which("grep"):
-        hits = _grep_python(root, literal, bool(req.get("icase")), hidden, limit, line_max, ignored)
-        return {"root": root, "pattern": literal, "hits": hits, "truncated": len(hits) >= limit}
+_GREP_KIND = []
+
+
+def _grep_kind():
+    """Which grep the host has: "gnu", "bsd" (macOS'), or None (none, or
+    one whose options and patterns are not known: BusyBox's)."""
+    if not _GREP_KIND:
+        import shutil
+        kind = None
+        if shutil.which("grep"):
+            try:
+                p = subprocess.run(["grep", "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+                v = p.stdout.decode("utf-8", "replace")
+                kind = "gnu" if "GNU grep" in v else "bsd" if "BSD grep" in v else None
+            except (OSError, subprocess.SubprocessError):
+                pass
+        _GREP_KIND.append(kind)
+    return _GREP_KIND[0]
+
+
+def _ere_lacks(pattern):
+    """What in a regex (as weft takes it: Rust's syntax) grep -E would not
+    read the same, or "" (escapes but of its special characters, (?...),
+    lazy repeats, a backslash class such as \\d or \\p{L})."""
+    i, n = 0, len(pattern)
+    while i < n:
+        c = pattern[i]
+        if c == "\\" and i + 1 < n:
+            if pattern[i + 1] not in ".[]()*+?{}|^$\\/-":
+                return "\\" + pattern[i + 1]
+            i += 2
+            continue
+        if c == "(" and pattern[i + 1:i + 2] == "?":
+            return "(?"
+        if c in "*+?}" and pattern[i + 1:i + 2] == "?":
+            return c + "?"
+        i += 1
+    return ""
+
+
+def _grep_grep(root, pattern, icase, hidden, ignored, limit, line_max):
+    """grep -rnIE on the folder's entries from inside it; lines of files
+    git ignores dropped unless `ignored` (git asked in batches: grep itself
+    still reads those files). None when grep itself failed."""
     cmd = ["grep", "-rnIH"] + ["--exclude-dir=" + d for d in _GREP_SKIP]
-    if req.get("icase"):
+    if icase:
         cmd.append("-i")
     # Always extended syntax (-E: ( | + ? are operators, \( a bracket); text
-    # as typed goes escaped. -F with -i crashes some greps (msys).
-    if not req.get("regex"):
-        pattern = "".join("\\" + c if c in ".[]()*+?{}|^$\\" else c for c in pattern)
-    # On Windows the pattern goes in on stdin: a Windows program starting
-    # msys' grep has its backslashes taken out of the command line on the
-    # way (Start\( arrived as Start( and was a bad pattern).
+    # as typed comes escaped. On Windows the pattern goes in on stdin: a
+    # Windows program starting msys' grep has its backslashes taken out of
+    # the command line on the way (Start\( arrived as Start().
     ere = _ere_crlf(pattern)
     cmd += ["-E", "-f", "-"] if os.name == "nt" else ["-E", "-e", ere]
     # The folder's entries, from inside it: what grep prints starts with
@@ -726,15 +780,14 @@ def op_grep(req):
     # colon). Without hidden ones, names starting with a dot skipped; grep
     # applies --exclude-dir to the folders it is given too, by any part of
     # their path (so all of ~/.config/x would go): the rule works on names
-    # below.
-    entries = sorted(e for e in os.listdir(root) if hidden or not e.startswith("."))
+    # below. The folders always left out taken out here too.
+    entries = sorted(e for e in os.listdir(root) if (hidden or not e.startswith(".")) and e not in _GREP_SKIP)
     if not entries:
-        return {"root": root, "pattern": pattern, "hits": [], "truncated": False}
+        return []
     if not hidden:
         cmd[1:1] = ["--exclude=.*", "--exclude-dir=.*"]
     cmd += ["--"] + entries
-    cwd = root
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
+    proc = subprocess.Popen(_args(cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=_args([root])[0], env=_utf8_env())
     try:
         if os.name == "nt":
             proc.stdin.write((ere + "\n").encode("utf-8"))
@@ -742,8 +795,6 @@ def op_grep(req):
     except OSError:
         pass
     hits = []
-    # Lines of files git ignores are dropped, git asked for a batch of
-    # them at a time (grep itself still reads those files).
     pending = []
     known = {}
 
@@ -765,18 +816,60 @@ def op_grep(req):
             break
     flush()
     del hits[limit:]
-    err = proc.stderr.read().decode("utf-8", "replace").strip()
+    proc.stderr.read()
     proc.wait()
-    # 0 found, 1 none; 2 is trouble such as a bad pattern (unreadable files
-    # also give 2, alongside hits); anything else, grep itself failed.
-    if proc.returncode not in (0, 1) and not hits and len(hits) < limit:
-        # A grep without these options (not GNU's or a BSD's): text as typed
-        # is searched here instead.
-        if not req.get("regex"):
-            hits = _grep_python(root, literal, bool(req.get("icase")), hidden, limit, line_max, ignored)
-            return {"root": root, "pattern": literal, "hits": hits, "truncated": len(hits) >= limit}
-        raise ValueError(err.splitlines()[0] if err else "grep failed")
-    return {"root": root, "pattern": pattern, "hits": hits, "truncated": len(hits) >= limit}
+    # 0 found, 1 none; 2 is trouble (unreadable files give it alongside
+    # hits); anything else, grep itself failed.
+    if proc.returncode not in (0, 1) and not hits:
+        return None
+    return hits
+
+
+def op_grep(req):
+    """Lines under a folder that a pattern finds, by the best the host has:
+    rg (ripgrep: Rust's regex, as weft's own, on every core, what git
+    ignores not read), else grep where it reads the pattern as weft does,
+    else Python. weft matches every line again; "via" and "note" say how
+    it was searched, the note shown with the results."""
+    pattern = req["pattern"]
+    root = _path(req.get("path"))
+    # How many lines and how long each: a glob or fuzzy search asks for more
+    # ("scan"), weft deciding which of them match.
+    limit = int(req.get("scan", req.get("limit", 500)))
+    line_max = int(req.get("line_max", 400))
+    # What git ignores is searched unless asked not to (as before).
+    ignored = req.get("ignored") is not False
+    hidden = bool(req.get("hidden"))
+    icase = bool(req.get("icase"))
+    regex = bool(req.get("regex"))
+    literal = pattern if regex else "".join("\\" + c if c in ".[]()*+?{}|^$\\" else c for c in pattern)
+    import shutil
+    rg = shutil.which("rg")
+    if rg:
+        hits = _grep_rg(rg, root, literal, icase, hidden, ignored, limit, line_max)
+        return {"root": root, "pattern": literal, "hits": hits, "truncated": len(hits) >= limit, "via": "rg"}
+    # Why grep is not used for this search ("": it is).
+    kind = _grep_kind()
+    why = ""
+    if not kind:
+        why = "its grep is not GNU's or BSD's" if shutil.which("grep") else "it has no grep"
+    elif regex and _ere_lacks(pattern):
+        why = "grep -E does not read %s as weft does" % _ere_lacks(pattern)
+    elif icase and any(ord(c) > 127 for c in pattern) and os.name != "nt" and _utf8_env() is None \
+            and not any(x in (os.environ.get("LC_ALL") or os.environ.get("LC_CTYPE") or os.environ.get("LANG") or "").lower() for x in ("utf-8", "utf8")):
+        why = "it has no UTF-8 locale for grep to tell the case of letters past A-Z"
+    if not why:
+        hits = _grep_grep(root, literal, icase, hidden, ignored, limit, line_max)
+        if hits is not None:
+            note = "No ripgrep (rg) on this host: searched with grep" + ("" if ignored else ", which still reads the files git ignores") + ". With rg there it is faster."
+            return {"root": root, "pattern": literal, "hits": hits, "truncated": len(hits) >= limit, "via": "grep", "note": note}
+        why = "its grep failed"
+    try:
+        hits = _grep_python(root, literal, icase, hidden, limit, line_max, ignored)
+    except Exception as e:
+        raise ValueError("bad regex for this host's Python (no rg there): %s" % e if regex else str(e))
+    note = "No ripgrep (rg) on this host and %s: searched by weft's agent in Python, slower. With rg there it is fast." % why
+    return {"root": root, "pattern": literal, "hits": hits, "truncated": len(hits) >= limit, "via": "python", "note": note}
 
 
 # Folders listed but not descended into by "tree".
@@ -798,7 +891,7 @@ def op_git(req):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_EDITOR="true", GIT_LITERAL_PATHSPECS="1", GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
     data = req.get("input")
     try:
-        p = subprocess.Popen(["git", "-C", d] + args, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+        p = subprocess.Popen(_args(["git", "-C", d] + args), stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, start_new_session=(os.name != "nt"))
     except FileNotFoundError:
         raise OSError("git is not installed there")

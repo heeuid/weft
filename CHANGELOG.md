@@ -39,6 +39,20 @@ Fixed
   line, and with hidden files on nothing was found (the drive's colon
   cut the path); with no grep, `[[:digit:]]` and the like were an error.
   A search that went wrong now says so instead of finding nothing.
+- **Search on a remote host finds what weft would.** Every line a host
+  finds is matched again by weft's own matcher (text and regex too, not
+  only glob and fuzzy), and the host's grep is used only where it reads
+  the pattern as weft does: a GNU or BSD grep (BusyBox's, Alpine's, has
+  no -I or --exclude-dir and refused every regex), a regex without `\d`,
+  `(?i)` or lazy repeats, a UTF-8 locale for its case of letters past
+  A-Z (a command run by ssh often has none: `é` did not find `É`; one is
+  set when the host has it). Otherwise the agent searches itself. Above
+  the results a line says how a host searched when not with ripgrep,
+  and why.
+- **A host with Python 3.6 and no locale (Rocky/RHEL 8 under ssh)**
+  could not search for `é` or Korean, nor open or list a folder named
+  in them: Python took every name and argument for ASCII. The agent now
+  starts with a UTF-8 locale the host has, and hands names on as bytes.
 - **A new list item at the end of a memo overlapped the one above.**
   Typing `3. ` (or `- `) on the last line with nothing after it drew
   its number over the item before: that row was laid out a hair tall.

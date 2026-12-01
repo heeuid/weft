@@ -3214,6 +3214,11 @@ impl App {
         // The matched part of each line gets the find background.
         let base = res["root"].as_str().unwrap_or("").replace('\\', "/");
         ui.label(RichText::new(format!("{} matches{}", hits.len(), if res["truncated"].as_bool().unwrap_or(false) { " (truncated)" } else { "" })).size(11.5).color(theme::text_dim()));
+        // How a remote host searched when not with ripgrep (slower, or
+        // why not with its grep).
+        if let Some(note) = res["note"].as_str() {
+            ui.label(RichText::new(note.to_string()).size(11.0).color(theme::text_faint()));
+        }
         // The active terminal can be sent to a result's folder when it is on
         // this host and waiting at a prompt (as in the Files tab).
         let cd_target = self.active_pane_id().filter(|id| self.panes.get(id).map(|p| p.host == host && p.term.at_prompt()).unwrap_or(false));

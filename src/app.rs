@@ -4378,16 +4378,19 @@ impl App {
             Pending::Grep => {
                 self.side.grep_busy = false;
                 if ok {
-                    // Glob and fuzzy: grep found the lines that may match;
-                    // each is matched here.
+                    // Every line a host found is matched here again, by
+                    // weft's own matcher: a host's rg, grep or Python only
+                    // narrows them down (glob and fuzzy: lines that may
+                    // match; text and regex: its own reading of them).
                     let mut r = r;
-                    if let (Some(m), Some(hits)) = (self.side.grep_matcher.clone().filter(|m| m.exact_on_grep()), r["hits"].as_array_mut()) {
+                    if let (Some(m), Some(hits)) = (self.side.grep_matcher.clone(), r["hits"].as_array_mut()) {
                         // A line as long as a host cuts it may go on past what
                         // came: kept (its end can't be told).
+                        let cut = if m.exact_on_grep() { 4000 } else { 400 };
                         hits.retain(|h| {
                             let t = h[2].as_str().unwrap_or("");
                             let t = t.strip_suffix('\r').unwrap_or(t);
-                            t.chars().count() >= 4000 || !m.find_in(t).is_empty()
+                            t.chars().count() >= cut || m.regex().map_or_else(|| !m.find_in(t).is_empty(), |re| re.is_match(t))
                         });
                         if hits.len() > GREP_SHOWN {
                             hits.truncate(GREP_SHOWN);
