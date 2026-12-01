@@ -668,7 +668,8 @@ fn files_show_hidden_from_the_eye_menu() {
 
 /// Typing in Files finds names under the folder: hidden ones only while
 /// hidden files are shown (the names found with them on were still found
-/// after they were turned off).
+/// after they were turned off), git-ignored ones only while those are
+/// (they were always found).
 #[test]
 fn files_search_follows_hidden_files() {
     let mut h = Harness::new(json!({"sidebar": true, "follow_cwd": false}));
@@ -682,6 +683,17 @@ fn files_search_follows_hidden_files() {
     h.command("hidden_files");
     assert!(!h.app.settings.show_hidden);
     assert!(h.wait_for(20.0, |h| !h.shows("worktrees") && h.shows("worktree-notes.txt")), "without: the hidden folder is not found");
+    // What git ignores: found only while git-ignored files are shown.
+    if !std::process::Command::new("git").arg("-C").arg(&root).args(["init", "-q"]).output().is_ok_and(|o| o.status.success()) {
+        return; // no git here
+    }
+    std::fs::write(root.join(".gitignore"), "worktree-build/\n").unwrap();
+    std::fs::create_dir_all(root.join("worktree-build")).unwrap();
+    h.app.settings.show_ignored = true;
+    h.app.find_index.clear();
+    assert!(h.wait_for(20.0, |h| h.shows("worktree-build")), "git-ignored shown: found");
+    h.app.settings.show_ignored = false;
+    assert!(h.wait_for(20.0, |h| !h.shows("worktree-build") && h.shows("worktree-notes.txt")), "not shown: not found");
 }
 
 /// A new memo takes typing at once, and its Save button writes it.

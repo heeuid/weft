@@ -1658,7 +1658,12 @@ fn local_op(req: &Value) -> Value {
             local_grep(&s("path"), &s("pattern"), flag("icase"), flag("regex"), flag("hidden"), exact.as_ref(), num("limit", 500), num("line_max", 400))
         }
         "git" => local_git(req),
-        "tree" => Ok(local_tree(&s("path"), req.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false), req.get("max").and_then(|v| v.as_u64()).unwrap_or(20000) as usize)),
+        "tree" => Ok(local_tree(
+            &s("path"),
+            req.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false),
+            req.get("ignored").and_then(|v| v.as_bool()).unwrap_or(true),
+            req.get("max").and_then(|v| v.as_u64()).unwrap_or(20000) as usize,
+        )),
         // File transfer: the same ops as agent.py (see there).
         "walk" => local_walk(&s("path")),
         "rchunk" => {
@@ -2002,33 +2007,67 @@ const TREE_SKIP: &[&str] = &[".git", "node_modules", "target", "__pycache__", ".
 /// depth: at the limit what is cut is the deepest, not a folder next to
 /// the root that a big one listed before it crowded out); a link to a
 /// folder is gone into (~/work → /mnt/…), each real folder once (a link
-/// back up goes nowhere).
-fn local_tree(root: &str, hidden: bool, limit: usize) -> Value {
+/// back up goes nowhere). Without `ignored`, what git ignores is left out
+/// (and not gone into), as Files lists it: asked of git once a depth for
+/// each repository (the root's, and any found under it), not a folder at
+/// a time.
+fn local_tree(root: &str, hidden: bool, ignored: bool, limit: usize) -> Value {
     let mut out = Vec::new();
-    let mut queue = std::collections::VecDeque::from([String::new()]);
     let mut seen = std::collections::HashSet::new();
     if let Ok(real) = std::fs::canonicalize(root) {
         seen.insert(real);
     }
-    while let Some(rel) = queue.pop_front() {
-        let dir = if rel.is_empty() { PathBuf::from(root) } else { Path::new(root).join(&rel) };
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if is_hidden(&e, &name, hidden) {
+    // (folder, the folder git is asked from: the root, or a repository
+    // found under it, its names given relative to that)
+    let mut level: Vec<(String, String)> = vec![(String::new(), String::new())];
+    while !level.is_empty() {
+        // (relative path, name, is dir, a link, git's folder)
+        let mut found: Vec<(String, String, bool, bool, String)> = Vec::new();
+        for (rel, base) in &level {
+            let dir = if rel.is_empty() { PathBuf::from(root) } else { Path::new(root).join(rel) };
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if is_hidden(&e, &name, hidden) {
+                    continue;
+                }
+                let link = e.file_type().map(|t| t.is_symlink()).unwrap_or(false);
+                let is_dir = if link { std::fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false) } else { e.file_type().map(|t| t.is_dir()).unwrap_or(false) };
+                let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+                found.push((r, name, is_dir, link, base.clone()));
+            }
+        }
+        let mut drop = std::collections::HashSet::new();
+        if !ignored {
+            let mut bases: Vec<&String> = found.iter().map(|f| &f.4).collect();
+            bases.sort();
+            bases.dedup();
+            for b in bases {
+                let under = |r: &str| if b.is_empty() { r.to_string() } else { r.strip_prefix(&format!("{b}/")).unwrap_or(r).to_string() };
+                let names: Vec<String> = found.iter().filter(|f| &f.4 == b).map(|f| under(&f.0)).collect();
+                let dir = if b.is_empty() { root.to_string() } else { format!("{root}/{b}") };
+                for n in git_ignored(&dir, &names) {
+                    drop.insert(if b.is_empty() { n } else { format!("{b}/{n}") });
+                }
+            }
+        }
+        let mut next = Vec::new();
+        for (r, name, is_dir, link, base) in found {
+            if drop.contains(&r) {
                 continue;
             }
-            let link = e.file_type().map(|t| t.is_symlink()).unwrap_or(false);
-            let is_dir = if link { std::fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false) } else { e.file_type().map(|t| t.is_dir()).unwrap_or(false) };
-            let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
             out.push(json!([r, is_dir]));
             if out.len() >= limit {
                 return json!({"root": root, "entries": out, "truncated": true});
             }
-            if is_dir && !TREE_SKIP.contains(&name.as_str()) && std::fs::canonicalize(e.path()).map(|p| seen.insert(p)).unwrap_or(!link) {
-                queue.push_back(r);
+            let path = Path::new(root).join(&r);
+            if is_dir && !TREE_SKIP.contains(&name.as_str()) && std::fs::canonicalize(&path).map(|p| seen.insert(p)).unwrap_or(!link) {
+                // A repository of its own: git asked from there for what is in it.
+                let base = if !ignored && path.join(".git").exists() { r.clone() } else { base };
+                next.push((r, base));
             }
         }
+        level = next;
     }
     json!({"root": root, "entries": out, "truncated": false})
 }
@@ -2837,6 +2876,46 @@ print(json.dumps(out))
             assert!(!v["truncated"].as_bool().unwrap() && n.len() < 100, "{who}: the link back up not gone round: {}", n.len());
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The file filter's names without what git ignores, as Files lists
+    /// them: under a folder that is no repository, each repository under
+    /// it by its own .gitignore (a nested one's too), an ignored folder
+    /// not gone into; local and agent.py alike.
+    #[test]
+    fn tree_can_leave_out_what_git_ignores() {
+        let git = |dir: &std::path::Path, args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().is_ok_and(|o| o.status.success());
+        let dir = std::env::temp_dir().join(format!("weft-tree-ignored-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        let inner = repo.join("lib").join("inner");
+        std::fs::create_dir_all(repo.join("out").join("deep")).unwrap();
+        std::fs::create_dir_all(&inner).unwrap();
+        if !git(&repo, &["init", "-q"]) || !git(&inner, &["init", "-q"]) {
+            return; // no git here
+        }
+        std::fs::write(repo.join(".gitignore"), "out/\n*.log\n").unwrap();
+        std::fs::write(inner.join(".gitignore"), "secret.txt\n").unwrap();
+        for f in ["repo/a.txt", "repo/x.log", "repo/out/deep/f.txt", "repo/lib/b.txt", "repo/lib/y.log", "repo/lib/inner/secret.txt", "repo/lib/inner/kept.txt", "loose.log"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let root = dir.display().to_string().replace('\\', "/");
+        let names = |v: &Value| {
+            let mut n: Vec<String> = v["entries"].as_array().unwrap().iter().map(|e| e[0].as_str().unwrap().to_string()).collect();
+            n.sort();
+            n
+        };
+        let want = ["loose.log", "repo", "repo/a.txt", "repo/lib", "repo/lib/b.txt", "repo/lib/inner", "repo/lib/inner/kept.txt"];
+        let kept = names(&local_op(&json!({"op": "tree", "path": root, "ignored": false})));
+        assert_eq!(kept, want, "local: git's ignores left out, the nested repository's by its own");
+        let all = names(&local_op(&json!({"op": "tree", "path": root})));
+        assert!(all.contains(&"repo/out/deep/f.txt".to_string()) && all.contains(&"repo/lib/inner/secret.txt".to_string()), "with them: everything {all:?}");
+        let src = concat!(env!("CARGO_MANIFEST_DIR"), "/../../remote/agent.py").replace('\\', "/");
+        let script = format!("import json,sys\nsrc=open(r'{src}',encoding='utf-8').read().split('\\ndef main')[0]\nexec(src)\nprint(json.dumps(op_tree({{'path': sys.argv[1], 'ignored': False}})))");
+        let out = std::process::Command::new(crate::pty::tests::python()).arg("-c").arg(&script).arg(&root).output().expect("python");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(names(&serde_json::from_slice(&out.stdout).unwrap()), want, "agent.py the same");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

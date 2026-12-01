@@ -1928,7 +1928,7 @@ pub enum Pending {
     Sys,
     Grep,
     Kill,
-    Tree { root: String, hidden: bool },
+    Tree { root: String, shown: (bool, bool) },
     Cwd { pane: usize },
     /// A file transfer's request (see transfer.rs).
     Xfer { t: u64, step: crate::transfer::Step },
@@ -2001,9 +2001,9 @@ pub struct FindIndex {
     pub truncated: bool,
     pub at: Instant,
     pub generation: u64,
-    /// Made with hidden files shown: another such list once they are
-    /// not (or are), not this one for a minute more.
-    pub hidden: bool,
+    /// Made with hidden files, git-ignored files shown: another such list
+    /// once that changes, not this one for a minute more.
+    pub shown: (bool, bool),
 }
 
 /// Things UI code asks the app to do once drawing is finished.
@@ -4404,7 +4404,7 @@ impl App {
                     self.toast(format!("search failed: {err}"), ToastKind::Error);
                 }
             }
-            Pending::Tree { root, hidden } => {
+            Pending::Tree { root, shown } => {
                 self.find_inflight.remove(&(host.to_string(), root.clone()));
                 if ok {
                     let mut entries: Vec<(String, bool)> = r["entries"]
@@ -4414,7 +4414,7 @@ impl App {
                     entries.sort();
                     let generation = self.find_index.values().map(|i| i.generation).max().unwrap_or(0) + 1;
                     let truncated = r["truncated"].as_bool().unwrap_or(false);
-                    self.find_index.insert((host.to_string(), root), FindIndex { entries, truncated, at: Instant::now(), generation, hidden });
+                    self.find_index.insert((host.to_string(), root), FindIndex { entries, truncated, at: Instant::now(), generation, shown });
                 } else {
                     self.toast(format!("file filter: {err}"), ToastKind::Error);
                 }

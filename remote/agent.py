@@ -710,37 +710,55 @@ def op_tree(req):
     # Every name under a folder, for the file panel filter (matching is local):
     # the nearest first, a folder at a time by depth (at the limit the deepest
     # is cut, not a folder next to the root a big one crowded out); a link to
-    # a folder gone into, each real folder once.
-    import collections
+    # a folder gone into, each real folder once. With "ignored": false what git
+    # ignores is left out (and not gone into), as op_list does: git asked once
+    # a depth for each repository (the root's, and any found under it).
     root = _path(req.get("path"))
     hidden = bool(req.get("hidden"))
+    ignored = req.get("ignored") is not False
     limit = int(req.get("max", 20000))
     out = []
-    queue = collections.deque([""])
     seen = {os.path.realpath(root)}
-    while queue:
-        rel = queue.popleft()
-        try:
-            it = os.scandir(os.path.join(root, rel) if rel else root)
-        except OSError:
-            continue
-        with it:
-            for e in it:
-                if not hidden and e.name.startswith("."):
-                    continue
-                try:
-                    isdir = e.is_dir()
-                except OSError:
-                    isdir = False
-                r = rel + "/" + e.name if rel else e.name
-                out.append([r, isdir])
-                if len(out) >= limit:
-                    return {"root": root, "entries": out, "truncated": True}
-                if isdir and e.name not in TREE_SKIP:
-                    real = os.path.realpath(e.path)
-                    if real not in seen:
-                        seen.add(real)
-                        queue.append(r)
+    # (folder, the folder git is asked from, names relative to it)
+    level = [("", "")]
+    while level:
+        found = []
+        for rel, base in level:
+            try:
+                it = os.scandir(os.path.join(root, rel) if rel else root)
+            except OSError:
+                continue
+            with it:
+                for e in it:
+                    if not hidden and e.name.startswith("."):
+                        continue
+                    try:
+                        isdir = e.is_dir()
+                    except OSError:
+                        isdir = False
+                    found.append((rel + "/" + e.name if rel else e.name, e.name, isdir, base))
+        drop = set()
+        if not ignored:
+            for b in sorted(set(f[3] for f in found)):
+                names = [f[0][len(b) + 1:] if b else f[0] for f in found if f[3] == b]
+                for n in _git_ignored(os.path.join(root, b) if b else root, names):
+                    drop.add(b + "/" + n if b else n)
+        nxt = []
+        for r, name, isdir, base in found:
+            if r in drop:
+                continue
+            out.append([r, isdir])
+            if len(out) >= limit:
+                return {"root": root, "entries": out, "truncated": True}
+            if isdir and name not in TREE_SKIP:
+                path = os.path.join(root, r)
+                real = os.path.realpath(path)
+                if real not in seen:
+                    seen.add(real)
+                    if not ignored and os.path.exists(os.path.join(path, ".git")):
+                        base = r
+                    nxt.append((r, base))
+        level = nxt
     return {"root": root, "entries": out, "truncated": False}
 
 

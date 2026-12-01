@@ -20,6 +20,11 @@ Fixed
   `.claude` or `.git` folder's names): the names found with them on
   were kept for a minute and used again. Now the search lists names
   again as hidden files are shown.
+- **Git-ignored files turned off were still found** by typing in Files
+  (a build folder's names, a `*.log`): the search always listed them.
+  Now it leaves out what git ignores as the file list does, each
+  repository under the folder by its own `.gitignore`, on remote hosts
+  too.
 
 ## 0.15.1
 
