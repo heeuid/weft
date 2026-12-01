@@ -25,6 +25,12 @@ Fixed
   Now it leaves out what git ignores as the file list does, each
   repository under the folder by its own `.gitignore`, on remote hosts
   too.
+- **Search in files is as fast as ripgrep.** It is ripgrep's own walk
+  and searcher now, on every core, and it leaves out what git ignores
+  (build output and the like) unless the new `ignored` box is ticked:
+  a whole workspace took 100 s the first time (0.9 s after), now 0.05 s.
+  A remote host searches with its `rg` when it has one; with `grep`,
+  lines of ignored files are left out by asking git.
 - **A new list item at the end of a memo overlapped the one above.**
   Typing `3. ` (or `- `) on the last line with nothing after it drew
   its number over the item before: that row was laid out a hair tall.

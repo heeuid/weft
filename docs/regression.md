@@ -355,6 +355,7 @@ What the numbers don't show:
 | Fuzzy / glob / regex | `find::tests::*`, `editfind::tests::*` |
 | Glob: text with no wildcard is found anywhere in the name (or a command); a pattern is the whole name | `find::tests::glob_without_a_wildcard_is_contained` |
 | Grep modes (local and agent) | `host::tests::local_grep_modes_and_hidden`, `local_grep_text_or_regex` |
+| Search leaves out what git ignores when asked (each repository by its own .gitignore, a nested one's too, an ignored folder not read), all of it when asked; local (ripgrep's walk) and agent.py with rg, grep and neither alike | `host::tests::grep_can_leave_out_what_git_ignores` |
 | Tree like the agent | `host::tests::tree_lists_names_like_the_agent` |
 | The filter's name list, nearest first: at the limit a folder next to the root is kept however big a deep one is; a link to a folder is gone into, a link back up not gone round; local and agent alike | `host::tests::tree_lists_the_nearest_first_and_through_links` |
 | Transfer ops; any host to any host; no overwrite | `host::tests::transfer_ops_copy_a_folder_in_chunks`, `transfer::tests::*` |

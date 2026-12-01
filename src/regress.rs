@@ -4515,6 +4515,7 @@ fn searches_open_as_they_were_last_set() {
     h.app.side.grep_mode = MatchMode::Regex;
     h.app.side.grep_icase = false;
     h.app.side.grep_hidden = true;
+    h.app.side.grep_ignored = true;
     h.frames(2);
     // The editor's find bar: glob, match case.
     let file = h.dir.join("a.txt");
@@ -4547,7 +4548,7 @@ fn searches_open_as_they_were_last_set() {
     // And after a restart.
     h.restart();
     let s = h.app.settings.search;
-    assert_eq!((h.app.side.grep_mode, h.app.side.grep_icase, h.app.side.grep_hidden), (MatchMode::Regex, false, true), "the Search panel: {s:?}");
+    assert_eq!((h.app.side.grep_mode, h.app.side.grep_icase, h.app.side.grep_hidden, h.app.side.grep_ignored), (MatchMode::Regex, false, true, true), "the Search panel: {s:?}");
     h.command("find");
     let pane = h.app.active_pane_id().unwrap();
     assert_eq!(h.app.panes[&pane].search.as_ref().map(|s| s.icase), Some(false), "find in the terminal, after a restart");

@@ -739,6 +739,8 @@ pub struct SearchModes {
     pub files_mode: crate::editfind::MatchMode,
     pub files_icase: bool,
     pub files_hidden: bool,
+    /// Search files git ignores too (off: left out, as ripgrep does).
+    pub files_ignored: bool,
     pub editor_mode: crate::editfind::MatchMode,
     pub editor_case: bool,
     pub terminal_icase: bool,
@@ -757,6 +759,7 @@ impl Default for SearchModes {
             files_mode: Default::default(),
             files_icase: true,
             files_hidden: false,
+            files_ignored: false,
             editor_mode: Default::default(),
             editor_case: false,
             terminal_icase: true,
@@ -1594,6 +1597,8 @@ pub struct SideState {
     pub grep_mode: crate::editfind::MatchMode,
     /// Search hidden files and folders too.
     pub grep_hidden: bool,
+    /// And files git ignores.
+    pub grep_ignored: bool,
     /// What the shown results were searched with (mode, query, ignore case), to mark them.
     pub grep_ran: Option<(crate::editfind::MatchMode, String, bool)>,
     /// The search's matcher, made once (its results decided and marked by it).
@@ -2347,6 +2352,7 @@ impl App {
                 grep_icase: searched.files_icase,
                 grep_mode: searched.files_mode,
                 grep_hidden: searched.files_hidden,
+                grep_ignored: searched.files_ignored,
                 grep_ran: None,
                 grep_matcher: None,
                 grep_busy: false,
@@ -4614,7 +4620,7 @@ impl App {
                     // "match").
                     let wide = m.exact_on_grep();
                     let req = json!({"op": "grep", "pattern": pattern, "path": root,
-                                     "icase": icase, "regex": regex, "hidden": self.side.grep_hidden,
+                                     "icase": icase, "regex": regex, "hidden": self.side.grep_hidden, "ignored": self.side.grep_ignored,
                                      "limit": GREP_SHOWN, "scan": if wide { GREP_SCAN } else { GREP_SHOWN }, "line_max": if wide { 4000 } else { 400 },
                                      "match": {"mode": mode, "query": self.side.grep_q, "case": !self.side.grep_icase}});
                     self.side.grep_matcher = Some(std::sync::Arc::new(m));

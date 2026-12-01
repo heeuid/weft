@@ -1532,12 +1532,17 @@ pub fn mtime_of(md: &std::fs::Metadata) -> f64 {
 /// never show, as in Explorer. Those are OS files and the compatibility links
 /// like "My Documents" that refuse to be listed.
 fn is_hidden(e: &std::fs::DirEntry, name: &str, show_hidden: bool) -> bool {
+    hidden_by(|| e.metadata().ok(), name, show_hidden)
+}
+
+/// `is_hidden`, the entry's metadata from `meta` (asked only on Windows).
+fn hidden_by(meta: impl FnOnce() -> Option<std::fs::Metadata>, name: &str, show_hidden: bool) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const HIDDEN: u32 = 0x2;
         const SYSTEM: u32 = 0x4;
-        let attrs = e.metadata().map(|m| m.file_attributes()).unwrap_or(0);
+        let attrs = meta().map(|m| m.file_attributes()).unwrap_or(0);
         if attrs & (HIDDEN | SYSTEM) == HIDDEN | SYSTEM {
             return true;
         }
@@ -1546,7 +1551,7 @@ fn is_hidden(e: &std::fs::DirEntry, name: &str, show_hidden: bool) -> bool {
         }
     }
     #[cfg(not(windows))]
-    let _ = e;
+    let _ = meta;
     !show_hidden && name.starts_with('.')
 }
 
@@ -1655,7 +1660,9 @@ fn local_op(req: &Value) -> Value {
                 let mode: crate::find::MatchMode = serde_json::from_value(m["mode"].clone()).ok()?;
                 crate::find::Matcher::build(mode, m["query"].as_str()?, crate::find::Target::Line, m["case"].as_bool()).ok()
             }).filter(|m| m.exact_on_grep());
-            local_grep(&s("path"), &s("pattern"), flag("icase"), flag("regex"), flag("hidden"), exact.as_ref(), num("limit", 500), num("line_max", 400))
+            // (Ignored files searched unless asked not to, as before.)
+            let ignored = req.get("ignored").and_then(|v| v.as_bool()).unwrap_or(true);
+            local_grep(&s("path"), &s("pattern"), flag("icase"), flag("regex"), flag("hidden"), ignored, exact.as_ref(), num("limit", 500), num("line_max", 400))
         }
         "git" => local_git(req),
         "tree" => Ok(local_tree(
@@ -2076,47 +2083,74 @@ fn local_tree(root: &str, hidden: bool, ignored: bool, limit: usize) -> Value {
 /// regular expression (the extended syntax the agent's `grep -E` takes).
 /// Lines under `root` that `pattern` finds (as grep -E), each decided by
 /// `exact` when given; `limit` of them, each at most `line_max` characters.
+/// ripgrep's own parts: its folder walk, on every core, leaving out what
+/// git ignores unless `ignored` (only in a repository, as git does), and its
+/// searcher (it searched all of a workspace's build output, one file after
+/// another, read whole: 100 s where ripgrep takes 0.2). The hits sorted by
+/// file and line, whichever thread found them.
 #[allow(clippy::too_many_arguments)]
-fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool, exact: Option<&crate::find::Matcher>, limit: usize, line_max: usize) -> Result<Value, String> {
+fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool, ignored: bool, exact: Option<&crate::find::Matcher>, limit: usize, line_max: usize) -> Result<Value, String> {
+    use grep_searcher::{BinaryDetection, SearcherBuilder, sinks::Bytes};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
     let pat = if regex { pattern.to_string() } else { regex::escape(pattern) };
-    let re = regex::RegexBuilder::new(&pat).case_insensitive(icase).build().map_err(|e| format!("bad regex: {e}"))?;
-    let mut hits = Vec::new();
-    let mut stack = vec![PathBuf::from(root)];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            let name = e.file_name().to_string_lossy().into_owned();
-            if !hidden && (name.starts_with('.') || is_hidden(&e, &name, false)) {
-                continue;
-            }
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() {
-                if ![".git", "node_modules", "target", "__pycache__"].contains(&name.as_str()) {
-                    stack.push(p);
-                }
-                continue;
-            }
-            if e.metadata().map(|m| m.len() > 2 * 1024 * 1024).unwrap_or(true) {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&p) else { continue };
-            if bytes.iter().take(4096).any(|&b| b == 0) {
-                continue;
-            }
-            let text = String::from_utf8_lossy(&bytes);
-            for (i, line) in text.lines().enumerate() {
-                if re.is_match(line) && exact.filter(|m| m.exact_on_grep()).is_none_or(|m| !m.find_in(line).is_empty()) {
-                    let t: String = line.chars().take(line_max).collect();
-                    hits.push(json!([p.display().to_string().replace('\\', "/"), i + 1, t]));
-                    if hits.len() >= limit {
-                        return Ok(json!({"root": root, "pattern": pattern, "hits": hits, "truncated": true}));
-                    }
-                }
-            }
+    // Lines as text.lines() gives them: no \r\n at the end.
+    let matcher = grep_regex::RegexMatcherBuilder::new().case_insensitive(icase).crlf(true).line_terminator(Some(b'\n')).build(&pat).map_err(|e| format!("bad regex: {e}"))?;
+    let mut walk = ignore::WalkBuilder::new(root);
+    walk.hidden(false).ignore(false).parents(!ignored).git_ignore(!ignored).git_global(!ignored).git_exclude(!ignored).follow_links(false);
+    walk.filter_entry(move |e| {
+        let name = e.file_name().to_string_lossy();
+        if e.depth() == 0 {
+            return true;
         }
-    }
-    Ok(json!({"root": root, "pattern": pattern, "hits": hits, "truncated": false}))
+        if e.file_type().is_some_and(|t| t.is_dir()) && [".git", "node_modules", "target", "__pycache__"].contains(&name.as_ref()) {
+            return false;
+        }
+        !hidden_by(|| e.metadata().ok(), &name, hidden)
+    });
+    let hits: Mutex<Vec<(String, u64, String)>> = Mutex::new(Vec::new());
+    let full = AtomicBool::new(false);
+    walk.build_parallel().run(|| {
+        let matcher = matcher.clone();
+        let (hits, full) = (&hits, &full);
+        let mut searcher = SearcherBuilder::new().binary_detection(BinaryDetection::quit(0)).line_number(true).build();
+        Box::new(move |e| {
+            if full.load(Ordering::Relaxed) {
+                return ignore::WalkState::Quit;
+            }
+            let Ok(e) = e else { return ignore::WalkState::Continue };
+            // A file, or a link to one.
+            if e.file_type().is_some_and(|t| t.is_dir()) || !e.path().is_file() {
+                return ignore::WalkState::Continue;
+            }
+            let path = e.path().display().to_string().replace('\\', "/");
+            let mut found = Vec::new();
+            let _ = searcher.search_path(&matcher, e.path(), Bytes(|n, line| {
+                let line = String::from_utf8_lossy(line);
+                let line = line.trim_end_matches(['\n', '\r']);
+                if exact.filter(|m| m.exact_on_grep()).is_none_or(|m| !m.find_in(line).is_empty()) {
+                    found.push((path.clone(), n, line.chars().take(line_max).collect()));
+                }
+                Ok(found.len() < limit)
+            }));
+            if found.is_empty() {
+                return ignore::WalkState::Continue;
+            }
+            let mut all = hits.lock().unwrap_or_else(|p| p.into_inner());
+            all.extend(found);
+            if all.len() >= limit {
+                full.store(true, Ordering::Relaxed);
+                return ignore::WalkState::Quit;
+            }
+            ignore::WalkState::Continue
+        })
+    });
+    let mut hits = hits.into_inner().unwrap_or_else(|p| p.into_inner());
+    hits.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    let truncated = hits.len() >= limit;
+    hits.truncate(limit);
+    let hits: Vec<Value> = hits.into_iter().map(|(p, n, t)| json!([p, n, t])).collect();
+    Ok(json!({"root": root, "pattern": pattern, "hits": hits, "truncated": truncated}))
 }
 
 #[cfg(test)]
@@ -2237,7 +2271,7 @@ XDG_DOWNLOAD_DIR=\"$HOME/다운로드\"
         let search = |mode: MatchMode, q: &str, icase: bool, hidden| -> Vec<String> {
             let m = Matcher::build(mode, q, Target::Line, Some(!icase)).unwrap();
             let (p, regex, icase) = m.grep();
-            let v = local_grep(&root, &p, icase, regex, hidden, Some(&m), 500, 400).unwrap();
+            let v = local_grep(&root, &p, icase, regex, hidden, true, Some(&m), 500, 400).unwrap();
             let mut l: Vec<String> = v["hits"].as_array().unwrap().iter().map(|h| h[2].as_str().unwrap().to_string()).collect();
             l.sort();
             l
@@ -2262,7 +2296,7 @@ XDG_DOWNLOAD_DIR=\"$HOME/다운로드\"
         std::fs::write(d.join("a.c"), "void Start(int x);\nStart here\nrestart(\n").unwrap();
         let root = d.display().to_string();
         let lines = |p: &str, icase, rx| -> Result<Vec<String>, String> {
-            let v = local_grep(&root, p, icase, rx, false, None, 500, 400)?;
+            let v = local_grep(&root, p, icase, rx, false, true, None, 500, 400)?;
             Ok(v["hits"].as_array().unwrap().iter().map(|h| h[2].as_str().unwrap().to_string()).collect())
         };
         assert_eq!(lines("Start(", false, false).unwrap(), ["void Start(int x);"], "text: ( is a character");
@@ -2915,6 +2949,62 @@ print(json.dumps(out))
         let out = std::process::Command::new(crate::pty::tests::python()).arg("-c").arg(&script).arg(&root).output().expect("python");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(names(&serde_json::from_slice(&out.stdout).unwrap()), want, "agent.py the same");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Search leaves out what git ignores when asked to, as Files does:
+    /// each repository under the folder by its own .gitignore (a nested
+    /// one's too), an ignored folder not read; asked to search it, all of
+    /// it. Local (ripgrep's walk) and agent.py with rg, with grep and with
+    /// neither alike.
+    #[test]
+    fn grep_can_leave_out_what_git_ignores() {
+        let git = |dir: &std::path::Path, args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().is_ok_and(|o| o.status.success());
+        let dir = std::env::temp_dir().join(format!("weft-grep-ignored-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        let inner = repo.join("lib").join("inner");
+        std::fs::create_dir_all(repo.join("out").join("deep")).unwrap();
+        std::fs::create_dir_all(&inner).unwrap();
+        if !git(&repo, &["init", "-q"]) || !git(&inner, &["init", "-q"]) {
+            return; // no git here
+        }
+        std::fs::write(repo.join(".gitignore"), "out/\n*.log\n").unwrap();
+        std::fs::write(inner.join(".gitignore"), "secret.txt\n").unwrap();
+        for f in ["repo/a.txt", "repo/x.log", "repo/out/deep/f.txt", "repo/lib/b.txt", "repo/lib/y.log", "repo/lib/inner/secret.txt", "repo/lib/inner/kept.txt", "loose.log"] {
+            std::fs::write(dir.join(f), "one\nthe needle\n").unwrap();
+        }
+        let root = dir.display().to_string().replace('\\', "/");
+        let files = |v: &Value| -> Vec<String> {
+            let mut n: Vec<String> = v["hits"].as_array().unwrap_or_else(|| panic!("{v}")).iter().map(|h| {
+                assert_eq!((h[1].as_u64(), h[2].as_str()), (Some(2), Some("the needle")), "{h}");
+                h[0].as_str().unwrap().replace('\\', "/").strip_prefix(&format!("{root}/")).unwrap_or_else(|| panic!("{h} under {root}")).to_string()
+            }).collect();
+            n.sort();
+            n
+        };
+        let want = ["loose.log", "repo/a.txt", "repo/lib/b.txt", "repo/lib/inner/kept.txt"];
+        let every = ["loose.log", "repo/a.txt", "repo/lib/b.txt", "repo/lib/inner/kept.txt", "repo/lib/inner/secret.txt", "repo/lib/y.log", "repo/out/deep/f.txt", "repo/x.log"];
+        assert_eq!(files(&local_op(&json!({"op": "grep", "path": root, "pattern": "needle", "ignored": false}))), want, "local");
+        assert_eq!(files(&local_op(&json!({"op": "grep", "path": root, "pattern": "needle", "ignored": true}))), every, "local, all of it");
+        assert_eq!(files(&local_op(&json!({"op": "grep", "path": root, "pattern": "needle"}))), every, "local, as before when not said");
+        let src = concat!(env!("CARGO_MANIFEST_DIR"), "/../../remote/agent.py").replace('\\', "/");
+        let have = |tool: &str| std::process::Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success());
+        // rg (if here), then grep (if here) kept from it, then neither.
+        let mut tried = 0;
+        for (blocked, runs) in [("", have("rg")), ("rg", have("grep")), ("rg grep", true)] {
+            if !runs {
+                continue;
+            }
+            tried += 1;
+            for (ignored, expect) in [(false, &want[..]), (true, &every[..])] {
+                let script = format!("import json,sys,shutil\nsrc=open(r'{src}',encoding='utf-8').read().split('\\ndef main')[0]\nexec(src)\nw=shutil.which\nshutil.which=lambda n,*a: None if n in sys.argv[2].split() else w(n,*a)\nprint(json.dumps(op_grep({{'path': sys.argv[1], 'pattern': 'needle', 'ignored': {}}})))", if ignored { "True" } else { "False" });
+                let out = std::process::Command::new(crate::pty::tests::python()).arg("-c").arg(&script).arg(&root).arg(blocked).output().expect("python");
+                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+                assert_eq!(files(&serde_json::from_slice(&out.stdout).unwrap()), expect, "agent.py without {blocked:?}, ignored {ignored}");
+            }
+        }
+        assert!(tried > 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

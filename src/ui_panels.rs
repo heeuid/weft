@@ -3197,9 +3197,10 @@ impl App {
             });
             ui.checkbox(&mut self.side.grep_icase, RichText::new("ignore case").size(12.0));
             ui.checkbox(&mut self.side.grep_hidden, RichText::new("hidden").size(12.0)).on_hover_text("also in hidden files and folders (names starting with .)");
+            ui.checkbox(&mut self.side.grep_ignored, RichText::new("ignored").size(12.0)).on_hover_text("also in files git ignores (.gitignore): build output and the like");
             // As set here, the Search panel opens next time (kept in settings).
             let s = &mut self.settings.search;
-            (s.files_mode, s.files_icase, s.files_hidden) = (self.side.grep_mode, self.side.grep_icase, self.side.grep_hidden);
+            (s.files_mode, s.files_icase, s.files_hidden, s.files_ignored) = (self.side.grep_mode, self.side.grep_icase, self.side.grep_hidden, self.side.grep_ignored);
             if ui.button("Search").clicked() {
                 self.actions.push(Action::Grep);
             }

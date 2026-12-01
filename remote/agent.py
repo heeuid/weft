@@ -547,16 +547,49 @@ def op_sys(req):
     return res
 
 
-def _grep_python(root, pattern, icase, hidden, limit, line_max=400):
+_GREP_SKIP = (".git", "node_modules", "target", "__pycache__")
+
+
+def _ignored_files(paths, known):
+    """Of `paths` (files), those git ignores, asked from each one's folder
+    (its own repository, a nested one too); `known` keeps the answers."""
+    by_dir = {}
+    for p in paths:
+        if p not in known:
+            by_dir.setdefault(os.path.dirname(p), []).append(p)
+    for d, ps in by_dir.items():
+        got = _git_ignored(d or ".", [os.path.basename(p) for p in ps])
+        for p in ps:
+            known[p] = os.path.basename(p) in got
+    return set(p for p in paths if known.get(p))
+
+
+def _grep_python(root, pattern, icase, hidden, limit, line_max=400, ignored=True):
     """grep -rnIE in Python, where there is no grep (a Windows host): the
     same folders left out, binary files skipped, the pattern as Python's re
-    reads it (the extended syntax grep -E has, near enough)."""
+    reads it (the extended syntax grep -E has, near enough); what git
+    ignores too unless `ignored`."""
     import re
     rx = re.compile(pattern, re.IGNORECASE if icase else 0)
-    skip = {".git", "node_modules", "target"}
     hits = []
+    # Folders in a repository: git asked what in them it ignores.
+    in_repo = {}
+    if not ignored:
+        try:
+            in_repo[root] = subprocess.run(["git", "-C", root, "rev-parse", "--is-inside-work-tree"], stdout=subprocess.PIPE,
+                                           stderr=subprocess.DEVNULL, timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            in_repo[root] = False
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in skip and (hidden or not d.startswith(".")))
+        dirnames[:] = sorted(d for d in dirnames if d not in _GREP_SKIP and (hidden or not d.startswith(".")))
+        if not ignored:
+            repo = in_repo.get(dirpath, False) or os.path.exists(os.path.join(dirpath, ".git"))
+            if repo:
+                drop = _git_ignored(dirpath, dirnames + filenames)
+                dirnames[:] = [d for d in dirnames if d not in drop]
+                filenames = [f for f in filenames if f not in drop]
+            for d in dirnames:
+                in_repo[os.path.join(dirpath, d)] = repo
         for name in sorted(filenames):
             if not hidden and name.startswith("."):
                 continue
@@ -576,6 +609,39 @@ def _grep_python(root, pattern, icase, hidden, limit, line_max=400):
     return hits
 
 
+def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max):
+    """ripgrep, where the host has it: every core, and what git ignores
+    left out by ripgrep itself (not read at all)."""
+    cmd = [rg, "--no-config", "--no-heading", "--with-filename", "--line-number", "--null", "--color", "never",
+           "--no-ignore-dot", "-g", "!{" + ",".join(_GREP_SKIP) + "}/"]
+    if icase:
+        cmd.append("-i")
+    if hidden:
+        cmd.append("--hidden")
+    if ignored:
+        cmd.append("--no-ignore")
+    cmd += ["-e", pattern, "--", root]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    hits = []
+    for raw in proc.stdout:
+        path, _, rest = raw.partition(b"\0")
+        num, _, text = rest.partition(b":")
+        if num.isdigit():
+            hits.append([path.decode("utf-8", "replace"), int(num), text.decode("utf-8", "replace").rstrip("\n").rstrip("\r")[:line_max]])
+        if len(hits) >= limit:
+            proc.kill()
+            break
+    err = proc.stderr.read().decode("utf-8", "replace").strip()
+    proc.wait()
+    # As grep: 0 found, 1 none, 2 trouble (a bad pattern; unreadable files
+    # alongside hits).
+    if proc.returncode not in (0, 1) and not hits:
+        raise ValueError(err.splitlines()[0] if err else "rg failed")
+    # Found on every core, in no order: by file and line.
+    hits.sort(key=lambda h: (h[0], h[1]))
+    return hits
+
+
 def op_grep(req):
     pattern = req["pattern"]
     root = _path(req.get("path"))
@@ -583,15 +649,22 @@ def op_grep(req):
     # ("scan"), weft deciding which of them match.
     limit = int(req.get("scan", req.get("limit", 500)))
     line_max = int(req.get("line_max", 400))
+    # What git ignores is searched unless asked not to (as before).
+    ignored = req.get("ignored") is not False
+    hidden = bool(req.get("hidden"))
     if not req.get("regex"):
         literal = "".join("\\" + c if c in ".[]()*+?{}|^$\\" else c for c in pattern)
     else:
         literal = pattern
     import shutil
-    if not shutil.which("grep"):
-        hits = _grep_python(root, literal, bool(req.get("icase")), bool(req.get("hidden")), limit, line_max)
+    rg = shutil.which("rg")
+    if rg:
+        hits = _grep_rg(rg, root, literal, bool(req.get("icase")), hidden, ignored, limit, line_max)
         return {"root": root, "pattern": literal, "hits": hits, "truncated": len(hits) >= limit}
-    cmd = ["grep", "-rnIH", "--exclude-dir=.git", "--exclude-dir=node_modules", "--exclude-dir=target"]
+    if not shutil.which("grep"):
+        hits = _grep_python(root, literal, bool(req.get("icase")), hidden, limit, line_max, ignored)
+        return {"root": root, "pattern": literal, "hits": hits, "truncated": len(hits) >= limit}
+    cmd = ["grep", "-rnIH"] + ["--exclude-dir=" + d for d in _GREP_SKIP]
     if req.get("icase"):
         cmd.append("-i")
     # Always extended syntax (-E: ( | + ? are operators, \( a bracket); text
@@ -600,7 +673,7 @@ def op_grep(req):
         pattern = "".join("\\" + c if c in ".[]()*+?{}|^$\\" else c for c in pattern)
     cmd += ["-E", "-e", pattern]
     cwd = None
-    if req.get("hidden"):
+    if hidden:
         cmd.append(root)
     else:
         # Skip names starting with a dot. grep applies --exclude-dir to the
@@ -615,15 +688,29 @@ def op_grep(req):
         cwd = root
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
     hits = []
+    # Lines of files git ignores are dropped, git asked for a batch of
+    # them at a time (grep itself still reads those files).
+    pending = []
+    known = {}
+
+    def flush():
+        drop = () if ignored else _ignored_files(set(h[0] for h in pending), known)
+        hits.extend(h for h in pending if h[0] not in drop)
+        del pending[:]
+
     for raw in proc.stdout:
         line = raw.decode("utf-8", "replace").rstrip("\n").rstrip("\r")
         path, _, rest = line.partition(":")
         num, _, text = rest.partition(":")
         if num.isdigit():
-            hits.append([os.path.join(root, path) if cwd else path, int(num), text[:line_max]])
+            pending.append([os.path.join(root, path) if cwd else path, int(num), text[:line_max]])
+        if len(hits) + len(pending) >= limit or len(pending) >= 200:
+            flush()
         if len(hits) >= limit:
             proc.kill()
             break
+    flush()
+    del hits[limit:]
     err = proc.stderr.read().decode("utf-8", "replace").strip()
     proc.wait()
     # 0 found, 1 none; 2 is trouble such as a bad pattern (unreadable files
@@ -632,7 +719,7 @@ def op_grep(req):
         # A grep without these options (not GNU's or a BSD's): text as typed
         # is searched here instead.
         if not req.get("regex"):
-            hits = _grep_python(root, literal, bool(req.get("icase")), bool(req.get("hidden")), limit, line_max)
+            hits = _grep_python(root, literal, bool(req.get("icase")), hidden, limit, line_max, ignored)
             return {"root": root, "pattern": literal, "hits": hits, "truncated": len(hits) >= limit}
         raise ValueError(err.splitlines()[0] if err else "grep failed")
     return {"root": root, "pattern": pattern, "hits": hits, "truncated": len(hits) >= limit}
