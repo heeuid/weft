@@ -3387,13 +3387,17 @@ impl App {
     /// The filter's matches under the root (instead of the tree while typing).
     fn ui_find_results(&mut self, ui: &mut Ui, host: &str, root: &str, open_first: bool) {
         let key = (host.to_string(), root.to_string());
-        let stale = self.find_index.get(&key).map(|i| i.at.elapsed() > Duration::from_secs(60)).unwrap_or(true);
+        // The names as hidden files are shown now (made the other way,
+        // hidden files were still found after they were turned off).
+        let hidden = self.settings.show_hidden;
+        let index = self.find_index.get(&key).filter(|i| i.hidden == hidden);
+        let stale = index.map(|i| i.at.elapsed() > Duration::from_secs(60)).unwrap_or(true);
         if stale && !self.find_inflight.contains(&key) {
             self.find_inflight.insert(key.clone());
-            let req = serde_json::json!({"op": "tree", "path": root, "hidden": self.settings.show_hidden, "max": 20000});
-            self.request(host, req, Pending::Tree { root: root.to_string() });
+            let req = serde_json::json!({"op": "tree", "path": root, "hidden": hidden, "max": 20000});
+            self.request(host, req, Pending::Tree { root: root.to_string(), hidden });
         }
-        let Some(index) = self.find_index.get(&key) else {
+        let Some(index) = self.find_index.get(&key).filter(|i| i.hidden == hidden) else {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(RichText::new("indexing names under this folder\u{2026}").size(12.0).color(theme::text_faint()));

@@ -666,6 +666,24 @@ fn files_show_hidden_from_the_eye_menu() {
     assert!(h.wait_for(20.0, |h| !h.has(".secret") && h.has("seen.txt")), "and hidden again");
 }
 
+/// Typing in Files finds names under the folder: hidden ones only while
+/// hidden files are shown (the names found with them on were still found
+/// after they were turned off).
+#[test]
+fn files_search_follows_hidden_files() {
+    let mut h = Harness::new(json!({"sidebar": true, "follow_cwd": false}));
+    let (root, _) = files_on(&mut h, &["seen.txt"]);
+    std::fs::create_dir_all(root.join(".claude").join("worktrees")).unwrap();
+    std::fs::write(root.join("sub").join("worktree-notes.txt"), "x").unwrap();
+    h.command("hidden_files");
+    assert!(h.app.settings.show_hidden);
+    h.app.side.filter = "worktr".into();
+    assert!(h.wait_for(20.0, |h| h.shows("worktrees") && h.shows("worktree-notes.txt")), "with hidden files: both found");
+    h.command("hidden_files");
+    assert!(!h.app.settings.show_hidden);
+    assert!(h.wait_for(20.0, |h| !h.shows("worktrees") && h.shows("worktree-notes.txt")), "without: the hidden folder is not found");
+}
+
 /// A new memo takes typing at once, and its Save button writes it.
 #[test]
 fn a_memo_is_typed_and_saved() {

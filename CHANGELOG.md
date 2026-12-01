@@ -15,6 +15,12 @@ Added
   taking the first, × or a middle click closes one, a right click has
   the tab's close menu.
 
+Fixed
+- **Hidden files turned off were still found** by typing in Files (a
+  `.claude` or `.git` folder's names): the names found with them on
+  were kept for a minute and used again. Now the search lists names
+  again as hidden files are shown.
+
 ## 0.15.1
 
 Fixed
