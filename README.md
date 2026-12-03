@@ -159,6 +159,16 @@ TUI 그리드(날실) 사이에 GUI(씨실)를 엮어 넣은 터미널. Rust (`e
 - PDF는 페이지가 세로로 이어져 보입니다(hayro, 순수 Rust). 보이는 페이지만 백그라운드에서 그리고, 확대하면 그 크기로 다시 그립니다.
   이미지·PDF는 64MB까지 읽습니다(원격도 에이전트가 메모리로만 전달).
 
+## 언어 서버 (LSP, 에디터)
+
+파일을 열면 그 언어의 언어 서버를 프로젝트 폴더(`Cargo.toml`, `pyproject.toml`, `go.mod` … 가 있는 가장 가까운 위쪽 폴더, 없으면 `.git`, 그것도 없으면 파일의 폴더)에서 띄웁니다. 파일이 있는 호스트에서 돌고, 원격이면 에이전트가 그 호스트에서 띄워 weft의 연결로 주고받습니다(원격에 아무것도 저장하지 않음). weft는 서버를 설치하지 않습니다: PATH, 로그인 셸의 PATH, 흔한 설치 폴더(`~/.cargo/bin`, `~/go/bin`, `~/.local/bin`, npm 폴더, Homebrew …)에서 찾습니다.
+
+- **아는 언어와 서버**: Rust(rust-analyzer), Python(pyright → basedpyright → pylsp → jedi-language-server, 먼저 찾은 것), C/C++(clangd), Go(gopls), TypeScript/JavaScript(typescript-language-server), Shell(bash-language-server), Lua, Zig(zls), Java(jdtls), Ruby(ruby-lsp, solargraph), Haskell, OCaml, JSON, YAML, TOML(taplo), Markdown(marksman).
+- **인자**: 서버는 표준 입출력으로 LSP를 주고받아야 하고, 각 서버를 그렇게 띄우는 인자(`--stdio`, `start`, `server`, 원래 그런 서버는 없음)를 weft가 압니다. 따로 줄 필요는 없고, 서버 자체 옵션을 쓰거나 weft가 모르는 서버를 쓸 때만 바꿉니다.
+- **에디터에서**: 문제는 글자 아래 물결선(오류 빨강, 경고 주황), 툴바에 서버 이름과 `✖ 오류 ⚠ 경고` 수(누르면 다음 문제, `F8` / `Shift+F8`). 단어 위에 마우스를 잠깐 두면 문제와 서버의 설명. `F12`·`Ctrl+클릭` 정의로 이동, `Shift+F12` 참조를 Search 탭에 줄과 함께. 툴바의 서버 이름 메뉴에 같은 동작과 다시 시작.
+- **설정 → Language servers**: 켜고 끄기(전체, 언어별, 호스트별), 언어마다 프로그램·인자·서버 설정(JSON, 서버 문서의 이름 그대로)을 모든 호스트나 한 호스트에만, `--help`로 서버가 받는 옵션 보기(이 PC), 돌고 있는 서버의 상태·실제 명령 줄·서버가 남긴 말(stderr, 로그), 다시 시작 / 멈춤. 서버를 못 찾으면 설치 방법을, 시작 요청에 20초 동안 답이 없으면 인자를 확인하라고 알려 줍니다.
+- 편집한 내용은 저장하지 않아도 서버에 전체 텍스트로 보냅니다(0.25초 간격). 서버는 마지막 파일을 닫고 1분 뒤에 멈춥니다.
+
 ## 화면 구성
 
 ```
@@ -328,6 +338,9 @@ Windows에서 OpenGL로 그리면 절전·잠금을 몇 번 거친 뒤 다시 �
 | `Ctrl+= / Ctrl+-` | 글꼴 크기 |
 | `Ctrl+S` | (에디터) 저장 |
 | 우클릭 (터미널) | 선택한 것이 있으면 복사, 없으면 붙여넣기(Windows Terminal·PuTTY처럼, Windows 기본). `Shift+우클릭`은 메뉴(복사·붙여넣기·분할…). macOS·Linux 기본은 메뉴. 설정 → Terminal → Right click |
+| `F12` / `Ctrl+클릭` | (에디터) 정의로 이동 (언어 서버) |
+| `Shift+F12` | (에디터) 참조 찾기: Search 탭에 (언어 서버) |
+| `F8` / `Shift+F8` | (에디터) 다음 / 이전 문제 (언어 서버) |
 | `Ctrl+F` / `Ctrl+H` | (에디터) 찾기 / 바꾸기: `text` / `fuzzy` / `glob` / `regex`(아래 "찾는 방식", 줄 단위; 바꾸기는 text와 regex만, 바꿀 말에 `$1`), 대소문자(`Aa`), 일치마다 배경·현재 위치는 진하게, 바꾸기는 `Ctrl+Z`로 되돌림, `Enter`·`F3` 다음, `Shift+Enter`·`Shift+F3` 이전, `Replace`(하나) / `All`(전부), `Esc` 닫기 |
 
 ## 디자인

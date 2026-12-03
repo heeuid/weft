@@ -741,6 +741,9 @@ pub struct Settings {
     /// The help's language: "ko", "en", or "" for the system's.
     #[serde(default)]
     pub help_language: String,
+    /// Language servers for the editor (crate::lsp_app).
+    #[serde(default)]
+    pub lsp: crate::lsp_app::LspSettings,
     /// As weft starts, the windows left open when weft last closed (all at
     /// once: shut down, crashed): "all" of them, the "last" one, or "none".
     #[serde(default = "d_restore")]
@@ -847,7 +850,7 @@ impl Default for Settings {
                 },
             });
         }
-        Settings { font_size: d_font(), ui_scale: 1.0, profiles, sidebar: true, layout: Layout::default(), show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), session: Vec::new(), side_tabs: Default::default(), open: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, right_click: d_right_click(), console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), restore_windows: d_restore() }
+        Settings { font_size: d_font(), ui_scale: 1.0, profiles, sidebar: true, layout: Layout::default(), show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), session: Vec::new(), side_tabs: Default::default(), open: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, right_click: d_right_click(), console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), lsp: Default::default(), restore_windows: d_restore() }
     }
 }
 
@@ -1974,6 +1977,8 @@ pub enum Pending {
     /// A file operation asked from Files (fileops.rs): what to say when it
     /// is done, the folders to list again, and what was renamed to what.
     FileOp { done: String, refresh: Vec<String>, renamed: Option<(String, String)> },
+    /// A language server's request of the agent (crate::lsp_app).
+    Lsp(crate::lsp_app::Asked),
 }
 
 /// Which tabs a tab's context menu closes, relative to that tab.
@@ -2098,6 +2103,8 @@ pub struct App {
     pub inflight: HashSet<(String, String)>,
     pub side: SideState,
     pub editor: EditorState,
+    /// The editor's language servers (crate::lsp_app).
+    pub lsp: crate::lsp_app::Lsp,
     pub sys: HashMap<String, Value>,
     sys_at: HashMap<String, Instant>,
     pub history: HashMap<String, Vec<String>>,
@@ -2403,6 +2410,7 @@ impl App {
                 band: None,
             },
             editor: EditorState { files: Vec::new(), active: 0, visible: false, find: None, select: None },
+            lsp: Default::default(),
             sys: HashMap::new(),
             sys_at: HashMap::new(),
             history: HashMap::new(),
@@ -2863,7 +2871,7 @@ impl App {
         Profile::ssh(name)
     }
 
-    fn wake(&self) -> impl Fn() + Send + Clone + 'static {
+    pub(crate) fn wake(&self) -> impl Fn() + Send + Clone + 'static {
         let ctx = self.ctx.clone();
         move || ctx.request_repaint()
     }
@@ -3399,7 +3407,11 @@ impl App {
 
     pub fn open_file(&mut self, host: &str, path: &str, line: usize) {
         self.editor.visible = true;
-        if let Some(i) = self.editor.files.iter().position(|f| f.host == host && f.path == path) {
+        // (On a Windows drive a file is the same whatever its case or
+        // slashes; not on a share as \\wsl$, Linux's.)
+        let drive = self.host_windows(host) && path.as_bytes().get(1) == Some(&b':');
+        let same = |p: &str| p == path || drive && p.replace('\\', "/").eq_ignore_ascii_case(&path.replace('\\', "/"));
+        if let Some(i) = self.editor.files.iter().position(|f| f.host == host && same(&f.path)) {
             self.editor.active = i;
             self.editor.files[i].goto = Some(line.max(1));
             return;
@@ -4050,11 +4062,16 @@ impl App {
             self.handle_term_event(id, e);
         }
 
+        self.lsp_tick();
         let hosts: Vec<String> = self.conns.keys().cloned().collect();
         for h in hosts {
             let resps = self.conns.get_mut(&h).map(|c| c.poll()).unwrap_or_default();
             for r in resps {
-                self.handle_response(&h, r);
+                if r["event"] == "lsp" {
+                    self.lsp_remote_event(&h, r);
+                } else {
+                    self.handle_response(&h, r);
+                }
             }
             // An agent that is gone answers nothing more: what was still
             // waiting for it fails now, instead of waiting for good (a file
@@ -4281,6 +4298,7 @@ impl App {
                 }
             }
             Pending::DiffDoc { id, asking } => self.on_diff(id, asking, ok, &r, err),
+            Pending::Lsp(asked) => self.on_lsp_reply(host, asked, ok, &r, err),
             Pending::GitLog { top, asking } => self.on_git_log(host, top, asking, ok, &r, err),
             Pending::GitRefs { top, asking } => self.on_git_refs(host, top, asking, ok, &r),
             Pending::GitLastMessage { top } => self.on_git_last_message(host, top, ok, &r),
@@ -4392,6 +4410,7 @@ impl App {
                     if same {
                         f.saved_at = Some(Instant::now());
                     }
+                    self.lsp_saved(host, &path);
                 }
             }
             Pending::Complete { pane } => {

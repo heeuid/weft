@@ -562,6 +562,20 @@ impl Tree {
         }
     }
 
+    /// `pid`'s tree as `of`, also ended when weft is (on Windows its job
+    /// kills what is in it once weft's handle to it closes): for helpers
+    /// only weft uses, as language servers.
+    pub fn owned(pid: u32) -> Tree {
+        let t = Tree::of(pid);
+        #[cfg(windows)]
+        {
+            if t.job != 0 {
+                kill_on_close(t.job);
+            }
+        }
+        t
+    }
+
     /// End it all. False: nothing was asked to end (no job and no tree
     /// found, or no group of its own), and the process itself is the
     /// caller's to end.
@@ -587,9 +601,22 @@ impl Drop for Tree {
     fn drop(&mut self) {
         if self.job != 0 {
             // SAFETY: closed once; the processes in it go on (no kill on
-            // close: they are ended by `kill` only).
+            // close: they are ended by `kill` only), but an `owned` one's.
             unsafe { windows_sys::Win32::Foundation::CloseHandle(self.job as _) };
         }
+    }
+}
+
+/// A job whose processes end when its last handle closes.
+#[cfg(windows)]
+fn kill_on_close(job: isize) {
+    use windows_sys::Win32::System::JobObjects::{JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+    // SAFETY: a plain struct, zeroed then given its one flag, for a job
+    // handle of ours.
+    unsafe {
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job as _, JobObjectExtendedLimitInformation, &info as *const _ as *const _, std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
     }
 }
 

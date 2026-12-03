@@ -15,6 +15,23 @@ Added
   Terminal → Right click switches either way. The menu has Paste too.
   A paste this way is as any other: asked first when it would run line
   by line, bracketed when the program takes it so.
+- **Language servers in the editor.** Opening a file starts its
+  language's server (rust-analyzer, pyright, clangd, gopls,
+  typescript-language-server and a dozen more) in its project's folder,
+  on the host the file is on: a remote host's runs there, started by
+  weft's agent and talked to over weft's own connection. weft installs
+  none: each is found on PATH, the login shell's PATH and the usual
+  install folders, with the arguments that make it talk on its standard
+  input and output. Problems are underlined as you type, with their
+  count in the toolbar (F8 the next); resting the pointer on a word
+  shows them and what the server says of it; F12 or Ctrl+click goes to
+  a definition, Shift+F12 lists references in Search with their lines.
+  Settings → Language servers turns them on or off (all, per language,
+  per host), sets a language's program, arguments and settings (for all
+  hosts or one), shows a program's --help, and lists the servers
+  running with their command line, what they said, Restart and Stop. A
+  server not found says how to get one; one that does not answer says
+  to check its arguments.
 - **Every terminal tab in a list.** With more tabs than fit, the count
   on the tab bar (`12 tabs ▾`) opens a list of them all, as the
   editor's Tabs list: a click switches to a tab and brings it into

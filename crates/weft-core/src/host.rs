@@ -15,8 +15,9 @@ use serde_json::{json, Value};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Child, Command, Stdio};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -1045,13 +1046,18 @@ enum AgentMsg {
     Line(Value),
     Stderr(String),
     Exit,
+    /// A request its writer could not send (the pipe closed), and why.
+    Unsent(u64, String),
 }
 
 enum Backend {
     /// Served by a thread of ours: listing a big folder, a search or a slow
     /// disk never holds up a frame.
     Local { tx: Sender<Value>, rx: Receiver<Value> },
-    Remote { stdin: Option<ChildStdin>, rx: Receiver<AgentMsg>, child: Child, tree: crate::pty::Tree },
+    /// Requests are written by a thread of its own: a big one (a file
+    /// saved, a language server's text) over a slow link never holds up a
+    /// frame.
+    Remote { stdin: Option<Sender<(u64, String)>>, queued: Arc<AtomicUsize>, rx: Receiver<AgentMsg>, child: Child, tree: crate::pty::Tree },
     Dead,
 }
 
@@ -1067,6 +1073,9 @@ pub struct Conn {
     stderr_tail: String,
     /// Failures for requests that could not even be sent; delivered by `poll`.
     backend_failures: Vec<Value>,
+    /// Requests sent to a remote agent and not answered yet: answered as
+    /// failed if it ends first (a save waits for its answer).
+    waiting: HashSet<u64>,
     /// The Pythons its agent tries (settings "remote_python"; none: the
     /// process's list, set_pythons).
     pub pythons: Option<Vec<String>>,
@@ -1090,6 +1099,7 @@ impl Conn {
             backend: Backend::Dead,
             stderr_tail: String::new(),
             backend_failures: Vec::new(),
+            waiting: HashSet::new(),
         };
         conn.connect(wake, password);
         conn
@@ -1099,6 +1109,7 @@ impl Conn {
     /// it; `None`: keys / ssh-agent only, never prompt.
     pub fn connect(&mut self, wake: impl Fn() + Send + Clone + 'static, password: Option<String>) {
         self.stderr_tail.clear();
+        self.unanswered("agent restarted");
         // A shell weft does not know: the agent cannot start there.
         if self.profile.remote_shell() == RemoteShell::Other {
             self.write_log(&format!("no agent: {UNSUPPORTED_SHELL}"));
@@ -1206,9 +1217,11 @@ impl Conn {
                     self.backend_failures.push(json!({"id": id, "ok": false, "error": "local backend stopped"}));
                 }
             }
-            Backend::Remote { stdin: Some(stdin), .. } => {
-                if stdin.write_all(line.as_bytes()).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush()).is_err()
-                {
+            Backend::Remote { stdin: Some(stdin), queued, .. } => {
+                queued.fetch_add(line.len(), Ordering::Relaxed);
+                self.waiting.insert(id);
+                if stdin.send((id, line)).is_err() {
+                    self.waiting.remove(&id);
                     self.status = ConnStatus::Failed("agent pipe closed".into());
                     // Whoever asked gets an answer (a save waits for one).
                     self.backend_failures.push(json!({"id": id, "ok": false, "error": "agent offline: its pipe closed"}));
@@ -1223,6 +1236,24 @@ impl Conn {
             }
         }
         id
+    }
+
+    /// Bytes of requests not yet written to a remote agent (a slow link):
+    /// what can wait (a language server's text) waits while it is large.
+    pub fn backlog(&self) -> usize {
+        match &self.backend {
+            Backend::Remote { queued, .. } => queued.load(Ordering::Relaxed),
+            _ => 0,
+        }
+    }
+
+    /// Every request still waiting answered as failed (its agent ended).
+    fn unanswered(&mut self, why: &str) {
+        let mut ids: Vec<u64> = self.waiting.drain().collect();
+        ids.sort_unstable();
+        for id in ids {
+            self.backend_failures.push(json!({"id": id, "ok": false, "error": format!("agent offline: {why}")}));
+        }
     }
 
     /// Responses that arrived since the last call.
@@ -1241,6 +1272,9 @@ impl Conn {
                                 self.status = ConnStatus::Ready;
                                 self.info = v;
                             } else {
+                                if let Some(id) = v.get("id").and_then(Value::as_u64) {
+                                    self.waiting.remove(&id);
+                                }
                                 out.push(v);
                             }
                         }
@@ -1253,6 +1287,12 @@ impl Conn {
                             }
                         }
                         AgentMsg::Exit => exited = true,
+                        AgentMsg::Unsent(id, e) => {
+                            self.waiting.remove(&id);
+                            logs.push(format!("not sent ({e}): request {id}"));
+                            self.status = ConnStatus::Failed("agent pipe closed".into());
+                            out.push(json!({"id": id, "ok": false, "error": "agent offline: its pipe closed"}));
+                        }
                     }
                 }
             }
@@ -1264,8 +1304,10 @@ impl Conn {
         if exited {
             let reason = if self.stderr_tail.is_empty() { "agent exited".to_string() } else { self.stderr_tail.clone() };
             self.write_log(&format!("agent exited: {reason}"));
-            self.status = ConnStatus::Failed(reason);
+            self.status = ConnStatus::Failed(reason.clone());
             self.backend = Backend::Dead;
+            self.unanswered(&reason);
+            out.append(&mut self.backend_failures);
         }
         out
     }
@@ -1319,6 +1361,29 @@ fn spawn_agent(argv: &[String], env: &[(String, String)], wake: impl Fn() + Send
     let (tx, rx) = mpsc::channel();
     let tx2 = tx.clone();
     let wake2 = wake.clone();
+    // The writer: each request a line, in the order asked; once the pipe
+    // has closed, those still waiting are answered as unsent.
+    let (wtx, wrx) = mpsc::channel::<(u64, String)>();
+    let (tx3, wake3) = (tx.clone(), wake.clone());
+    let queued = Arc::new(AtomicUsize::new(0));
+    let queued2 = queued.clone();
+    thread::spawn(move || {
+        let mut stdin = stdin;
+        let mut failed: Option<String> = None;
+        for (id, line) in wrx {
+            let n = line.len();
+            if failed.is_none() {
+                if let Err(e) = stdin.write_all(line.as_bytes()).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush()) {
+                    failed = Some(e.to_string());
+                }
+            }
+            queued2.fetch_sub(n, Ordering::Relaxed);
+            if let Some(e) = &failed {
+                let _ = tx3.send(AgentMsg::Unsent(id, e.clone()));
+                wake3();
+            }
+        }
+    });
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
@@ -1339,7 +1404,7 @@ fn spawn_agent(argv: &[String], env: &[(String, String)], wake: impl Fn() + Send
             }
         }
     });
-    Ok(Backend::Remote { stdin: Some(stdin), rx, child, tree })
+    Ok(Backend::Remote { stdin: Some(wtx), queued, rx, child, tree })
 }
 
 // ---------------------------------------------------------------------------
@@ -4372,6 +4437,30 @@ mod loopback {
             ConnStatus::Failed(why) => assert!(why.contains("Permission denied") && !why.contains("Broken pipe"), "{why}"),
             s => panic!("{s:?}"),
         }
+        drop(c);
+        let _ = std::fs::remove_dir_all(&data.root);
+    }
+
+    /// Requests an agent took and never answered (it ended): each answered
+    /// as failed, so whoever waits (a save) is not left waiting.
+    #[test]
+    fn requests_an_agent_ended_on_are_answered() {
+        let Some(b) = bash() else { return };
+        let script = "exec 2>/dev/null; cat >/dev/null & sleep 2".to_string();
+        let prof = Profile { name: "mute".into(), kind: HostKind::Custom { pty: vec![b.clone(), "-c".into()], agent: vec![b, "-c".into(), script], shell: RemoteShell::Posix, plain: false } };
+        let data = DataDir { root: std::env::temp_dir().join(format!("weft-test-mute-{}", std::process::id())) };
+        let _ = std::fs::create_dir_all(data.root.join("logs"));
+        let mut c = Conn::open(prof, &data, || {}, None);
+        let ids = [c.request(json!({"op": "write_file", "path": "/x", "data": "y"})), c.request(json!({"op": "lsp_start", "sid": 1}))];
+        let mut got = Vec::new();
+        let end = Instant::now() + Duration::from_secs(20);
+        while got.len() < 2 && Instant::now() < end {
+            got.extend(c.poll());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(matches!(c.status, ConnStatus::Failed(_)), "{:?}", c.status);
+        let answered: Vec<(u64, bool)> = got.iter().filter_map(|v| Some((v["id"].as_u64()?, v["ok"].as_bool()?))).collect();
+        assert_eq!(answered, vec![(ids[0], false), (ids[1], false)], "{got:?}");
         drop(c);
         let _ = std::fs::remove_dir_all(&data.root);
     }

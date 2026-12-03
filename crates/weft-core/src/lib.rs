@@ -12,6 +12,7 @@ pub mod gitdiff;
 pub mod gitlog;
 pub mod gitrefs;
 pub mod host;
+pub mod lsp;
 pub mod pty;
 pub mod records;
 pub mod secret;

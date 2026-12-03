@@ -1094,13 +1094,267 @@ def op_cwd(req):
     raise OSError("cannot read the directory of process %d" % pid)
 
 
+# Language servers: started here, their messages passed to weft as events
+# ({"event": "lsp", "sid": ..., "msg"/"log"/"end": ...}), weft's written to
+# them in the order it sent them (lsp_send is taken on the main loop).
+_servers = {}
+_servers_lock = threading.Lock()
+_login_path = []
+# Servers asked to stop while still being started (each request runs on a
+# thread of its own): not left running once they are.
+_lsp_stopped = set()
+# A message longer than this is no message (weft's lsp::MAX_BODY).
+_LSP_MAX_BODY = 256 << 20
+
+
+def _lsp_login_path():
+    """The login shell's PATH (what the user's terminal has; ssh's command
+    runs in a shell that may not read their profile), once."""
+    if _login_path:
+        return _login_path[0]
+    found = ""
+    shell = os.environ.get("SHELL")
+    if os.name != "nt" and shell:
+        try:
+            p = subprocess.Popen([shell, "-l", "-c", "printf '\\n@weft-path@%s@\\n' \"$PATH\""], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+            try:
+                out = p.communicate(timeout=3)[0].decode("utf-8", "replace")
+                at = out.rfind("@weft-path@")
+                if at >= 0:
+                    found = out[at + 11:].split("@")[0]
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                p.wait()
+        except OSError:
+            pass
+    _login_path.append(found)
+    return found
+
+
+def _lsp_which(name):
+    """A server's program: a path as it is, a name on PATH, the login
+    shell's PATH, or the usual install folders."""
+    import shutil
+    name = os.path.expanduser(name)
+    if os.sep in name or "/" in name:
+        return name if os.path.isfile(name) else None
+    home = os.path.expanduser("~")
+    dirs = os.environ.get("PATH", "").split(os.pathsep) + _lsp_login_path().split(os.pathsep)
+    dirs += [os.path.join(home, d) for d in (".cargo/bin", ".local/bin", "go/bin", ".npm-global/bin", ".ghcup/bin", ".bun/bin")]
+    if os.name == "nt":
+        dirs.append(os.path.join(os.environ.get("APPDATA", ""), "npm"))
+    else:
+        dirs += ["/usr/local/bin", "/opt/homebrew/bin", "/opt/local/bin", "/snap/bin"]
+    return shutil.which(name, path=os.pathsep.join(d for d in dirs if d))
+
+
+def _lsp_kill(proc):
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _lsp_pump(sid, proc):
+    buf = bytearray()
+    why = "it ended"
+    while True:
+        try:
+            chunk = os.read(proc.stdout.fileno(), 65536)
+        except OSError as exc:
+            why = str(exc)
+            break
+        if not chunk:
+            break
+        buf += chunk
+        while True:
+            end = buf.find(b"\r\n\r\n")
+            if end < 0:
+                if len(buf) > 65536:
+                    send({"event": "lsp", "sid": sid, "bad": "no header in %d bytes" % len(buf)})
+                    del buf[:]
+                break
+            length = None
+            for line in buf[:end].split(b"\r\n"):
+                k, _, v = line.partition(b":")
+                if k.strip().lower() == b"content-length":
+                    try:
+                        length = int(v.strip())
+                    except ValueError:
+                        pass
+            if length is None or length < 0 or length > _LSP_MAX_BODY:
+                send({"event": "lsp", "sid": sid, "bad": "a header without a length: %r" % bytes(buf[:end][:200])})
+                del buf[:end + 4]
+                continue
+            if len(buf) < end + 4 + length:
+                break
+            body = bytes(buf[end + 4:end + 4 + length])
+            del buf[:end + 4 + length]
+            try:
+                send({"event": "lsp", "sid": sid, "msg": json.loads(body.decode("utf-8", "replace"))})
+            except ValueError as exc:
+                send({"event": "lsp", "sid": sid, "bad": "not JSON (%s): %r" % (exc, body[:200])})
+    code = proc.wait()
+    with _servers_lock:
+        if _servers.get(sid, (None,))[0] is proc:
+            del _servers[sid]
+    send({"event": "lsp", "sid": sid, "end": "%s (exit %s)" % (why, code)})
+
+
+def _lsp_errors(sid, proc):
+    for raw in iter(proc.stderr.readline, b""):
+        send({"event": "lsp", "sid": sid, "log": raw.decode("utf-8", "replace").rstrip("\r\n")})
+
+
+def _lsp_writer(proc, q):
+    while True:
+        data = q.get()
+        if data is None:
+            break
+        try:
+            proc.stdin.write(data)
+            proc.stdin.flush()
+        except (OSError, ValueError):
+            break
+    try:
+        proc.stdin.close()
+    except (OSError, ValueError):
+        pass
+
+
+def op_lsp_start(req):
+    """Start a server: the first of `cmds` found (each [program, args...]),
+    in `root`; its messages come as events with `sid`."""
+    import queue
+    sid = req["sid"]
+    with _servers_lock:
+        if sid in _lsp_stopped:
+            _lsp_stopped.discard(sid)
+            raise OSError("stopped before it started")
+    tried = []
+    for cmd in req["cmds"]:
+        prog = _lsp_which(cmd[0])
+        if prog:
+            break
+        tried.append(cmd[0])
+    else:
+        raise OSError("not found: %s" % ", ".join(tried))
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {"start_new_session": True}
+    proc = subprocess.Popen(_args([prog] + list(cmd[1:])), cwd=_args([_path(req.get("root"))])[0], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+    q = queue.Queue()
+    with _servers_lock:
+        stopped = sid in _lsp_stopped
+        _lsp_stopped.discard(sid)
+        old = _servers.pop(sid, None)
+        if not stopped:
+            _servers[sid] = (proc, q)
+    if stopped:
+        _lsp_kill(proc)
+        raise OSError("stopped before it started")
+    if old:
+        old[1].put(None)
+        _lsp_kill(old[0])
+    for fn, args in ((_lsp_writer, (proc, q)), (_lsp_pump, (sid, proc)), (_lsp_errors, (sid, proc))):
+        threading.Thread(target=fn, args=args, daemon=True).start()
+    return {"path": prog, "args": list(cmd[1:]), "pid": proc.pid}
+
+
+def lsp_send(req):
+    """Weft's message to a server, queued in the order it came (no answer:
+    a server gone says so by its end)."""
+    with _servers_lock:
+        srv = _servers.get(req.get("sid"))
+    if srv:
+        body = json.dumps(req.get("msg"), ensure_ascii=False).encode("utf-8")
+        srv[1].put(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+
+
+def _lsp_end(proc, q, wait):
+    q.put(None)
+    deadline = time.time() + wait
+    while time.time() < deadline and proc.poll() is None:
+        time.sleep(0.05)
+    if proc.poll() is None:
+        _lsp_kill(proc)
+
+
+def op_lsp_stop(req):
+    """Its input closed; ended (with what it started) if still there in 2 s."""
+    with _servers_lock:
+        srv = _servers.pop(req["sid"], None)
+        if not srv:
+            # Still being started (or never was): stopped once it is.
+            _lsp_stopped.add(req["sid"])
+    if srv:
+        _lsp_end(srv[0], srv[1], 2.0)
+    return {}
+
+
+def op_lsp_root(req):
+    """A file's project folder, as weft's lsp::root_of finds it: the nearest
+    up from it with one of `markers`, else with .git, else its own."""
+    d = os.path.dirname(_path(req["path"]))
+    for markers in (req.get("markers") or [], [".git"]):
+        if not markers:
+            continue
+        cur = d
+        while True:
+            if any(os.path.exists(os.path.join(cur, m)) for m in markers):
+                return {"root": cur}
+            up = os.path.dirname(cur)
+            if up == cur:
+                break
+            cur = up
+    return {"root": d}
+
+
+def op_lines(req):
+    """Lines of files (numbered from 1), for a list of places: {path: {n: text}}."""
+    out = {}
+    for path, nums in req["files"].items():
+        want = set(int(n) for n in nums)
+        got = {}
+        try:
+            with open(_path(path), "rb") as f:
+                for i, raw in enumerate(f, 1):
+                    if i in want:
+                        got[str(i)] = raw.decode("utf-8", "replace").rstrip("\r\n")
+                    if i >= max(want):
+                        break
+        except OSError:
+            pass
+        out[path] = got
+    return {"files": out}
+
+
+def lsp_stop_all():
+    with _servers_lock:
+        all_ = list(_servers.values())
+        _servers.clear()
+    for proc, q in all_:
+        _lsp_end(proc, q, 1.0)
+
+
 OPS = {
     "hello": op_hello, "list": op_list, "stat": op_stat, "read": op_read, "write": op_write,
     "complete": op_complete, "procs": op_procs, "kill": op_kill, "sys": op_sys, "grep": op_grep, "grep_stop": op_grep_stop,
     "tree": op_tree, "cwd": op_cwd, "walk": op_walk, "rchunk": op_rchunk, "wchunk": op_wchunk,
     "finish": op_finish, "mkdirs": op_mkdirs, "serial_ports": op_serial_ports,
     "mkdir": op_mkdir, "create": op_create, "rename": op_rename, "delete": op_delete,
-    "git": op_git,
+    "git": op_git, "lsp_start": op_lsp_start, "lsp_stop": op_lsp_stop,
+    "lsp_root": op_lsp_root, "lines": op_lines,
 }
 
 
@@ -1128,7 +1382,11 @@ def main():
         except ValueError as exc:
             send({"id": None, "ok": False, "error": "bad json: %s" % exc})
             continue
+        if isinstance(req, dict) and req.get("op") == "lsp_send":
+            lsp_send(req)
+            continue
         threading.Thread(target=handle, args=(req,), daemon=True).start()
+    lsp_stop_all()
 
 
 main()

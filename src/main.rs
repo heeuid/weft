@@ -18,6 +18,7 @@ mod doccheck;
 mod diffview;
 mod dragout;
 mod help;
+mod lsp_app;
 mod fileops;
 mod frame;
 mod gitlog_ui;

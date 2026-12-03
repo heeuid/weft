@@ -17,6 +17,7 @@ pub enum Page {
     #[default]
     General,
     Hosts,
+    Lsp,
     Advanced,
 }
 
@@ -34,6 +35,8 @@ pub struct SettingsWindow {
     pub forget: Option<(String, Instant)>,
     /// Changed and not yet saved (saved once nothing is held).
     pub unsaved: bool,
+    /// Language servers: the page's state (crate::lsp_app).
+    pub lsp: crate::lsp_app::LspPage,
 }
 
 use crate::store::{prefs_of, STATE_KEYS};
@@ -144,8 +147,12 @@ impl App {
         let keys = s.keys != old.keys;
         let vault = serde_json::to_value(s.passwords).ok() != serde_json::to_value(old.passwords).ok();
         let follow = (s.follow_cwd != old.follow_cwd).then_some(s.follow_cwd);
+        let lsp = s.lsp != old.lsp;
         crate::records::set_switches(&self.settings.records);
         crate::host::set_pythons(&self.settings.remote_python);
+        if lsp {
+            self.lsp_settings_changed();
+        }
         if fonts {
             self.apply_fonts();
         }
@@ -178,7 +185,7 @@ impl App {
         let before = self.settings.clone();
         crate::widgets::dialog(ctx, "Settings", vec2(620.0, 560.0)).open(&mut open).resizable(true).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                for (page, label) in [(Page::General, "General"), (Page::Hosts, "Hosts"), (Page::Advanced, "Advanced (settings.json)")] {
+                for (page, label) in [(Page::General, "General"), (Page::Hosts, "Hosts"), (Page::Lsp, "Language servers"), (Page::Advanced, "Advanced (settings.json)")] {
                     if ui.selectable_label(w.page == page, label).clicked() {
                         w.page = page;
                     }
@@ -198,6 +205,7 @@ impl App {
             match w.page {
                 Page::General => self.settings_general(ui),
                 Page::Hosts => self.settings_hosts(ui, &mut w),
+                Page::Lsp => self.settings_lsp(ui, &mut w.lsp),
                 Page::Advanced => self.settings_advanced(ui, &mut w),
             }
         });

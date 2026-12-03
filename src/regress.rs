@@ -7267,6 +7267,170 @@ fn a_local_port_in_use_is_named_and_asked_for() {
     assert!(h.app.serial_dialog.is_none() && h.app.tabs.len() == tabs + 1, "opened when pressed again");
 }
 
+/// The editor with a language server (a stand-in in Python, given as the
+/// Python language's program in the settings), on `host`: started as a
+/// file is opened, in its project's folder, its settings given; what it
+/// finds wrong comes as the text changes; the definition of a word, its
+/// references in Search with their lines, what it says of a word under
+/// the pointer; the toolbar names it.
+fn editor_with_a_language_server(host: &str, profiles: serde_json::Value) {
+    use egui::TextEdit;
+    let dir = std::env::temp_dir().join(format!("weft-lsp-{host}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let src = dir.join("proj").join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(dir.join("proj").join("pyproject.toml"), "").unwrap();
+    let fake = dir.join("fake.py");
+    std::fs::write(&fake, weft_core::lsp::FAKE_SERVER).unwrap();
+    let file = src.join("m.py");
+    std::fs::write(&file, "word bad\nmore word\n").unwrap();
+    let py = weft_core::lsp::find_program(crate::testkit::py()).unwrap().display().to_string();
+    let mut h = Harness::new(json!({
+        "profiles": profiles,
+        "remote_python": [crate::testkit::py()],
+        "lsp": {"langs": {"python": {"command": py, "args": [fake.display().to_string()], "settings": {"fake": {"n": 1}}}}},
+    }));
+    if host != "local" {
+        h.app.ensure_conn(host);
+        assert!(h.wait_for(120.0, |h| h.app.conns.get(host).is_some_and(|c| c.status == crate::host::ConnStatus::Ready)), "the agent is up");
+    }
+    let path = file.display().to_string().replace('\\', "/");
+    h.app.open_file(host, &path, 1);
+    let diags = |h: &Harness| h.app.lsp.diags.get(&(host.to_string(), path.clone())).map(|d| d.iter().map(|d| d.pieces.clone()).collect::<Vec<_>>());
+    assert!(h.wait_for(60.0, |h| diags(h) == Some(vec![vec![(5, 8)]])), "what is wrong: \"bad\" ({:?}; {:?})", diags(&h), h.app.lsp.servers.iter().map(|s| (&s.state, &s.log)).collect::<Vec<_>>());
+    let said = |h: &Harness| h.app.lsp.servers[0].log.iter().any(|l| l.contains(r#"settings: [{"n": 1}]"#));
+    assert!(h.wait_for(20.0, said), "its settings given: {:?}", h.app.lsp.servers[0].log);
+    let s = &h.app.lsp.servers[0];
+    assert_eq!(s.root.replace('\\', "/").to_lowercase(), dir.join("proj").display().to_string().replace('\\', "/").to_lowercase(), "its project's folder");
+    assert!(h.wait_for(5.0, |h| h.shows("fake-lsp 1.0") && h.shows("\u{2716} 1")), "the toolbar names it and its problems");
+    // Typed: what is wrong as it is now.
+    let idx = h.app.editor.files.iter().position(|f| f.path == path).unwrap();
+    h.app.editor.files[idx].text = "word bad bad\nmore word\n".into();
+    assert!(h.wait_for(30.0, |h| diags(h).is_some_and(|d| d.len() == 2)), "changes are sent");
+    // A word's definition: the cursor goes to it.
+    let edit_id = egui::Id::new(("editor", idx, path.clone()));
+    let cursor = |h: &Harness| TextEdit::load_state(&h.ctx, edit_id).and_then(|s| s.cursor.char_range()).map(|r| r.primary.index);
+    let put = |h: &mut Harness, at: usize| {
+        let mut st = TextEdit::load_state(&h.ctx, edit_id).unwrap_or_default();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+        st.store(&h.ctx, edit_id);
+    };
+    // "word" of "more word": line 1, character 13 + 5. F12 (a command
+    // of COMMANDS, the keyboard in the editor).
+    h.ctx.memory_mut(|m| m.request_focus(edit_id));
+    put(&mut h, 18);
+    h.frames(2);
+    assert_eq!(cursor(&h), Some(18));
+    h.key(Key::F12, Modifiers::NONE);
+    assert!(h.wait_for(20.0, |h| cursor(h) == Some(0)), "F12: to its definition: {:?}", cursor(&h));
+    // F8 / Shift+F8: from problem to problem ("bad" at 5 and 9), round
+    // from the last to the first.
+    for (shift, at) in [(false, 5), (false, 9), (false, 5), (true, 9)] {
+        h.key(Key::F8, if shift { Modifiers::SHIFT } else { Modifiers::NONE });
+        assert!(h.wait_for(5.0, |h| cursor(h) == Some(at)), "F8 (shift {shift}): to {at}: {:?}", cursor(&h));
+    }
+    // Its references (Shift+F12), in Search, with their lines and the word
+    // marked.
+    put(&mut h, 18);
+    h.frames(2);
+    h.key(Key::F12, Modifiers::SHIFT);
+    assert!(h.wait_for(20.0, |h| h.app.side.grep.as_ref().is_some_and(|g| g["note"].as_str().is_some_and(|n| n.starts_with("2 references to word")))), "references listed");
+    let g = h.app.side.grep.clone().unwrap();
+    let rest = |i: usize| g["hits"][i].as_array().map(|a| a[1..].to_vec());
+    assert_eq!(rest(0), json!([1, "word bad bad", [[0, 4]]]).as_array().cloned());
+    assert_eq!(rest(1), json!([2, "more word", [[5, 9]]]).as_array().cloned());
+    assert!(h.app.side.tab == crate::app::SideTab::Search && h.app.settings.sidebar);
+    // What it says of a word.
+    h.app.lsp_hover(idx, 18);
+    assert!(h.wait_for(20.0, |h| h.app.lsp.hover.as_ref().is_some_and(|x| x.text == "word `word`")), "hover");
+    // Closed: the server is told. Settings changed but not its: it goes
+    // on; its own changed: it is ended.
+    h.app.editor.files.remove(idx);
+    h.frames(3);
+    assert!(h.app.lsp.diags.is_empty());
+    h.app.settings.lsp.langs.insert("go".into(), Default::default());
+    h.app.settings.lsp.langs.get_mut("go").unwrap().command = "gopls-elsewhere".into();
+    h.app.lsp_settings_changed();
+    assert_eq!(h.app.lsp.servers.len(), 1, "another language's settings: it goes on");
+    h.app.settings.lsp.langs.get_mut("python").unwrap().settings = json!({"fake": {"n": 2}});
+    h.app.lsp_settings_changed();
+    assert!(h.app.lsp.servers.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A server that ends unasked is started again with its file; ended 5
+/// times in 3 minutes, it stays ended and says so; Restart starts it anew.
+#[test]
+fn a_server_that_ends_is_started_again_five_times_at_most() {
+    let dir = std::env::temp_dir().join(format!("weft-lsp-crash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake = dir.join("fake.py");
+    std::fs::write(&fake, weft_core::lsp::FAKE_SERVER).unwrap();
+    let file = dir.join("m.py");
+    std::fs::write(&file, "x = 1\n").unwrap();
+    let py = weft_core::lsp::find_program(crate::testkit::py()).unwrap().display().to_string();
+    let mut h = Harness::new(json!({
+        "profiles": [{"name": "local", "kind": "local"}, crate::testkit::idle_profile("t")],
+        "lsp": {"langs": {"python": {"command": py, "args": [fake.display().to_string(), "--crash-on-open"]}}},
+    }));
+    let path = file.display().to_string().replace('\\', "/");
+    h.app.open_file("local", &path, 1);
+    let status = |h: &Harness| h.app.lsp_status(0).map(|s| (s.ended, s.words));
+    let crashes = |h: &Harness| h.app.lsp.crashes.values().map(Vec::len).sum::<usize>();
+    assert!(h.wait_for(60.0, |h| status(h).is_some_and(|(ended, w)| ended && w.contains("ended 5 times in 3 minutes"))), "said: {:?}", status(&h));
+    assert_eq!((crashes(&h), h.app.lsp.servers.len()), (5, 1), "4 started again, the 5th kept to say why");
+    h.frames(5);
+    assert_eq!(crashes(&h), 5, "not started again on its own");
+    let sid = h.app.lsp_status(0).and_then(|s| s.sid).unwrap();
+    h.app.lsp_restart(sid);
+    assert_eq!(crashes(&h), 0, "Restart: counted anew");
+    assert!(h.wait_for(30.0, |h| crashes(h) >= 1), "started again: {:?}", status(&h));
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_editor_asks_a_language_server_on_this_pc() {
+    editor_with_a_language_server("local", json!([{"name": "local", "kind": "local"}, crate::testkit::idle_profile("t")]));
+}
+
+/// The same with the server on a "remote" host: run by weft's agent there
+/// (a shell here plays the host), its messages through the agent's link.
+#[test]
+fn the_editor_asks_a_language_server_through_the_agent() {
+    let sh = if cfg!(windows) { "C:/Program Files/Git/bin/bash.exe" } else { "sh" };
+    if cfg!(windows) && !std::path::Path::new(sh).is_file() {
+        return;
+    }
+    let remote = json!({"name": "r", "kind": "custom", "pty": [crate::testkit::py(), "-c", "import time; time.sleep(120)"], "agent": [sh, "-c"]});
+    editor_with_a_language_server("r", json!([crate::testkit::idle_profile("t"), remote]));
+}
+
+/// A language with no server found: said in the toolbar with how to get
+/// one, and nothing started; turned off for it: nothing looked for.
+#[test]
+fn a_language_without_a_server_says_how_to_get_one() {
+    let dir = std::env::temp_dir().join(format!("weft-lsp-none-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("x.zig");
+    std::fs::write(&file, "const x = 1;\n").unwrap();
+    let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}, crate::testkit::idle_profile("t")], "lsp": {"langs": {"zig": {"command": "weft-no-such-zls"}}}}));
+    let path = file.display().to_string().replace('\\', "/");
+    h.app.open_file("local", &path, 1);
+    assert!(h.wait_for(20.0, |h| h.app.lsp_status(0).is_some_and(|s| s.ended && s.words.contains("not found: weft-no-such-zls") && s.words.contains("zls from its releases"))), "said: {:?}", h.app.lsp_status(0).map(|s| s.words));
+    h.frames(2);
+    assert!(h.shows("zls: not found: weft-no-such-zls"), "in the toolbar, why");
+    h.app.settings.lsp.langs.get_mut("zig").unwrap().enabled = Some(false);
+    let before = h.app.settings.clone();
+    h.app.settings_changed(&before);
+    h.app.lsp_settings_changed();
+    h.frames(3);
+    assert!(h.app.lsp.servers.is_empty());
+    assert!(h.app.lsp_status(0).is_some_and(|s| s.words.contains("off for Zig")), "{:?}", h.app.lsp_status(0).map(|s| s.words));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Two searches one after the other: what the second found is shown, the
 /// first's answer (stopped, or there first) not over it. While one goes
 /// on: its seconds and Stop, which asks its host to stop it.

@@ -436,6 +436,22 @@ What the numbers don't show:
 | Open memo…: by first line, found by text, opened by a click, deleted from the menu, New memo | `regress::the_memo_picker_lists_finds_and_deletes` |
 | Table resize settles after 150 ms | none |
 
+## Language servers
+
+| What | Test |
+|---|---|
+| A server's messages read however its output is cut; columns in UTF-8/16/32 (Korean, emoji, \r\n and \r lines); paths as URIs and back (POSIX, a drive, UNC); a file's language; its project's folder; the conversation (initialize, settings by section, whole-text sync); its version as a number in the toolbar (rust-analyzer's, clangd's and gopls's JSON said at length); answers read (definitions, hover, diagnostics) | `lsp::tests::*` |
+| A server on this PC from start to end (and one that dies says so with its stderr); a program found on PATH | `lsp::tests::a_local_server_from_start_to_end`, `lsp::tests::a_servers_program_is_found` |
+| Through the agent: the first program found started, messages in the order sent, stderr and end relayed, stopped, one stopped before its start came not left running, all ended with the agent; a file's project folder and lines of files read there | `lsp::tests::a_remote_server_through_the_agent` |
+| Requests an agent took and never answered (it ended) each answered as failed | `host::tests::requests_an_agent_ended_on_are_answered` |
+| A language's server as the settings make it (weft's table, arguments, a program, a host's own, off) | `lsp_app::tests::a_languages_server_is_as_the_settings_say` |
+| Problems follow edits made after the server said them (moved, their line too; left be; cut to an edit over them) | `lsp_app::tests::problems_follow_the_text_as_it_is_edited` |
+| A definition's file on Windows with its drive letter in capitals, as Files names it (one tab, not two) | `lsp_app::tests::a_windows_drive_letter_is_in_capitals` |
+| A server that ends unasked started again with its file, 5 times in 3 minutes at most, then ended saying so; Restart counts anew | `regress::a_server_that_ends_is_started_again_five_times_at_most` |
+| The editor with a server, here and through the agent: problems as the text changes, its settings given, the toolbar names it, definition (F12), problem to problem (F8 / Shift+F8, round from the last), references in Search with their lines (Shift+F12), hover; the keys are COMMANDS'; a change of settings ends only the servers whose own changed | `regress::the_editor_asks_a_language_server_on_this_pc`, `regress::the_editor_asks_a_language_server_through_the_agent` |
+| No server found: the toolbar says why and how to get one; turned off for a language: none looked for | `regress::a_language_without_a_server_says_how_to_get_one` |
+| The underline, the hover tooltip, Ctrl+click and the Settings page as drawn | to check by hand |
+
 ## Fonts, theme, security, records
 
 | What | Test |

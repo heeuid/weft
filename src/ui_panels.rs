@@ -35,6 +35,12 @@ pub(crate) enum Cmd {
     GitView,
     NextChange,
     PrevChange,
+    /// The editor's file's language server: the definition of the word at
+    /// the cursor, its references, the next / previous problem.
+    Definition,
+    References,
+    NextProblem,
+    PrevProblem,
     GitCommit,
     CursorStyle,
     MarkdownBreaks,
@@ -152,6 +158,10 @@ const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::GitView, "git", "Git: the changes, to stage and commit (the Git tab)", &["Ctrl+Shift+G"]),
     (Cmd::NextChange, "next_change", "Git: the next change in the diff shown", &["F7", "Alt+F5"]),
     (Cmd::PrevChange, "prev_change", "Git: the previous change in the diff shown", &["Shift+F7", "Shift+Alt+F5"]),
+    (Cmd::Definition, "definition", "Editor: go to the definition of the word at the cursor (language server; Ctrl+click a word too)", &["F12"]),
+    (Cmd::References, "references", "Editor: the references of the word at the cursor, in Search (language server)", &["Shift+F12"]),
+    (Cmd::NextProblem, "next_problem", "Editor: the next problem the language server found", &["F8"]),
+    (Cmd::PrevProblem, "prev_problem", "Editor: the previous problem the language server found", &["Shift+F8"]),
     (Cmd::GitCommit, "git_commit", "Git: commit what is staged (in the commit message)", &["Ctrl+Enter"]),
     (Cmd::Copy, "copy", "Copy the selection (in a terminal; nothing selected, Ctrl+C is ^C there)", &["Ctrl+C", "Ctrl+Shift+C"]),
     (Cmd::Paste, "paste", "Paste into the terminal (bracketed paste)", &["Ctrl+V", "Ctrl+Shift+V", "Shift+Insert"]),
@@ -364,6 +374,9 @@ fn default_pass(id: &str, key: &str) -> KeyPass {
         // A diff's keys are the program's in a terminal: F7 is mc's new
         // folder, Alt+F5 another's.
         "next_change" | "prev_change" => KeyPass::Program,
+        // The editor's (VS Code's keys): F12 and F8 are a program's in a
+        // terminal (mc's F8 deletes).
+        "definition" | "references" | "next_problem" | "prev_problem" => KeyPass::Program,
         // Taken in the commit message only (Ctrl+Enter is the program's).
         "git_commit" => KeyPass::Program,
         _ => KeyPass::Weft,
@@ -464,6 +477,10 @@ impl App {
             }
             Cmd::NextChange => self.step_change(1),
             Cmd::PrevChange => self.step_change(-1),
+            Cmd::Definition => self.lsp_key(crate::lsp_app::LspDo::Definition(None)),
+            Cmd::References => self.lsp_key(crate::lsp_app::LspDo::References),
+            Cmd::NextProblem => self.lsp_key(crate::lsp_app::LspDo::Problem(true)),
+            Cmd::PrevProblem => self.lsp_key(crate::lsp_app::LspDo::Problem(false)),
             // Its key is taken in the commit message (gitui); from a menu,
             // the message to write it in.
             Cmd::GitCommit => {
@@ -4137,6 +4154,8 @@ impl App {
         let mut open_find = false;
         let mut copy = false;
         let memo = self.is_memo(&self.editor.files[idx]);
+        let lsp_st = self.lsp_status(idx);
+        let mut lsp_do: Option<crate::lsp_app::LspDo> = None;
         {
             let f = &mut self.editor.files[idx];
             ui.horizontal(|ui| {
@@ -4252,6 +4271,9 @@ impl App {
                     && ui.button(RichText::new("Find").size(12.5)).on_hover_text("find (Ctrl+F) and replace (Ctrl+H)").clicked() {
                         open_find = true;
                     }
+                if let Some(st) = &lsp_st {
+                    crate::lsp_app::toolbar(ui, st, &mut lsp_do);
+                }
                 if f.loading {
                     ui.spinner();
                     ui.label(RichText::new("reading…").size(11.5).color(theme::text_faint()));
@@ -4525,6 +4547,12 @@ impl App {
         if settings_changed {
             self.save_settings();
         }
+        if let Some(d) = lsp_do.take() {
+            self.lsp_do(idx, d);
+        }
+        let lsp_diags = lsp_st.as_ref().map(|st| st.diags.clone()).filter(|d| !d.is_empty());
+        let mut lsp_pointer: Option<usize> = None;
+        let mut lsp_click: Option<usize> = None;
         let f = &mut self.editor.files[idx];
         if crate::media::is_image(&f.path) || crate::media::is_pdf(&f.path) {
             if let Some(bytes) = f.bytes.clone() {
@@ -4627,6 +4655,13 @@ impl App {
                     .layouter(&mut layouter)
                     .show(ui);
                 crate::widgets::select_word_on_double_click(ui, &out, &f.text, before);
+                if let Some(d) = &lsp_diags {
+                    crate::lsp_app::underline(ui, &out.galley, out.galley_pos, &font, d);
+                }
+                lsp_pointer = crate::lsp_app::char_at_pointer(ui, &out);
+                if lsp_pointer.is_some() && out.response.clicked() && ui.input(|i| i.modifiers.command) {
+                    lsp_click = lsp_pointer;
+                }
                 let resp = out.response;
                 if resp.changed() {
                     changed = true;
@@ -4649,6 +4684,9 @@ impl App {
         if changed {
             f.saved_at = None;
             f.copied_at = None;
+        }
+        if lsp_st.is_some() {
+            self.lsp_pointer(ui, idx, if changed { None } else { lsp_pointer }, lsp_click);
         }
         // A match picked in the find bar: select it.
         if let Some((a, b)) = self.editor.select.take() {
@@ -5347,7 +5385,7 @@ fn group(c: Cmd) -> &'static str {
         | Cmd::Reconnect
         | Cmd::CursorStyle
         | Cmd::LocalShell(_) => "Terminal",
-        Cmd::Sidebar | Cmd::Editor | Cmd::PanelSplit(..) | Cmd::Hidden | Cmd::History | Cmd::NewMemo | Cmd::Memos | Cmd::OpenMemo => "Panels, files and memos",
+        Cmd::Sidebar | Cmd::Editor | Cmd::PanelSplit(..) | Cmd::Hidden | Cmd::History | Cmd::NewMemo | Cmd::Memos | Cmd::OpenMemo | Cmd::Definition | Cmd::References | Cmd::NextProblem | Cmd::PrevProblem => "Panels, files and memos",
         Cmd::GitView | Cmd::NextChange | Cmd::PrevChange | Cmd::GitCommit => "Git",
         Cmd::FontUp
         | Cmd::FontDown
