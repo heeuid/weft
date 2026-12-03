@@ -446,6 +446,16 @@ pub fn ui_widget(
     }
 }
 
+/// A find box given the keyboard with its text selected, so that what is
+/// typed replaces it (Ctrl+F again, as editors and browsers do).
+pub fn focus_all(ui: &egui::Ui, q: &egui::Response, chars: usize) {
+    q.request_focus();
+    if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), q.id) {
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(chars))));
+        st.store(ui.ctx(), q.id);
+    }
+}
+
 #[cfg(test)]
 mod word_tests {
     use super::word_at;

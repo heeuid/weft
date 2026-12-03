@@ -30,6 +30,9 @@ pub struct DiffPrefs {
     /// The whole file around the changes, not a few lines.
     pub whole_file: bool,
     pub ignore_space: bool,
+    /// A drag moves the view (as it did before text could be selected);
+    /// else it selects text. The middle button's drag moves it either way.
+    pub drag_scrolls: bool,
 }
 
 /// What a diff is of.
@@ -224,6 +227,76 @@ pub struct DiffDoc {
     stale_at: Option<Instant>,
     /// A blame's lines (DiffSpec::Blame).
     pub blame: std::sync::Arc<weft_core::gitblame::Blame>,
+    /// Its find bar (Ctrl+F), open; what it looked for last (opened again
+    /// with it).
+    pub find: Option<DiffFind>,
+    found_last: String,
+    /// The text dragged over, and the drag going on.
+    sel: Option<Sel>,
+    dragging: bool,
+    /// The view held by the middle button, moved as it moves.
+    panning: bool,
+    /// The row and side a menu was opened on (its "Copy line").
+    menu_at: Option<(usize, usize)>,
+}
+
+/// A diff tab's find bar: what is looked for (case not minded), the match
+/// gone to, and the matches (counted again when it or the rows change).
+#[derive(Default)]
+pub struct DiffFind {
+    pub query: String,
+    cur: usize,
+    focus: bool,
+    found: Option<(u64, Vec<Hit>)>,
+}
+
+/// A match: its row, side (0; side by side 1 the right), and characters.
+type Hit = (usize, usize, usize, usize);
+
+impl DiffFind {
+    fn hits(&self) -> &[Hit] {
+        self.found.as_ref().map(|f| f.1.as_slice()).unwrap_or(&[])
+    }
+
+    /// Its matches in `d` as it is now.
+    fn refresh(&mut self, d: &DiffDoc) {
+        let key = crate::app::text_hash(&format!("{}\0{}\0{:?}\0{}", self.query, d.out_hash, d.rows_for, d.rows.len()));
+        if self.found.as_ref().is_none_or(|f| f.0 != key) {
+            self.found = Some((key, d.find_hits(&self.query)));
+        }
+        self.cur = self.cur.min(self.hits().len().saturating_sub(1));
+    }
+}
+
+/// Text dragged over on one side: from where the drag began to where it
+/// is (row, character; usize::MAX the row's end).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Sel {
+    side: usize,
+    from: (usize, usize),
+    to: (usize, usize),
+}
+
+impl Sel {
+    fn span(&self) -> ((usize, usize), (usize, usize)) {
+        if self.from <= self.to { (self.from, self.to) } else { (self.to, self.from) }
+    }
+
+    /// The characters of row `r` in it (usize::MAX: on past its end).
+    fn of_row(&self, r: usize) -> Option<(usize, usize)> {
+        let (a, b) = self.span();
+        (a.0..=b.0).contains(&r).then_some((if r == a.0 { a.1 } else { 0 }, if r == b.0 { b.1 } else { usize::MAX }))
+    }
+}
+
+/// A diff tab's find field (Esc is its own there).
+pub fn find_field(id: u64) -> egui::Id {
+    egui::Id::new(("diff-find-q", id))
+}
+
+/// A diff tab's view with the keyboard (Esc closes its find bar there).
+pub fn view_field(id: u64) -> egui::Id {
+    egui::Id::new(("diff-view", id))
 }
 
 /// What a work tree's diff does to the lines picked or a hunk.
@@ -342,7 +415,70 @@ impl DiffDoc {
         self.cur = self.cur.min(self.changes.len().saturating_sub(1));
         self.rows = rows;
         // (A row's place is another's now.)
-        self.anchor = None;
+        (self.anchor, self.sel, self.dragging, self.panning, self.menu_at) = (None, None, false, false, None);
+    }
+
+    /// A row's characters on a side as shown, each with whether it is the
+    /// line's (a changed line as one shows what went too, not copied);
+    /// none for a row with no line there.
+    fn cells(&self, r: usize, side: usize) -> Option<Vec<(char, bool)>> {
+        let line = |fi: usize, hi: usize, li: usize| self.files.get(fi)?.hunks.get(hi)?.lines.get(li);
+        match *self.rows.get(r)? {
+            Row::Line(fi, hi, li) if side == 0 => Some(line(fi, hi, li)?.text.chars().map(|c| (c, true)).collect()),
+            Row::Merged(fi, hi, li) if side == 0 => Some(line(fi, hi, li)?.merged.iter().flat_map(|(k, s)| s.chars().map(move |c| (c, *k != Kind::Removed))).collect()),
+            Row::Pair(fi, hi, l, r) => Some(line(fi, hi, if side == 0 { l? } else { r? })?.text.chars().map(|c| (c, true)).collect()),
+            _ => None,
+        }
+    }
+
+    /// A row's line on a side, as copied.
+    fn line_text(&self, r: usize, side: usize) -> Option<String> {
+        Some(self.cells(r, side)?.into_iter().filter(|c| c.1).map(|c| c.0).collect())
+    }
+
+    /// The text selected, as copied: its lines' text alone (no signs, no
+    /// numbers), the rows with none (a file's, a hunk's) left out.
+    fn sel_text(&self) -> Option<String> {
+        let s = self.sel?;
+        let (a, b) = s.span();
+        if a == b {
+            return None;
+        }
+        let lines: Vec<String> = (a.0..=b.0)
+            .filter_map(|r| {
+                let cells = self.cells(r, s.side)?;
+                let (x, y) = s.of_row(r)?;
+                Some(cells[x.min(cells.len())..y.min(cells.len())].iter().filter(|c| c.1).map(|c| c.0).collect())
+            })
+            .collect();
+        Some(lines.join("\n"))
+    }
+
+    /// Where `q` is in the rows' text (case not minded), in order.
+    fn find_hits(&self, q: &str) -> Vec<Hit> {
+        let low = |c: char| c.to_lowercase().next().unwrap_or(c);
+        let q: Vec<char> = q.chars().map(low).collect();
+        let mut out = Vec::new();
+        if q.is_empty() {
+            return out;
+        }
+        let sides = if self.rows_for.is_some_and(|k| k.0) { 2 } else { 1 };
+        for r in 0..self.rows.len() {
+            for side in 0..sides {
+                let Some(cells) = self.cells(r, side) else { continue };
+                let text: Vec<char> = cells.iter().map(|c| low(c.0)).collect();
+                let mut i = 0;
+                while i + q.len() <= text.len() {
+                    if text[i..i + q.len()] == q[..] {
+                        out.push((r, side, i, i + q.len()));
+                        i += q.len();
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The change gone to last (Next / Previous change), and how many.
@@ -360,11 +496,51 @@ impl DiffDoc {
 /// A line's width as shown, in columns (a tab four; Korean and other wide
 /// characters two).
 fn shown_len(s: &str) -> usize {
-    s.chars().map(|c| match c {
+    s.chars().map(col_w).sum()
+}
+
+/// A character's width as shown, in columns.
+fn col_w(c: char) -> usize {
+    match c {
         '\t' => 4,
         '\x1b' | '\r' => 2,
         c => weft_core::term::char_width(c).max(1),
-    }).sum()
+    }
+}
+
+/// Where character `i` of a row starts, in columns.
+fn col_of(cells: &[(char, bool)], i: usize) -> usize {
+    cells.iter().take(i).map(|c| col_w(c.0)).sum()
+}
+
+/// Each character's place in a row's text as drawn (a tab four spaces,
+/// an escape two letters), and its end's.
+fn shown_places(cells: &[(char, bool)]) -> Vec<usize> {
+    let mut at = Vec::with_capacity(cells.len() + 1);
+    let mut n = 0;
+    for c in cells {
+        at.push(n);
+        n += match c.0 {
+            '\t' => 4,
+            '\x1b' | '\r' => 2,
+            _ => 1,
+        };
+    }
+    at.push(n);
+    at
+}
+
+/// A row's text laid out as it is drawn (where its letters are: a wide
+/// one, a fallback font's, as wide as it is drawn).
+fn laid(ctx: &egui::Context, cells: &[(char, bool)], font: &FontId) -> std::sync::Arc<egui::Galley> {
+    let s = shown_text(&cells.iter().map(|c| c.0).collect::<String>());
+    ctx.fonts(|f| f.layout_no_wrap(s, font.clone(), Color32::WHITE))
+}
+
+/// The character boundary nearest `x` points into a row as drawn.
+fn char_near(ctx: &egui::Context, cells: &[(char, bool)], font: &FontId, x: f32) -> usize {
+    let j = laid(ctx, cells, font).cursor_from_pos(vec2(x, 0.0)).ccursor.index;
+    shown_places(cells).iter().position(|&p| p >= j).unwrap_or(cells.len())
 }
 
 /// A line's text as shown: tabs as spaces, escapes written out.
@@ -481,6 +657,12 @@ impl App {
             stale: false,
             stale_at: None,
             blame: Default::default(),
+            find: None,
+            found_last: String::new(),
+            sel: None,
+            dragging: false,
+            panning: false,
+            menu_at: None,
         };
         let key = format!("diff:{}", doc.id);
         self.editor.files.push(EditorFile::diff_tab(host, &key, doc));
@@ -644,8 +826,40 @@ impl App {
         }
         // (Not while git runs there, nor from lines git has not shown yet.)
         let busy = self.editor.files[idx].diff.as_ref().and_then(|d| self.git_busy(&host, &d.top).or_else(|| d.stale.then(|| "reading the diff again".to_string())));
+        // Copy's keys: the text selected copied while the view has the keyboard.
+        let copy_keys: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)> = self.keymap.iter().filter(|(c, _)| matches!(c, crate::ui_panels::Cmd::Copy)).cloned().collect();
+        let copy_label = copy_keys.first().and_then(|(_, k)| k.first()).map(|s| s.label()).unwrap_or_default();
+        // Two editor panels may show this tab: the keyboard, the find bar,
+        // a selection being made and the view held belong to the focused
+        // one (as the editor's find does), the other only shows it.
+        let mine = self.drawing.region != crate::app::Region::Editor || self.drawing.n == self.editor_focus;
         let Some(d) = self.editor.files[idx].diff.as_mut() else { return };
         d.build(prefs);
+        let view_id = view_field(d.id);
+        let q_id = find_field(d.id);
+        let (in_view, in_find) = ui.memory(|m| (mine && m.has_focus(view_id), mine && m.has_focus(q_id)));
+        let mut copy: Option<String> = None;
+        let copy_key = in_view
+            && ui.input_mut(|i| {
+                let mods = i.modifiers;
+                let mut hit = false;
+                i.events.retain(|e| {
+                    let key = match e {
+                        egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                        egui::Event::Copy => crate::keys::clipboard_key(e, mods),
+                        _ => None,
+                    };
+                    let is = key.and_then(|(k, m)| crate::keys::lookup(&copy_keys, k, m, |_| true)).is_some();
+                    hit |= is;
+                    !is
+                });
+                hit
+            });
+        if copy_key {
+            copy = d.sel_text();
+        }
+        // Find: Ctrl+F (⌘F on a Mac) in the view or its find field.
+        let mut open_find = (in_view || in_find) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
         // A work tree's diff: its hunks and lines staged (unstaged,
         // discarded) here. Not with spaces ignored (the patch would not be
         // the file's), nor a diff cut short.
@@ -694,6 +908,7 @@ impl App {
             }
             ui.checkbox(&mut prefs.whole_file, RichText::new("whole file").size(12.0)).on_hover_text("all of the file, not only a few lines around each change");
             ui.checkbox(&mut prefs.ignore_space, RichText::new("ignore whitespace").size(12.0)).on_hover_text("changes in spaces and indents left out (git diff -w)");
+            ui.checkbox(&mut prefs.drag_scrolls, RichText::new("drag scrolls").size(12.0)).on_hover_text("a drag moves the view (no text selected); off: a drag selects text. A middle-button drag moves it either way");
         });
         // From change to change, and how much changed.
         ui.horizontal_wrapped(|ui| {
@@ -711,6 +926,9 @@ impl App {
             }
             if ui.small_button("Reload").on_hover_text("ask git again").clicked() {
                 reload = true;
+            }
+            if ui.small_button("Find").on_hover_text(if cfg!(target_os = "macos") { "find in it (⌘F)" } else { "find in it (Ctrl+F)" }).clicked() {
+                open_find = true;
             }
             ui.checkbox(&mut d.keep, RichText::new("keep open").size(12.0)).on_hover_text("a click on another file in the Git tab opens another tab (else it shows that file here)");
             let (a, r) = d.counts();
@@ -756,8 +974,84 @@ impl App {
         if let Some(why) = part_off {
             ui.label(RichText::new(why).size(11.5).color(theme::text_faint()));
         }
+        // The find bar: what it finds marked, ↑ ↓ (Enter, Shift+Enter, F3,
+        // Shift+F3) from one to the next; opened from a one-line selection.
+        let mut find = if mine { d.find.take() } else { None };
+        let mut nav: i32 = 0;
+        if open_find {
+            let one = d.sel_text().filter(|s| !s.is_empty() && !s.contains('\n'));
+            let f = find.get_or_insert_with(|| DiffFind { query: d.found_last.clone(), ..Default::default() });
+            if let Some(s) = one {
+                (f.query, f.cur) = (s, 0);
+            }
+            f.focus = true;
+            nav = 2;
+        }
+        let mut close = false;
+        if let Some(f) = find.as_mut() {
+            let shift = ui.input(|i| i.modifiers.shift);
+            if in_view || in_find {
+                // (Shift+F3 first: F3 alone takes it with Shift held too.)
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F3)) {
+                    nav = -1;
+                } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F3)) {
+                    nav = 1;
+                }
+            }
+            let view: &DiffDoc = d;
+            ui.horizontal_wrapped(|ui| {
+                let q = ui.add(egui::TextEdit::singleline(&mut f.query).id(q_id).hint_text("find…").desired_width(220.0));
+                if std::mem::take(&mut f.focus) {
+                    crate::widgets::focus_all(ui, &q, f.query.chars().count());
+                }
+                if q.changed() {
+                    f.cur = 0;
+                    nav = 2;
+                }
+                if q.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    nav = if shift { -1 } else { 1 };
+                    q.request_focus();
+                }
+                // Esc takes the focus first (egui, before the frame).
+                if (q.has_focus() || q.lost_focus()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    close = true;
+                }
+                f.refresh(view);
+                let n = f.hits().len();
+                if n > 0 {
+                    ui.label(RichText::new(format!("{}/{n}", f.cur + 1)).size(11.5).color(theme::text_dim()));
+                } else if !f.query.is_empty() {
+                    ui.label(RichText::new("no match").size(11.5).color(theme::warn()));
+                }
+                if ui.add_enabled(n > 0, egui::Button::new("↑").small()).on_hover_text("previous (Shift+Enter, Shift+F3)").clicked() {
+                    nav = -1;
+                }
+                if ui.add_enabled(n > 0, egui::Button::new("↓").small()).on_hover_text("next (Enter, F3)").clicked() {
+                    nav = 1;
+                }
+                if crate::icons::button(ui, crate::icons::Icon::Cross, "close (Esc)").clicked() {
+                    close = true;
+                }
+            });
+        }
+        // Esc in the view with the bar open: the bar closed (the view kept
+        // the keyboard: its lock below).
+        if in_view && find.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            close = true;
+        }
+        if close {
+            if let Some(f) = find.take() {
+                d.found_last = f.query;
+            }
+        }
+        if in_view {
+            // The arrows scroll the view (egui moves the keyboard to the
+            // next widget on them otherwise, and Space would press it).
+            let escape = find.is_some();
+            ui.memory_mut(|m| m.set_focus_lock_filter(view_id, egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, escape, ..Default::default() }));
+        }
         // Next / Previous change (F7 / Shift+F7: the commands).
-        let step = std::mem::take(&mut d.step);
+        let step = if mine { std::mem::take(&mut d.step) } else { 0 };
         if step != 0 && !d.changes.is_empty() {
             let n = d.changes.len();
             d.cur = if step > 0 { (d.cur + 1) % n } else { (d.cur + n - 1) % n };
@@ -781,9 +1075,31 @@ impl App {
         // Side by side: each side half the view (a long line cut at its
         // edge, all of it on hover); inline: as wide as the longest line.
         let total_w = if side { ui.available_width().max(2.0 * (num_w + 12.0 * cw) + cw) } else { 2.0 * num_w + 2.0 * cw + text_w };
+        // To the match asked for: its row, and inline its place in a long line.
+        let mut jump_x: Option<f32> = None;
+        if let Some(f) = find.as_mut() {
+            let n = f.hits().len();
+            if n > 0 && nav != 0 {
+                f.cur = match nav {
+                    1 => (f.cur + 1) % n,
+                    -1 => (f.cur + n - 1) % n,
+                    _ => f.cur.min(n - 1),
+                };
+                let (r, s, a, _) = f.hits()[f.cur];
+                d.jump = Some(r);
+                if !side {
+                    let x = 2.0 * num_w + 2.0 * cw + d.cells(r, s).map_or(0, |c| col_of(&c, a)) as f32 * cw;
+                    let room = ui.available_width();
+                    jump_x = Some(if x + 8.0 * cw > room { x - room / 2.0 } else { 0.0 });
+                }
+            }
+        }
         let mut area = ScrollArea::both().id_salt(("diff", d.id)).auto_shrink([false, false]);
-        if let Some(r) = d.jump.take() {
+        if let Some(r) = d.jump.take_if(|_| mine) {
             area = area.vertical_scroll_offset((r as f32 * row_h - 3.0 * row_h).max(0.0));
+        }
+        if let Some(x) = jump_x {
+            area = area.horizontal_scroll_offset(x);
         }
         let (rem, add) = (theme::ansi(1), theme::ansi(2));
         let (rem_bg, add_bg) = (theme::tint(rem, 28), theme::tint(add, 28));
@@ -796,15 +1112,161 @@ impl App {
         let mut hunk_rows: Vec<(egui::Rect, usize, usize)> = Vec::new();
         let shift = ui.input(|i| i.modifiers.shift);
         let pick_tip = "click: pick this line (Shift+click: a run) to stage it alone";
+        let view: &DiffDoc = d;
+        let hits: &[Hit] = find.as_ref().map(|f| f.hits()).unwrap_or(&[]);
+        let hit_cur = find.as_ref().map(|f| f.cur);
+        let cur_hit = theme::tint(theme::warn(), 170);
+        let (mut sel, mut dragging, mut panning, mut menu_at) = (d.sel, d.dragging, d.panning, d.menu_at);
+        // A drag selects text, or moves the view as a scroll area's does.
+        let sense = if prefs.drag_scrolls { Sense::click() } else { Sense::click_and_drag() };
+        // Pressed (the view takes the keyboard); a menu's Copy (None: the
+        // selection; else that row's line).
+        let mut pressed = false;
+        let (mut menu_copy, mut menu_line): (bool, Option<(usize, usize)>) = (false, None);
         // No space between rows: each is row_h high, and a jump lands
         // where it was asked (the default spacing added 3 px a row).
         ui.spacing_mut().item_spacing.y = 0.0;
-        area.show_rows(ui, row_h, rows.len(), |ui, range| {
+        let shown = area.show_rows(ui, row_h, rows.len(), |ui, range| {
             let w = ui.available_width().max(total_w);
             let first_row = range.start;
+            let ctx = ui.ctx().clone();
+            let (x0, top0) = (ui.cursor().left(), ui.cursor().top());
+            let half = (w - cw) / 2.0;
+            // Where a side's text starts.
+            let text_x = |s: usize| if side { x0 + num_w + if s == 1 { half + cw } else { 0.0 } } else { x0 + 2.0 * num_w + 2.0 * cw };
+            // A point's row, side (the one given, else the one it is on) and
+            // character; above the rows their start, below their end.
+            let place = |pos: egui::Pos2, on: Option<usize>| -> (usize, usize, usize) {
+                let s = on.unwrap_or(usize::from(side && pos.x >= x0 + half + cw / 2.0));
+                let r = first_row as f32 + ((pos.y - top0) / row_h).floor();
+                if r < 0.0 {
+                    return (0, s, 0);
+                }
+                if r as usize >= rows.len() {
+                    return (rows.len().saturating_sub(1), s, usize::MAX);
+                }
+                let r = r as usize;
+                (r, s, view.cells(r, s).map_or(0, |c| char_near(&ctx, &c, &font, pos.x - text_x(s))))
+            };
+            // A drag going on: to where the pointer is, the view scrolled
+            // when it is past an edge.
+            if dragging && mine {
+                if let (Some(pos), Some(s)) = (ui.input(|i| i.pointer.interact_pos()), sel.as_mut()) {
+                    let (r, _, c) = place(pos, Some(s.side));
+                    s.to = (r, c);
+                    let clip = ui.clip_rect();
+                    if pos.y < clip.top() {
+                        ui.scroll_with_delta(vec2(0.0, row_h));
+                    } else if pos.y > clip.bottom() {
+                        ui.scroll_with_delta(vec2(0.0, -row_h));
+                    }
+                }
+                if ui.input(|i| i.pointer.primary_down()) {
+                    ui.ctx().request_repaint();
+                } else {
+                    dragging = false;
+                }
+            }
+            // Held by the middle button: moved with the pointer.
+            if panning && mine {
+                if ui.input(|i| i.pointer.middle_down()) {
+                    // (At once: an animated scroll lagged behind the hand.)
+                    let by = ui.input(|i| i.pointer.delta());
+                    ui.scroll_with_delta_animation(by, egui::style::ScrollAnimation::none());
+                } else {
+                    panning = false;
+                }
+            }
+            // The keys that move a view: a line, a page, to the top or end.
+            if in_view {
+                let page = (ui.clip_rect().height() - row_h).max(row_h);
+                let all = rows.len() as f32 * row_h + page;
+                let by = ui.input_mut(|i| {
+                    // (⌘↑ ⌘↓ on a Mac to the top and end, as its text views;
+                    // Ctrl+↑ ↓ elsewhere a line, as editors.)
+                    let (none, cmd) = (egui::Modifiers::NONE, egui::Modifiers::COMMAND);
+                    let cmd_v = if cfg!(target_os = "macos") { all } else { row_h };
+                    [(egui::Key::ArrowUp, none, vec2(0.0, row_h)), (egui::Key::ArrowUp, cmd, vec2(0.0, cmd_v)), (egui::Key::ArrowDown, none, vec2(0.0, -row_h)), (egui::Key::ArrowDown, cmd, vec2(0.0, -cmd_v))]
+                        .into_iter()
+                        .chain([(egui::Key::PageUp, vec2(0.0, page)), (egui::Key::PageDown, vec2(0.0, -page)), (egui::Key::Home, vec2(0.0, all)), (egui::Key::End, vec2(0.0, -all)), (egui::Key::ArrowLeft, vec2(4.0 * cw, 0.0)), (egui::Key::ArrowRight, vec2(-4.0 * cw, 0.0))].into_iter().flat_map(|(k, v)| [(k, none, v), (k, cmd, v)]))
+                        .filter(|(k, m, _)| i.consume_key(*m, *k))
+                        .map(|(_, _, v)| v)
+                        .fold(vec2(0.0, 0.0), |a, b| a + b)
+                });
+                if by != vec2(0.0, 0.0) {
+                    ui.scroll_with_delta(by);
+                }
+            }
+            let mut started = false;
             for (at, row) in rows[range].iter().enumerate() {
                 let at = first_row + at;
-                let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), sense);
+                // A drag selects text on its side; a click lets it go (and
+                // picks a line as before).
+                if resp.drag_started_by(egui::PointerButton::Primary) && mine {
+                    started = true;
+                }
+                if resp.drag_started_by(egui::PointerButton::Middle) && mine {
+                    panning = true;
+                }
+                pressed |= resp.is_pointer_button_down_on() || resp.secondary_clicked();
+                if resp.clicked() {
+                    sel = None;
+                }
+                if resp.secondary_clicked() {
+                    menu_at = resp.interact_pointer_pos().map(|pos| {
+                        let (r, s, _) = place(pos, None);
+                        (r, s)
+                    });
+                }
+                if matches!(row, Row::Line(..) | Row::Merged(..) | Row::Pair(..)) {
+                    resp.context_menu(|ui| {
+                        let some = sel.is_some_and(|s| s.from != s.to);
+                        if ui.add_enabled(some, egui::Button::new("Copy").shortcut_text(copy_label.as_str())).clicked() {
+                            menu_copy = true;
+                            ui.close_menu();
+                        }
+                        if ui.button("Copy line").on_hover_text("this line's text, as it is in the file").clicked() {
+                            menu_line = menu_at;
+                            ui.close_menu();
+                        }
+                    });
+                }
+                // Matches and the selection on a side of this row, under its text.
+                let sel_now = sel;
+                let spans = |p: &egui::Painter, s: usize| {
+                    let mut want: Vec<(usize, usize, Color32)> = Vec::new();
+                    let from = hits.partition_point(|h| h.0 < at);
+                    for (k, h) in hits.iter().enumerate().skip(from).take_while(|(_, h)| h.0 == at) {
+                        if h.1 == s {
+                            want.push((h.2, h.3, if hit_cur == Some(k) { cur_hit } else { theme::search_hit() }));
+                        }
+                    }
+                    if let Some((a, b)) = sel_now.filter(|x| x.side == s).and_then(|x| x.of_row(at)) {
+                        want.push((a, b, theme::selection()));
+                    }
+                    if want.is_empty() {
+                        return;
+                    }
+                    let Some(cells) = view.cells(at, s) else { return };
+                    let (tx, g, places) = (text_x(s), laid(&ctx, &cells, &font), shown_places(&cells));
+                    let x_of = |i: usize| tx + g.pos_from_ccursor(egui::text::CCursor::new(places[i])).min.x;
+                    for (a, b, c) in want {
+                        // (On past its end: its line end too.)
+                        let end = b == usize::MAX;
+                        let (a, b) = (a.min(cells.len()), b.min(cells.len()));
+                        let (xa, xb) = (x_of(a), x_of(b) + if end { cw / 2.0 } else { 0.0 });
+                        if xb > xa {
+                            p.rect_filled(egui::Rect::from_x_y_ranges(xa..=xb, rect.y_range()), 0.0, c);
+                        }
+                    }
+                };
+                // A match in a side's line past where it is cut: its colour
+                // on the "…" (the current one's first).
+                let hidden = |s: usize, text: &str, room: usize| {
+                    let from = hits.partition_point(|h| h.0 < at);
+                    hits.iter().enumerate().skip(from).take_while(|(_, h)| h.0 == at).filter(|(_, h)| h.1 == s && text.chars().take(h.3).map(col_w).sum::<usize>() + 2 > room).fold(None, |c, (k, _)| if hit_cur == Some(k) { Some(cur_hit) } else { c.or(Some(theme::search_hit())) })
+                };
                 let p = ui.painter();
                 let x0 = rect.left();
                 let mid = |x: f32| egui::pos2(x, rect.center().y);
@@ -868,6 +1330,7 @@ impl App {
                         num(x0, l.old_no);
                         num(x0 + num_w, l.new_no);
                         p.text(mid(x0 + 2.0 * num_w), egui::Align2::LEFT_CENTER, sign, font.clone(), theme::text_dim());
+                        spans(p, 0);
                         text(x0 + 2.0 * num_w + 2.0 * cw, line_job(&l.text, &l.marks, &font, theme::text(), mark));
                         if l.no_newline {
                             p.text(mid(x0 + 2.0 * num_w + 2.0 * cw + (shown_len(&l.text) as f32 + 1.0) * cw), egui::Align2::LEFT_CENTER, "(no line end)", FontId::proportional(11.0), theme::text_faint());
@@ -906,6 +1369,7 @@ impl App {
                             };
                             job.append(&s, 0.0, fmt);
                         }
+                        spans(p, 0);
                         text(x0 + 2.0 * num_w + 2.0 * cw, job);
                         let ends = (l.pair.map(|r| h.lines[r].no_newline).unwrap_or(false), l.no_newline);
                         if ends.0 != ends.1 {
@@ -944,6 +1408,7 @@ impl App {
                                     }
                                     num(side_x, if old { l.old_no } else { l.new_no });
                                     let clip = p.with_clip_rect(cell.intersect(p.clip_rect()));
+                                    spans(&clip, usize::from(!old));
                                     let g = clip.layout_job(line_job(&l.text, &l.marks, &font, theme::text(), mark));
                                     clip.galley(egui::pos2(side_x + num_w, rect.center().y - g.size().y / 2.0), g, theme::text());
                                     if l.no_newline {
@@ -954,6 +1419,9 @@ impl App {
                                         cut = true;
                                         let edge = egui::Rect::from_min_size(egui::pos2(cell.right() - cw * 1.5, rect.top()), vec2(cw * 1.5, row_h));
                                         p.rect_filled(edge, 0.0, theme::bg_term());
+                                        if let Some(c) = hidden(usize::from(!old), &l.text, room) {
+                                            p.rect_filled(edge, 0.0, c);
+                                        }
                                         p.text(edge.center(), egui::Align2::CENTER_CENTER, "…", font.clone(), theme::text_dim());
                                     }
                                 }
@@ -1012,7 +1480,32 @@ impl App {
                     }
                 }
             }
+            // A drag begun: from where the button went down.
+            if started {
+                if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
+                    let (r, s, c) = place(o, None);
+                    sel = Some(Sel { side: s, from: (r, c), to: (r, c) });
+                    dragging = true;
+                }
+            }
         });
+        // The view takes the keyboard when pressed (Ctrl+C, Ctrl+F there).
+        // (Again after a menu item: its press took the keyboard away.)
+        if mine {
+            ui.interact(shown.inner_rect, view_id, Sense::focusable_noninteractive());
+            if pressed || menu_copy || menu_line.is_some() {
+                ui.memory_mut(|m| m.request_focus(view_id));
+            }
+            (d.sel, d.dragging, d.panning, d.menu_at, d.find) = (sel, dragging, panning, menu_at, find);
+        }
+        if menu_copy {
+            copy = d.sel_text();
+        } else if let Some((r, s)) = menu_line {
+            copy = d.line_text(r, s);
+        }
+        if let Some(t) = copy.filter(|t| !t.is_empty()) {
+            ui.ctx().copy_text(t);
+        }
         let picked_now: Vec<(usize, usize, usize)> = d.picked.iter().copied().collect();
         // A line clicked: picked (again: let go); with Shift, the run from
         // the one clicked before (in its hunk): the rows between, all their
@@ -1123,7 +1616,7 @@ mod tests {
     #[test]
     fn rows_for_each_way() {
         let text = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n a\n-f(a, b, c)\n+f(a, dd)\n z\n";
-        let mut d = DiffDoc { id: 0, asking: 0, asked_with: (false, false), keep: true, out_hash: 0, top: String::new(), spec: DiffSpec::Work(Vec::new()), files: gitdiff::parse(text), cut: false, loading: false, error: None, asked: Instant::now(), seen: String::new(), rows: Vec::new(), rows_for: None, changes: Vec::new(), cur: 0, longest: 0, jump: None, step: 0, picked: BTreeSet::new(), anchor: None, armed: None, stale: false, stale_at: None, blame: Default::default() };
+        let mut d = DiffDoc { id: 0, asking: 0, asked_with: (false, false), keep: true, out_hash: 0, top: String::new(), spec: DiffSpec::Work(Vec::new()), files: gitdiff::parse(text), cut: false, loading: false, error: None, asked: Instant::now(), seen: String::new(), rows: Vec::new(), rows_for: None, changes: Vec::new(), cur: 0, longest: 0, jump: None, step: 0, picked: BTreeSet::new(), anchor: None, armed: None, stale: false, stale_at: None, blame: Default::default(), find: None, found_last: String::new(), sel: None, dragging: false, panning: false, menu_at: None };
         d.build(DiffPrefs::default());
         assert_eq!(d.rows, [Row::File(0), Row::Hunk(0, 0), Row::Line(0, 0, 0), Row::Line(0, 0, 1), Row::Line(0, 0, 2), Row::Line(0, 0, 3)]);
         assert_eq!(d.changes, [3], "one run of changes");
@@ -1138,5 +1631,26 @@ mod tests {
         assert!(d.row_lines(2).is_empty() && d.row_lines(0).is_empty());
         d.build(DiffPrefs { one_line: true, ..Default::default() });
         assert_eq!(d.row_lines(3), [(0, 0, 2), (0, 0, 1)], "the added line and the removed it took the place of");
+    }
+
+    /// A selection copies its lines' text (a changed line as one without
+    /// what went; dragged up the same as down; the file's and hunk's rows
+    /// left out), and find finds in each side, case not minded.
+    #[test]
+    fn selection_copies_text_and_find_finds_each_side() {
+        let text = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n a\n-f(a, b, c)\n+f(a, dd)\n z\n";
+        let mut d = DiffDoc { id: 0, asking: 0, asked_with: (false, false), keep: true, out_hash: 0, top: String::new(), spec: DiffSpec::Work(Vec::new()), files: gitdiff::parse(text), cut: false, loading: false, error: None, asked: Instant::now(), seen: String::new(), rows: Vec::new(), rows_for: None, changes: Vec::new(), cur: 0, longest: 0, jump: None, step: 0, picked: BTreeSet::new(), anchor: None, armed: None, stale: false, stale_at: None, blame: Default::default(), find: None, found_last: String::new(), sel: None, dragging: false, panning: false, menu_at: None };
+        d.build(DiffPrefs { one_line: true, ..Default::default() });
+        d.sel = Some(Sel { side: 0, from: (4, 1), to: (1, 0) });
+        assert_eq!(d.sel_text().as_deref(), Some("a\nf(a, dd)\nz"));
+        d.sel = Some(Sel { side: 0, from: (3, 2), to: (3, 2) });
+        assert_eq!(d.sel_text(), None, "nothing dragged over");
+        assert_eq!(d.line_text(3, 0).as_deref(), Some("f(a, dd)"));
+        assert_eq!(d.find_hits("Z"), [(4, 0, 0, 1)]);
+        d.build(DiffPrefs { side_by_side: true, ..Default::default() });
+        assert_eq!(d.sel, None, "rows built again: let go");
+        assert_eq!(d.find_hits("F(A"), [(3, 0, 0, 3), (3, 1, 0, 3)]);
+        d.sel = Some(Sel { side: 1, from: (3, 0), to: (4, usize::MAX) });
+        assert_eq!(d.sel_text().as_deref(), Some("f(a, dd)\nz"));
     }
 }

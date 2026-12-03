@@ -21,6 +21,18 @@ Added
   view, the box narrows the list by name (host and folder) with Enter
   taking the first, × or a middle click closes one, a right click has
   the tab's close menu.
+- **Find, select and copy in a diff tab.** Ctrl+F (⌘F on a Mac) or its
+  Find button finds in the lines of both sides, case not minded, with
+  n of m and ↑ ↓ (Enter, F3) from one to the next; Esc closes it. A drag
+  selects the text of the side it began on, and Ctrl+C or the right
+  click's Copy copies it without signs or line numbers (Copy line: the
+  line clicked); a click still picks lines to stage. With the new
+  `drag scrolls` box a drag moves the view as before, selecting
+  nothing; a middle-button drag moves it either way. Once clicked in
+  (as the editor, it takes these keys while it has the keyboard), the
+  arrows, Page Up/Down and Home/End scroll it, ⌘↑ ⌘↓ on a Mac to the
+  top and end. Ctrl+F with the find bar open selects what is in it, so
+  what is typed replaces it (the editor's find too).
 
 Fixed
 - **A long search held everything up and could not be stopped.** Search

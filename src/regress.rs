@@ -6609,6 +6609,126 @@ fn a_diff_tab_stages_unstages_and_discards_lines() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A diff tab: Ctrl+F finds in its lines (n of m, Enter to the next, Esc
+/// closes); a drag selects the text of the side it began on, Ctrl+C and
+/// the menu's Copy copy it without signs or line numbers; a click lets it
+/// go and still picks a line to stage.
+#[test]
+fn diff_tab_finds_selects_and_copies() {
+    let git = |dir: &std::path::Path, args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().map(|o| o.status.success()).unwrap_or(false);
+    let dir = std::env::temp_dir().join(format!("weft-diffsel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    if !git(&dir, &["init", "-q"]) {
+        return; // no git here
+    }
+    for (k, v) in [("user.name", "weft test"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+        git(&dir, &["config", k, v]);
+    }
+    std::fs::write(dir.join("a.txt"), "alpha one\nbeta two\ngamma three\n").unwrap();
+    assert!(git(&dir, &["add", "-A"]) && git(&dir, &["commit", "-q", "-m", "first"]));
+    std::fs::write(dir.join("a.txt"), "alpha one\nbeta TWO\ngamma three\nbeta four\n").unwrap();
+    let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "follow_cwd": false}));
+    let root = dir.display().to_string().replace('\\', "/");
+    h.app.open_diff("local", &root, crate::diffview::DiffSpec::Work(vec!["a.txt".into()]), false);
+    let texts = |h: &Harness| h.texts.iter().map(|t| t.0.clone()).take(80).collect::<Vec<_>>();
+    assert!(h.wait_for(15.0, |h| h.has("beta TWO") && h.has("beta four")), "{:?}", texts(&h));
+    // Find: three lines with "beta" (the removed one too), Enter the next.
+    h.click(h.at_exact("alpha one"));
+    h.key(Key::F, Modifiers::COMMAND);
+    h.type_text("BETA");
+    assert!(h.wait_for(2.0, |h| h.has("1/3")), "{:?}", texts(&h));
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.wait_for(2.0, |h| h.has("2/3")), "{:?}", texts(&h));
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.wait_for(2.0, |h| !h.has("2/3")), "closed: {:?}", texts(&h));
+    assert!(h.app.editor.files.iter().filter_map(|f| f.diff.as_ref()).all(|d| d.find.is_none()), "its bar gone");
+    // Esc in the view (a row clicked) closes the bar too; the arrows
+    // scroll it, not moving the keyboard to the tool bar's boxes.
+    h.click(h.at_exact("alpha one"));
+    h.key(Key::F, Modifiers::COMMAND);
+    assert!(h.wait_for(2.0, |h| h.has("1/3")), "{:?}", texts(&h));
+    h.click(h.at_exact("alpha one"));
+    h.key(Key::ArrowUp, Modifiers::NONE);
+    h.key(Key::Space, Modifiers::NONE);
+    assert!(!h.app.settings.diff.ignore_space && !h.app.settings.diff.whole_file, "no box pressed");
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.wait_for(2.0, |h| !h.has("1/3")), "closed from the view: {:?}", texts(&h));
+    // A drag from "beta TWO" to the end of "gamma three": their text alone.
+    let (a, b) = (h.find("beta TWO").unwrap(), h.find("gamma three").unwrap());
+    h.drag(egui::pos2(a.left() + 1.0, a.center().y), egui::pos2(b.right() - 1.0, b.center().y));
+    h.copied = None;
+    h.key(Key::C, Modifiers::CTRL);
+    assert_eq!(h.copied.as_deref(), Some("beta TWO\ngamma three"));
+    // The menu's Copy the same; its Copy line the line right-clicked.
+    h.copied = None;
+    h.right_click(h.at_exact("beta four"));
+    h.click(h.at_exact("Copy"));
+    assert_eq!(h.copied.as_deref(), Some("beta TWO\ngamma three"));
+    h.copied = None;
+    h.right_click(h.at_exact("beta four"));
+    h.click(h.at_exact("Copy line"));
+    assert_eq!(h.copied.as_deref(), Some("beta four"));
+    // A click lets the selection go and picks the line, as before.
+    h.click(h.at_exact("beta four"));
+    assert!(h.wait_for(2.0, |h| h.has("1 line picked")), "{:?}", texts(&h));
+    h.copied = None;
+    h.key(Key::C, Modifiers::CTRL);
+    assert_eq!(h.copied, None, "nothing selected");
+    // Side by side: the side the drag began on (the new), not the old.
+    h.app.settings.diff.side_by_side = true;
+    h.frames(3);
+    let r = h.find("beta TWO").unwrap();
+    h.drag(egui::pos2(r.left() + 1.0, r.center().y), egui::pos2(r.right() - 1.0, r.center().y + 2.0));
+    h.copied = None;
+    h.key(Key::C, Modifiers::CTRL);
+    assert_eq!(h.copied.as_deref(), Some("beta TWO"));
+    // A long diff: the middle button's drag moves the view; with "drag
+    // scrolls" the left one does, selecting nothing.
+    h.app.settings.diff.side_by_side = false;
+    let long: String = (0..150).map(|i| format!("row {i:03}\n")).collect();
+    std::fs::write(dir.join("a.txt"), format!("alpha one\nbeta TWO\ngamma three\nbeta four\n{long}")).unwrap();
+    let i = h.app.editor.files.iter().position(|f| f.diff.is_some()).unwrap();
+    h.app.ask_diff(i);
+    assert!(h.wait_for(15.0, |h| h.has("row 010") && !h.has("row 140")), "{:?}", texts(&h));
+    let mid = |h: &mut Harness, from: egui::Pos2, to: egui::Pos2| {
+        h.frame(vec![Event::PointerMoved(from)]);
+        h.frame(vec![h.button(from, egui::PointerButton::Middle, true)]);
+        for k in 1..=8 {
+            h.frame(vec![Event::PointerMoved(from + (to - from) * k as f32 / 8.0)]);
+        }
+        h.frame(vec![h.button(to, egui::PointerButton::Middle, false)]);
+        h.frames(2);
+    };
+    let top = h.find("row 001").unwrap().center();
+    let up = egui::pos2(top.x, top.y - 0.0);
+    let r = h.find("row 015").unwrap().center();
+    mid(&mut h, r, up);
+    assert!(h.wait_for(2.0, |h| !h.has("row 001")), "moved by the middle button: {:?}", texts(&h));
+    h.app.settings.diff.drag_scrolls = true;
+    h.frames(2);
+    let (a, b) = (h.find("row 020").unwrap().center(), h.find("row 030").unwrap().center());
+    h.drag(a, b);
+    assert!(h.wait_for(2.0, |h| h.has("row 001")), "moved back by the left button: {:?}", texts(&h));
+    h.copied = None;
+    h.key(Key::C, Modifiers::CTRL);
+    assert_eq!(h.copied, None, "nothing selected by it");
+    // The editor split, both halves showing it: the find bar is the
+    // focused one's, what is typed goes in once.
+    h.app.settings.diff.drag_scrolls = false;
+    h.command("split_editor_right");
+    h.frames(3);
+    assert_eq!(h.texts.iter().filter(|t| t.0 == "row 001").count(), 2, "shown twice: {:?}", texts(&h));
+    h.click(h.at_exact("row 001"));
+    h.key(Key::F, Modifiers::COMMAND);
+    h.type_text("row 00");
+    assert!(h.wait_for(2.0, |h| h.has("1/10")), "{:?}", texts(&h));
+    let q = h.app.editor.files.iter().find_map(|f| f.diff.as_ref()?.find.as_ref().map(|f| f.query.clone()));
+    assert_eq!(q.as_deref(), Some("row 00"));
+    assert_eq!(h.texts.iter().filter(|t| t.0 == "1/10").count(), 1, "one find bar");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Diff tabs: a click in the Git tab shows a file's diff in one preview tab
 /// (two files of one name each shown, not mixed up); "keep open" keeps it,
 /// the next click opening another; a file staged whole, its diff follows it

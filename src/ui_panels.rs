@@ -728,7 +728,7 @@ impl App {
             return;
         }
         if let Some(f) = focused {
-            if f == Id::new("editor-find-q") || self.panes.keys().any(|id| f == Id::new(("composer", *id)) || f == Id::new(("search", *id))) {
+            if f == Id::new("editor-find-q") || self.panes.keys().any(|id| f == Id::new(("composer", *id)) || f == Id::new(("search", *id))) || self.editor.files.iter().any(|e| e.diff.as_ref().is_some_and(|d| f == crate::diffview::find_field(d.id) || (d.find.is_some() && f == crate::diffview::view_field(d.id)))) {
                 return;
             }
         }
@@ -4381,7 +4381,7 @@ impl App {
                 let mut took = |r: &egui::Response| rest += r.rect.width() + gap;
                 let q = ui.add(TextEdit::singleline(&mut bar.query).id(Id::new("editor-find-q")).hint_text("find…").desired_width((ui.available_width() - rest_was).clamp(60.0, 220.0)));
                 if bar.focus {
-                    q.request_focus();
+                    crate::widgets::focus_all(ui, &q, bar.query.chars().count());
                     bar.focus = false;
                 }
                 if q.changed() {
