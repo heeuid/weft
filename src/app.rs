@@ -122,6 +122,26 @@ pub enum CursorStyle {
     Underline,
 }
 
+/// What a right click in a terminal does (settings "right_click").
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum RightClick {
+    /// weft's menu (Copy, Paste, Split…).
+    Menu,
+    /// Copy what is selected, or paste when nothing is (Windows Terminal,
+    /// PuTTY, the Windows console); Shift+right-click opens the menu.
+    Paste,
+}
+
+/// As the platform's own terminals: paste on Windows, the menu elsewhere.
+fn d_right_click() -> RightClick {
+    if cfg!(windows) {
+        RightClick::Paste
+    } else {
+        RightClick::Menu
+    }
+}
+
 /// Window edge a panel (side panel, editor) is docked to.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dock {
@@ -682,6 +702,9 @@ pub struct Settings {
     /// paste) or is large.
     #[serde(default = "d_true")]
     pub confirm_paste: bool,
+    /// A right click in a terminal: the menu, or copy / paste.
+    #[serde(default = "d_right_click")]
+    pub right_click: RightClick,
     /// Windows: the console host terminals run on. Empty: a conpty.dll
     /// beside weft.exe if there is one, else Windows' own. Or the path of a
     /// conpty.dll (or of its folder; OpenConsole.exe beside it). Read when
@@ -824,7 +847,7 @@ impl Default for Settings {
                 },
             });
         }
-        Settings { font_size: d_font(), ui_scale: 1.0, profiles, sidebar: true, layout: Layout::default(), show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), session: Vec::new(), side_tabs: Default::default(), open: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), restore_windows: d_restore() }
+        Settings { font_size: d_font(), ui_scale: 1.0, profiles, sidebar: true, layout: Layout::default(), show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), session: Vec::new(), side_tabs: Default::default(), open: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, right_click: d_right_click(), console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), restore_windows: d_restore() }
     }
 }
 

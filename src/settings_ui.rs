@@ -284,6 +284,15 @@ impl App {
                 ui.label("");
                 note(ui, "for new tabs; a remote host's shell is chosen in Shells…");
                 ui.end_row();
+                ui.label("Right click");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut s.right_click, crate::app::RightClick::Menu, "menu");
+                    ui.radio_value(&mut s.right_click, crate::app::RightClick::Paste, "copy / paste");
+                });
+                ui.end_row();
+                ui.label("");
+                note(ui, "copy / paste: copies the selection, or pastes when nothing is selected (as Windows Terminal, PuTTY); Shift+right-click opens the menu");
+                ui.end_row();
             });
             ui.checkbox(&mut s.confirm_running, "Ask before closing a terminal where a command is running");
             ui.checkbox(&mut s.confirm_paste, "Ask before pasting lines that would run (no bracketed paste), or a lot of text");

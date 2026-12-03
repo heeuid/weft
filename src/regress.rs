@@ -2932,9 +2932,11 @@ fn cell(h: &Harness, needle: &str) -> egui::Pos2 {
     egui::pos2(rect.left() + (at as f32 + 0.5) * cw, rect.center().y)
 }
 
-/// The terminal's "Copy selection": what is selected, as text.
+/// The terminal's "Copy selection": what is selected, as text (from its
+/// menu: a right click opens it when set so).
 fn copy_selection(h: &mut Harness, at: egui::Pos2) -> String {
     h.copied = None;
+    h.app.settings.right_click = crate::app::RightClick::Menu;
     h.right_click(at);
     h.click_text("Copy selection");
     h.frames(2);
@@ -7179,4 +7181,48 @@ fn a_search_is_replaced_or_stopped() {
         std::fs::read_dir(h.dir.join("logs")).into_iter().flatten().flatten().any(|e| std::fs::read_to_string(e.path()).unwrap_or_default().contains("\"op\":\"grep_stop\""))
     };
     assert!(logged(), "the stop asked of its host");
+}
+
+/// A right click in a terminal, set to copy / paste (Windows Terminal's
+/// way, weft's default on Windows): copies what is selected and lets it
+/// go, pastes the clipboard when nothing is (as any paste); Shift+right-click
+/// opens the menu, whose Paste does the same. Set to the menu: the menu.
+#[test]
+fn a_right_click_copies_or_pastes() {
+    let (mut h, _file) = shell_harness();
+    let pane = h.app.active_pane_id().unwrap();
+    assert!(h.wait_for(30.0, |h| h.shows("word-98")), "printed");
+    let sent = |h: &mut Harness| String::from_utf8_lossy(&std::mem::take(&mut h.app.panes.get_mut(&pane).unwrap().sent_log)).into_owned();
+    h.app.settings.right_click = crate::app::RightClick::Paste;
+    // Something selected: copied, and let go; no menu.
+    let w = cell(&h, "word-98");
+    h.clicks(w, 2);
+    assert!(h.app.panes[&pane].sel.is_some());
+    h.copied = None;
+    h.right_click(w);
+    assert_eq!(h.copied.as_deref(), Some("word-98"), "copied");
+    assert!(h.app.panes[&pane].sel.is_none() && !h.shows("Copy selection"), "let go, no menu");
+    // Nothing selected: the clipboard asked for, and pasted.
+    sent(&mut h);
+    h.right_click(w);
+    assert!(h.app.panes[&pane].paste_asked.is_some() && !h.shows("Copy selection"), "the clipboard asked for");
+    h.frame_held(vec![Event::Paste("from-right-click".into())], Modifiers::NONE);
+    h.frames(1);
+    assert!(sent(&mut h).contains("from-right-click"), "pasted");
+    // Shift+right-click: the menu; its Paste.
+    h.held = Modifiers::SHIFT;
+    h.right_click(w);
+    h.held = Modifiers::NONE;
+    assert!(h.shows("Copy selection") && h.has("Paste"), "the menu with Shift");
+    let at = h.at_exact("Paste");
+    h.click(at);
+    assert!(h.app.panes[&pane].paste_asked.is_some(), "the menu's Paste asks the clipboard");
+    h.frame_held(vec![Event::Paste("from-the-menu".into())], Modifiers::NONE);
+    h.frames(1);
+    assert!(sent(&mut h).contains("from-the-menu"), "pasted from the menu");
+    // Set to the menu: a right click opens it.
+    h.app.settings.right_click = crate::app::RightClick::Menu;
+    h.right_click(w);
+    assert!(h.shows("Copy selection"), "the menu");
+    assert_eq!(serde_json::from_value::<crate::app::Settings>(json!({})).unwrap().right_click, if cfg!(windows) { crate::app::RightClick::Paste } else { crate::app::RightClick::Menu }, "as the platform's terminals");
 }

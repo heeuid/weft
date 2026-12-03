@@ -327,6 +327,7 @@ Windows에서 OpenGL로 그리면 절전·잠금을 몇 번 거친 뒤 다시 �
 | `Ctrl+V` | 붙여넣기 (bracketed paste). vim·nano 같은 전체 화면 프로그램 안에서는 그 프로그램의 키(`^V`: vim의 블록 선택, 다음 키 그대로 넣기)로 가고, 그때 붙여넣기는 `Ctrl+Shift+V`나 `Shift+Insert` (클립보드에 무엇이 있든 같음. 붙여넣기 명령의 `Ctrl+V`가 `auto`; `program`이면 늘 프로그램에, `weft`면 늘 붙여넣기. Mac은 `⌘V`가 붙여넣기이고 `Ctrl+V`는 늘 프로그램에). bracketed paste가 없는 곳(cmd.exe, 시리얼, 요청하지 않은 셸)에 줄바꿈이 든 글을 붙이면 각 줄이 바로 실행되므로, Windows Terminal처럼 먼저 물어봅니다(Enter 붙여넣기, Esc 취소; 5 KB가 넘어도). 설정이나 그 창의 체크로 끌 수 있음 |
 | `Ctrl+= / Ctrl+-` | 글꼴 크기 |
 | `Ctrl+S` | (에디터) 저장 |
+| 우클릭 (터미널) | 선택한 것이 있으면 복사, 없으면 붙여넣기(Windows Terminal·PuTTY처럼, Windows 기본). `Shift+우클릭`은 메뉴(복사·붙여넣기·분할…). macOS·Linux 기본은 메뉴. 설정 → Terminal → Right click |
 | `Ctrl+F` / `Ctrl+H` | (에디터) 찾기 / 바꾸기: `text` / `fuzzy` / `glob` / `regex`(아래 "찾는 방식", 줄 단위; 바꾸기는 text와 regex만, 바꿀 말에 `$1`), 대소문자(`Aa`), 일치마다 배경·현재 위치는 진하게, 바꾸기는 `Ctrl+Z`로 되돌림, `Enter`·`F3` 다음, `Shift+Enter`·`Shift+F3` 이전, `Replace`(하나) / `All`(전부), `Esc` 닫기 |
 
 ## 디자인

@@ -8,6 +8,13 @@ things are only fixed.
 ## 0.16.0
 
 Added
+- **Paste with a right click.** In a terminal a right click copies what
+  is selected, or pastes when nothing is, as Windows Terminal and PuTTY
+  do (Shift+right-click opens weft's menu); the default on Windows. On
+  macOS and Linux a right click opens the menu as before; Settings →
+  Terminal → Right click switches either way. The menu has Paste too.
+  A paste this way is as any other: asked first when it would run line
+  by line, bracketed when the program takes it so.
 - **Every terminal tab in a list.** With more tabs than fit, the count
   on the tab bar (`12 tabs ▾`) opens a list of them all, as the
   editor's Tabs list: a click switches to a tab and brings it into
