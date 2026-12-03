@@ -5,6 +5,28 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## 0.17.0
+
+Added
+- **More than one window.** "New window" in the palette opens one (a
+  terminal of this PC); a tab moves to another window or a new one from
+  its right-click menu, or dragged out of its window: dropped on another
+  window's tabs it goes there, anywhere else it opens a new window where
+  it is dropped. Its terminal goes on as it was (a running command, the
+  scrollback, a remote connection). Each window has its own layout, side
+  panels, editor tabs, find, Git panel inputs and notices; connections,
+  open files and settings are shared (one file open in two windows is
+  one document with a tab in each). Closing another window ends its
+  tabs' sessions and asks about what only it has; closing the main
+  window, or a restart from any window, closes weft and asks about all.
+  The windows, where they were and their tabs, come back the next time.
+
+Changed
+- Inside: one model per weft and one view per window (requests answered
+  in the window that asked, every window's egui state its own), agent
+  requests typed, the panels and the host code in one file per part, and
+  tests that keep that structure.
+
 ## 0.16.0
 
 Added

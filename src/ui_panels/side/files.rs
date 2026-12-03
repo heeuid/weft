@@ -1,0 +1,724 @@
+//! Files: a host's folders as a tree, the filter's matches, what a right-click on picked files offers.
+
+use super::*;
+
+impl App {
+    pub(in crate::ui_panels) fn ui_files(&mut self, ui: &mut Ui) {
+        if self.win.side.root.is_none() {
+            let host = self.active_host();
+            let dir = self
+                .active_pane()
+                .and_then(|p| p.term.cwd.clone().or(p.initial_cwd.clone()))
+                .or_else(|| self.model.conns.get(&host).and_then(|c| c.home()));
+            match dir {
+                Some(d) => self.set_root(&host, &d),
+                None => {
+                    ui.label(RichText::new("waiting for the shell to report its directory…").color(theme::text_faint()));
+                    return;
+                }
+            }
+        }
+        let (host, root) = self.win.side.root.clone().unwrap();
+        // The active terminal can be sent to the browsed folder when it is on
+        // this host and waiting at a prompt.
+        let cd_target = self.active_pane_id().filter(|id| self.model.panes.get(id).map(|p| p.host == host && p.term.at_prompt()).unwrap_or(false));
+        let mut cd_to: Option<String> = None;
+        // Header: host + breadcrumbs.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.painter().circle_filled(ui.cursor().min + vec2(5.0, 11.0), 3.5, host_color(&host));
+            ui.add_space(12.0);
+            // Buttons first, from the right; the host name gets what is left
+            // (cut with … and shown whole on hover) instead of running under them.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let tip = match cd_target {
+                    Some(_) => format!("cd the terminal here: {root}"),
+                    None => "cd the terminal here (needs a terminal on this host at a prompt)".to_string(),
+                };
+                let color = if cd_target.is_some() { theme::text_dim() } else { theme::text_faint() };
+                if icons::button_colored(ui, Icon::EnterHere, &tip, color).clicked() && cd_target.is_some() {
+                    cd_to = Some(root.clone());
+                }
+                if icons::button(ui, Icon::Refresh, "refresh (back to the terminal's directory when following)").clicked() {
+                    // Following: go back to the terminal's directory even after
+                    // browsing elsewhere (Up, breadcrumbs).
+                    let target = self.active_pane().filter(|_| self.win.side.follow).and_then(|p| p.term.cwd.clone().map(|c| (p.host.clone(), c)));
+                    let (h, dir) = target.unwrap_or_else(|| (host.clone(), root.clone()));
+                    let keys: Vec<_> = self.model.dir_cache.keys().filter(|(k, _)| k == &h).cloned().collect();
+                    for k in keys {
+                        self.model.dir_cache.remove(&k);
+                    }
+                    // Work trees made or gone meanwhile: asked again.
+                    self.git_forget(&h);
+                    self.win.side.root = Some((h.clone(), dir.clone()));
+                    self.win.actions.push(Action::ListDir(h, dir));
+                }
+                if icons::button(ui, Icon::Up, "parent directory").clicked() {
+                    self.set_root(&host, &parent(&root));
+                }
+                let fc = if self.win.side.follow { theme::accent() } else { theme::text_faint() };
+                if icons::button_colored(ui, Icon::Terminal, "follow the terminal's directory", fc).clicked() {
+                    self.win.side.follow = !self.win.side.follow;
+                    self.model.settings.follow_cwd = self.win.side.follow;
+                    if self.win.side.follow {
+                        self.on_active_changed();
+                    }
+                }
+                // A new folder or file in the folder shown.
+                ui.menu_button(RichText::new("+").size(15.0).color(theme::text_dim()), |ui| {
+                    use crate::fileops::FileOpKind;
+                    for (label, kind) in [("New folder…", FileOpKind::NewFolder), ("New file…", FileOpKind::NewFile)] {
+                        if ui.button(label).clicked() {
+                            self.ask_file_op(kind, &host, &root, true);
+                            ui.close_menu();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("new folder or file here");
+                // What to show: hidden files, what git ignores.
+                let lit = self.model.settings.show_hidden || !self.model.settings.show_ignored;
+                ui.menu_button(RichText::new("\u{f06e}").size(13.0).color(if lit { theme::accent() } else { theme::text_dim() }), |ui| {
+                    let mut changed = ui.checkbox(&mut self.model.settings.show_hidden, "Hidden files (.name, hidden attribute)").changed();
+                    changed |= ui.checkbox(&mut self.model.settings.show_ignored, "Git-ignored files (.gitignore)").changed();
+                    if changed {
+                        self.model.dir_cache.clear();
+                        self.save_settings();
+                    }
+                })
+                .response
+                .on_hover_text(format!(
+                    "show: hidden files {}, git-ignored files {}",
+                    if self.model.settings.show_hidden { "on" } else { "off" },
+                    if self.model.settings.show_ignored { "on" } else { "off" }
+                ));
+                ui.add_space(4.0);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    // Browse another host here (each side panel can show its
+                    // own: two hosts side by side, drag files across to copy).
+                    let mut pick: Option<String> = None;
+                    let hosts: Vec<String> = self.model.settings.profiles.iter().map(|p| p.name.clone()).collect();
+                    ui.menu_button(RichText::new(format!("{host} \u{25be}")).size(12.0).color(theme::text()), |ui| {
+                        for h in &hosts {
+                            if ui.selectable_label(*h == host, h).clicked() {
+                                pick = Some(h.clone());
+                                ui.close_menu();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(format!("{host} — browse another host in this panel"));
+                    if let Some(h) = pick.filter(|h| *h != host) {
+                        let home = match self.model.conns.get(&h).and_then(|c| c.home()) {
+                            Some(d) => d,
+                            None if h == "local" => std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| "/".into()).replace('\\', "/"),
+                            None => "~".into(),
+                        };
+                        self.win.side.follow = false;
+                        self.set_root(&h, &home);
+                    }
+                });
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let mut acc = String::new();
+            let parts: Vec<&str> = root.split('/').collect();
+            for (i, part) in parts.iter().enumerate() {
+                if i == 0 {
+                    acc = if part.is_empty() { "/".into() } else { format!("{part}/") };
+                } else if !part.is_empty() {
+                    acc = join(&acc, part);
+                } else {
+                    continue;
+                }
+                let label = if i == 0 && part.is_empty() { "/".to_string() } else { part.to_string() };
+                let last = i == parts.len() - 1;
+                let r = ui.add(egui::Label::new(RichText::new(weft_core::shown(&label)).size(11.5).color(if last { theme::text() } else { theme::text_dim() })).sense(Sense::click()));
+                if r.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if r.clicked() {
+                    self.set_root(&host, &acc.clone());
+                }
+                let seg = acc.clone();
+                r.on_hover_text("click: browse here \u{00b7} right-click: cd the terminal").context_menu(|ui| {
+                    if ui.add_enabled(cd_target.is_some(), egui::Button::new("cd terminal here")).clicked() {
+                        cd_to = Some(seg.clone());
+                        ui.close_menu();
+                    }
+                });
+                if !last && i > 0 {
+                    ui.label(RichText::new(" / ").size(11.5).color(theme::text_faint()));
+                }
+            }
+        });
+        if let (Some(dir), Some(id)) = (cd_to, cd_target) {
+            self.win.actions.push(Action::Run(id, self.cd_in(id, &dir)));
+        }
+        // Filter over everything under the root: fuzzy / glob / regex.
+        let mut open_first = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let w = (ui.available_width() - 72.0).max(60.0);
+            let r = ui.add(TextEdit::singleline(&mut self.win.side.filter).hint_text(self.model.settings.find_mode.hint()).desired_width(w));
+            open_first = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            // One dropdown for the match mode.
+            let before = self.model.settings.find_mode;
+            egui::ComboBox::from_id_salt("find-mode")
+                .selected_text(RichText::new(before.label()).size(11.5))
+                .width(64.0)
+                .show_ui(ui, |ui| {
+                    for m in MatchMode::ALL {
+                        ui.selectable_value(&mut self.model.settings.find_mode, m, m.label()).on_hover_text(m.about());
+                    }
+                })
+                .response
+                .on_hover_text(before.about());
+        });
+        ui.add_space(2.0);
+        if !self.win.side.filter.trim().is_empty() {
+            self.ui_find_results(ui, &host, &root, open_first);
+            return;
+        }
+
+        // Flatten the visible tree from the local cache.
+        struct TRow {
+            depth: usize,
+            name: String,
+            path: String,
+            dir: bool,
+            link: bool,
+            size: u64,
+            open: bool,
+        }
+        let mut rows: Vec<TRow> = Vec::new();
+        let mut want: Vec<String> = Vec::new();
+        let filter = find::TextFilter::new(&self.win.side.filter);
+        fn walk(app: &App, host: &str, dir: &str, depth: usize, filter: &find::TextFilter, rows: &mut Vec<TRow>, want: &mut Vec<String>) {
+            let key = (host.to_string(), dir.to_string());
+            match app.model.dir_cache.get(&key) {
+                None => want.push(dir.to_string()),
+                Some(l) => {
+                    if l.at.elapsed() > Duration::from_secs(30) {
+                        want.push(dir.to_string());
+                    }
+                    for e in &l.entries {
+                        let path = join(dir, &e.name);
+                        let open = e.dir && app.win.side.expanded.contains(&(host.to_string(), path.clone()));
+                        let matches = filter.hit(&e.name);
+                        if matches || open {
+                            rows.push(TRow { depth, name: e.name.clone(), path: path.clone(), dir: e.dir, link: e.link, size: e.size, open });
+                        }
+                        if open && depth < 12 {
+                            walk(app, host, &path, depth + 1, filter, rows, want);
+                        }
+                    }
+                }
+            }
+        }
+        walk(self, &host, &root, 0, &filter, &mut rows, &mut want);
+        for w in want {
+            self.list_dir(&host, &w);
+        }
+        let loading = self.model.inflight.contains(&(host.clone(), root.clone())) && !self.model.dir_cache.contains_key(&(host.clone(), root.clone()));
+        let root_error = self.model.dir_cache.get(&(host.clone(), root.clone())).and_then(|l| l.error.clone());
+        let pane = self.pane_of(&host);
+        let at_prompt = pane.and_then(|id| self.model.panes.get(&id)).map(|p| p.term.at_prompt()).unwrap_or(false);
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            if loading {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("listing…").color(theme::text_faint()));
+                });
+            }
+            if let Some(e) = &root_error {
+                ui.label(RichText::new(e).size(12.0).color(theme::error()));
+            } else if rows.is_empty() && !loading {
+                ui.label(RichText::new("empty").color(theme::text_faint()));
+            }
+            let send_to = self.send_targets(&host);
+            // git's word on each row: what changed (a folder: something in it).
+            let git = self.git_status_at(&host, &root);
+            // The branch, and how much changed: a click shows the changes.
+            if let Some(st) = git.as_ref().map(|g| g.status.clone()) {
+                let branch = st.branch.clone().unwrap_or_else(|| "no branch".into());
+                let mut line = format!("\u{e0a0} {branch}");
+                if st.ahead > 0 || st.behind > 0 {
+                    line.push_str(&format!("  ↑{} ↓{}", st.ahead, st.behind));
+                }
+                line.push_str(&match st.changed() {
+                    0 => "  · nothing changed".to_string(),
+                    1 => "  · 1 change".to_string(),
+                    n => format!("  · {n} changes"),
+                });
+                let r = ui.add(egui::Label::new(RichText::new(line).size(11.5).color(theme::text_dim())).sense(Sense::click()));
+                if r.on_hover_text("git: the changes, to look at, stage and commit (the Git tab)").clicked() {
+                    self.win.side.tab = SideTab::Git;
+                }
+            }
+            // The rows in order, for a Shift+click's range and a box's rows.
+            let order: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
+            let mods = ui.input(|i| i.modifiers);
+            let mut row_rects: Vec<(egui::Rect, String)> = Vec::new();
+            // Picked together (in this panel, of the rows it shows: folded
+            // away, renamed or deleted ones drop out): what a drag,
+            // Download, Send to, Copy paths, Delete take. None: the one
+            // selected.
+            let here = (host.clone(), root.clone());
+            let settled = self.win.side.filter.is_empty() && !rows.is_empty() && !self.model.inflight.iter().any(|(h, _)| *h == host);
+            if self.win.side.picked_in == here && settled && !self.win.side.picked.is_empty() {
+                let shown: std::collections::HashSet<&str> = order.iter().map(|s| s.as_str()).collect();
+                self.win.side.picked.retain(|p| shown.contains(p.as_str()));
+            }
+            let picked: Vec<String> = match self.win.side.picked_in == here && !self.win.side.picked.is_empty() {
+                true => self.win.side.picked.clone(),
+                false => self.win.side.selected.clone().into_iter().collect(),
+            };
+            for r in &rows {
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
+                row_rects.push((rect, r.path.clone()));
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                // Dragged onto another Files panel, a folder or a terminal:
+                // copied there; a row of those picked takes them all.
+                if resp.drag_started() {
+                    // A folder with something in it picked too: the folder once.
+                    let paths = if picked.contains(&r.path) { crate::dragout::outermost(&picked) } else { vec![r.path.clone()] };
+                    if !picked.contains(&r.path) {
+                        self.win.side.selected = Some(r.path.clone());
+                        self.win.side.picked.clear();
+                    }
+                    self.win.file_drag = Some((host.clone(), paths));
+                }
+                if r.dir {
+                    self.win.drop_dirs.push((rect.intersect(ui.clip_rect()), host.clone(), r.path.clone()));
+                }
+                if self.win.file_drag.as_ref().is_some_and(|d| d.0 == host && d.1.contains(&r.path)) {
+                    ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0_f32, theme::accent()), egui::StrokeKind::Inside);
+                }
+                let p = ui.painter();
+                let selected = picked.contains(&r.path);
+                if selected {
+                    p.rect_filled(rect, CornerRadius::same(4), theme::tint(theme::accent(), 45));
+                } else if resp.hovered() {
+                    p.rect_filled(rect, CornerRadius::same(4), theme::bg_hover());
+                }
+                let x = rect.left() + 4.0 + r.depth as f32 * 14.0;
+                if r.dir {
+                    icons::paint(p, egui::Rect::from_min_size(pos2(x, rect.top() + 5.0), vec2(12.0, 12.0)), if r.open { Icon::ChevronDown } else { Icon::ChevronRight }, theme::text_faint());
+                }
+                icons::paint(p, egui::Rect::from_min_size(pos2(x + 14.0, rect.top() + 3.0), vec2(16.0, 16.0)), if r.dir { Icon::Folder } else { Icon::File }, if r.dir { theme::ansi(4) } else { theme::text_faint() });
+                let mark = git.as_ref().and_then(|g| g.mark(&r.path, r.dir));
+                let name_col = match mark {
+                    Some(m) if m != '•' => crate::gitui::mark_color(m),
+                    _ if r.dir => theme::text(),
+                    _ => theme::text_dim(),
+                };
+                let label = if r.link { format!("{} ↪", r.name) } else { r.name.clone() };
+                let mut name_end = rect.right() - 6.0;
+                if !r.dir {
+                    let size = human_size(r.size);
+                    name_end -= text_width(p, &size, FontId::proportional(11.0)) + 8.0;
+                    p.text(pos2(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, size, FontId::proportional(11.0), theme::text_faint());
+                }
+                // git's letter, left of the size.
+                if let Some(m) = mark {
+                    let w = 14.0;
+                    p.text(pos2(name_end - w / 2.0, rect.center().y), Align2::CENTER_CENTER, m.to_string(), FontId::monospace(11.5), crate::gitui::mark_color(m));
+                    name_end -= w + 2.0;
+                    if resp.hovered() {
+                        resp.clone().on_hover_text(format!("git: {}", crate::gitui::mark_meaning(m)));
+                    }
+                }
+                text_fit(p, pos2(x + 34.0, rect.center().y), &label, FontId::proportional(13.0), name_col, name_end - (x + 34.0));
+                // One click selects (and expands folders); opening a file takes a
+                // double-click or the context menu. Ctrl+click picks one more
+                // (or one less), Shift+click the rows from the selected one.
+                let (ctrl, shift) = (mods.command || mods.ctrl, mods.shift);
+                // The range's other end: the one selected, if shown here.
+                let anchor = self.win.side.selected.as_ref().and_then(|s| order.iter().position(|p| p == s));
+                if resp.clicked() && shift && anchor.is_some() {
+                    let (a, b) = (anchor.unwrap_or(0), order.iter().position(|p| *p == r.path).unwrap_or(0));
+                    self.win.side.picked = order[a.min(b)..=a.max(b)].to_vec();
+                    self.win.side.picked_in = here.clone();
+                } else if resp.clicked() && ctrl {
+                    if self.win.side.picked_in != here || self.win.side.picked.is_empty() {
+                        self.win.side.picked = picked.clone();
+                        self.win.side.picked_in = here.clone();
+                    }
+                    match self.win.side.picked.iter().position(|p| *p == r.path) {
+                        Some(i) => {
+                            self.win.side.picked.remove(i);
+                            // The one selected: one still picked.
+                            self.win.side.selected = self.win.side.picked.last().cloned();
+                        }
+                        None => {
+                            self.win.side.picked.push(r.path.clone());
+                            self.win.side.selected = Some(r.path.clone());
+                        }
+                    }
+                } else if resp.clicked() || (resp.secondary_clicked() && !picked.contains(&r.path)) {
+                    self.win.side.selected = Some(r.path.clone());
+                    self.win.side.picked.clear();
+                }
+                if resp.clicked() && r.dir && !ctrl && !shift {
+                    let key = (host.clone(), r.path.clone());
+                    if !self.win.side.expanded.remove(&key) {
+                        self.win.side.expanded.insert(key);
+                        self.win.actions.push(Action::ListDir(host.clone(), r.path.clone()));
+                    }
+                }
+                if resp.double_clicked() {
+                    if r.dir {
+                        match pane {
+                            Some(id) if at_prompt => self.win.actions.push(Action::Run(id, self.cd_in(id, &r.path))),
+                            _ => self.win.actions.push(Action::SetRoot(host.clone(), r.path.clone())),
+                        }
+                    } else {
+                        self.win.actions.push(Action::OpenFile(host.clone(), r.path.clone(), 1));
+                    }
+                }
+                let (path, isdir) = (r.path.clone(), r.dir);
+                // What a double-click does here: a cd only in a terminal of
+                // this host at its prompt; else the folder becomes the root.
+                let hover = match (isdir, pane.is_some() && at_prompt) {
+                    (true, true) => "click: expand · double-click: cd in the terminal · Ctrl/Shift+click: pick several · drag out of the window: to another app",
+                    (true, false) => "click: expand · double-click: make it the root (no terminal of this host at its prompt to cd in) · Ctrl/Shift+click: pick several",
+                    _ => "double-click: open in editor · Ctrl/Shift+click: pick several · drag out of the window: to another app",
+                };
+                let many = picked.len() > 1 && picked.contains(&path);
+                resp.on_hover_text(hover).context_menu(|ui| {
+                    // Several picked: what is done to them all.
+                    if many {
+                        self.picked_menu(ui, &host, &picked, pane, &send_to);
+                        return;
+                    }
+                    if !isdir && ui.button("Open in editor").clicked() {
+                        self.win.actions.push(Action::OpenFile(host.clone(), path.clone(), 1));
+                        ui.close_menu();
+                    }
+                    if !isdir && ui.button("Blame").on_hover_text("each line with the commit that last changed it").clicked() {
+                        self.win.actions.push(Action::Blame(host.clone(), path.clone()));
+                        ui.close_menu();
+                    }
+                    if isdir {
+                        if ui.add_enabled(at_prompt, egui::Button::new("cd in terminal")).on_disabled_hover_text("no terminal of this host at its prompt").clicked() {
+                            if let Some(id) = pane {
+                                self.win.actions.push(Action::Run(id, self.cd_in(id, &path)));
+                            }
+                            ui.close_menu();
+                        }
+                        if ui.button("Make this the root").clicked() {
+                            self.win.actions.push(Action::SetRoot(host.clone(), path.clone()));
+                            ui.close_menu();
+                        }
+                        if ui.button("New tab here").clicked() {
+                            self.win.actions.push(Action::NewTab(host.clone(), Some(path.clone())));
+                            ui.close_menu();
+                        }
+                    }
+                    if ui.add_enabled(pane.is_some(), egui::Button::new("Insert path at prompt")).on_disabled_hover_text("no terminal of this host is the active one").clicked() {
+                        if let Some(id) = pane {
+                            self.win.actions.push(Action::Send(id, format!("{} ", self.quote_in(id, &path)).into_bytes()));
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("Copy path").clicked() {
+                        self.win.actions.push(Action::Copy(path.clone()));
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    {
+                        use crate::fileops::{parent_of, FileOpKind};
+                        // New ones go into a folder, or beside a file.
+                        let into = if isdir { path.clone() } else { parent_of(&path) };
+                        for (label, kind) in [("New folder…", FileOpKind::NewFolder), ("New file…", FileOpKind::NewFile)] {
+                            if ui.button(label).clicked() {
+                                if isdir {
+                                    self.win.side.expanded.insert((host.clone(), path.clone()));
+                                }
+                                self.ask_file_op(kind, &host, &into, true);
+                                ui.close_menu();
+                            }
+                        }
+                        if ui.button("Rename…").clicked() {
+                            self.ask_file_op(FileOpKind::Rename, &host, &path, isdir);
+                            ui.close_menu();
+                        }
+                        if ui.button("Delete…").clicked() {
+                            self.ask_file_op(FileOpKind::Delete, &host, &path, isdir);
+                            ui.close_menu();
+                        }
+                    }
+                    // Copies to another host or folder (also by dragging the row).
+                    ui.separator();
+                    if host != "local" && ui.button("Download").on_hover_text(format!("to {}", crate::transfer::downloads_dir())).clicked() {
+                        self.start_transfer(&host, &path, "local", &crate::transfer::downloads_dir());
+                        ui.close_menu();
+                    }
+                    ui.menu_button("Send to", |ui| {
+                        if send_to.is_empty() {
+                            ui.label(RichText::new("open another host's Files panel or terminal first").size(12.0).color(theme::text_faint()));
+                        }
+                        for (h, dir, why) in &send_to {
+                            if ui.button(format!("{h}:{dir}")).on_hover_text(why).clicked() {
+                                self.start_transfer(&host, &path, h, dir);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                });
+            }
+            // The space below the rows: a box dragged there picks the rows it
+            // crosses (with Ctrl, more of them); a click there picks none.
+            let rest = ui.available_size().max(vec2(0.0, 24.0));
+            let (blank, bresp) = ui.allocate_exact_size(vec2(ui.available_width(), rest.y.max(24.0)), Sense::click_and_drag());
+            if bresp.clicked() {
+                self.win.side.picked.clear();
+            }
+            // (Where the box started is kept from the rows' top, so that it
+            // stays on its rows as they scroll.)
+            let origin = ui.min_rect().min;
+            if bresp.drag_started() {
+                if let Some(at) = bresp.interact_pointer_pos() {
+                    let before = if mods.command || mods.ctrl { picked.clone() } else { Vec::new() };
+                    self.win.side.band = Some((egui::Pos2::ZERO + (at - origin), mods.command || mods.ctrl, before));
+                    self.win.side.picked_in = here.clone();
+                }
+            }
+            // The box ends with the button (wherever it is let go), and with
+            // the panel showing another folder.
+            let held = ui.input(|i| i.pointer.primary_down());
+            if self.win.side.picked_in != here {
+                self.win.side.band = None;
+            }
+            if let (Some((start, _, before)), Some(now)) = (self.win.side.band.clone(), ui.input(|i| i.pointer.latest_pos())) {
+                let band = egui::Rect::from_two_pos(origin + start.to_vec2(), now);
+                ui.painter().rect(band, CornerRadius::same(2), theme::tint(theme::accent(), 30), Stroke::new(1.0_f32, theme::accent()), egui::StrokeKind::Inside);
+                let mut now_picked = before.clone();
+                let mut seen: std::collections::HashSet<String> = before.iter().cloned().collect();
+                for (r, p) in &row_rects {
+                    if r.intersects(band) && seen.insert(p.clone()) {
+                        now_picked.push(p.clone());
+                    }
+                }
+                if let Some(last) = now_picked.last() {
+                    self.win.side.selected = Some(last.clone());
+                }
+                self.win.side.picked = now_picked;
+            }
+            if !held {
+                self.win.side.band = None;
+            }
+            let _ = blank;
+            // Ctrl+A over the panel: every row shown; Esc: none.
+            if ui.ui_contains_pointer() && !ui.ctx().wants_keyboard_input() {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+                    self.win.side.picked = order.clone();
+                    self.win.side.picked_in = here.clone();
+                }
+                if !self.win.side.picked.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    self.win.side.picked.clear();
+                }
+            }
+        });
+    }
+
+    /// The menu for several rows picked together.
+    pub(in crate::ui_panels) fn picked_menu(&mut self, ui: &mut Ui, host: &str, picked: &[String], pane: Option<usize>, send_to: &[(String, String, String)]) {
+        ui.label(RichText::new(format!("{} picked", picked.len())).size(11.5).color(theme::text_faint()));
+        if ui.add_enabled(pane.is_some(), egui::Button::new("Insert paths at prompt")).on_disabled_hover_text("no terminal of this host is the active one").clicked() {
+            if let Some(id) = pane {
+                let line: String = picked.iter().map(|p| format!("{} ", self.quote_in(id, p))).collect();
+                self.win.actions.push(Action::Send(id, line.into_bytes()));
+            }
+            ui.close_menu();
+        }
+        if ui.button("Copy paths").on_hover_text("one a line").clicked() {
+            self.win.actions.push(Action::Copy(picked.join("\n")));
+            ui.close_menu();
+        }
+        ui.separator();
+        // A folder with something in it picked too: the folder once.
+        let outer = crate::dragout::outermost(picked);
+        if ui.button(format!("Delete {}…", outer.len())).clicked() {
+            self.ask_delete_many(host, &outer);
+            ui.close_menu();
+        }
+        ui.separator();
+        if host != "local" && ui.button(format!("Download {}", outer.len())).on_hover_text(format!("to {}", crate::transfer::downloads_dir())).clicked() {
+            for p in &outer {
+                self.start_transfer(host, p, "local", &crate::transfer::downloads_dir());
+            }
+            ui.close_menu();
+        }
+        ui.menu_button(format!("Send {} to", outer.len()), |ui| {
+            if send_to.is_empty() {
+                ui.label(RichText::new("open another host's Files panel or terminal first").size(12.0).color(theme::text_faint()));
+            }
+            for (h, dir, why) in send_to {
+                if ui.button(format!("{h}:{dir}")).on_hover_text(why).clicked() {
+                    for p in &outer {
+                        self.start_transfer(host, p, h, dir);
+                    }
+                    ui.close_menu();
+                }
+            }
+        });
+    }
+
+    /// The filter's matches under the root (instead of the tree while typing).
+    pub(in crate::ui_panels) fn ui_find_results(&mut self, ui: &mut Ui, host: &str, root: &str, open_first: bool) {
+        let key = (host.to_string(), root.to_string());
+        // The names as hidden and git-ignored files are shown now (made
+        // the other way, hidden files were still found after they were
+        // turned off).
+        let shown = (self.model.settings.show_hidden, self.model.settings.show_ignored);
+        let index = self.model.find_index.get(&key).filter(|i| i.shown == shown);
+        let stale = index.map(|i| i.at.elapsed() > Duration::from_secs(60)).unwrap_or(true);
+        if stale && !self.model.find_inflight.contains(&key) {
+            self.model.find_inflight.insert(key.clone());
+            let req = weft_core::agent::Op::Tree { path: root.to_string(), hidden: shown.0, ignored: shown.1, max: 20000 };
+            self.request(host, req, Pending::Tree { root: root.to_string(), shown });
+        }
+        let Some(index) = self.model.find_index.get(&key).filter(|i| i.shown == shown) else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("indexing names under this folder\u{2026}").size(12.0).color(theme::text_faint()));
+            });
+            return;
+        };
+        let query = self.win.side.filter.trim().to_string();
+        let mode = self.model.settings.find_mode;
+        let rkey = (host.to_string(), root.to_string(), query.clone(), mode, index.generation);
+        if self.win.find_result.as_ref().map(|r| r.key != rkey).unwrap_or(true) {
+            let (hits, total, error) = match find::Matcher::new(mode, &query) {
+                Ok(m) => {
+                    let (h, t) = find::search(&m, &index.entries, 500);
+                    (h, t, None)
+                }
+                Err(e) => (Vec::new(), 0, Some(e)),
+            };
+            self.win.find_result = Some(FindResult { key: rkey, hits, total, error });
+        }
+        let index = &self.model.find_index[&key];
+        let Some(res) = self.win.find_result.as_ref() else { return };
+        let (status, color) = match &res.error {
+            Some(e) => (e.lines().last().unwrap_or(e).to_string(), theme::error()),
+            None => (
+                format!(
+                    "{} {} \u{00b7} {} names{}{}",
+                    res.total,
+                    if res.total == 1 { "match" } else { "matches" },
+                    index.entries.len(),
+                    if index.truncated { " (first 20000)" } else { "" },
+                    if res.total > res.hits.len() { " \u{00b7} first 500 shown" } else { "" }
+                ),
+                theme::text_faint(),
+            ),
+        };
+        ui.label(RichText::new(status).size(11.0).color(color));
+        let selected = self.win.side.selected.clone();
+        let mut select: Option<String> = None;
+        let mut open: Option<(String, bool)> = None;
+        let mut menu: Option<(String, bool, &'static str)> = None;
+        if open_first {
+            if let Some((i, _)) = res.hits.first() {
+                let (rel, dir) = &index.entries[*i];
+                open = Some((join(root, rel), *dir));
+            }
+        }
+        let can_insert = self.pane_of(host).is_some();
+        ScrollArea::vertical().id_salt("find-results").auto_shrink([false, false]).show_rows(ui, 22.0, res.hits.len(), |ui, range| {
+            for (i, pos) in &res.hits[range] {
+                let (rel, dir) = &index.entries[*i];
+                let abs = join(root, rel);
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                let p = ui.painter();
+                if selected.as_deref() == Some(abs.as_str()) {
+                    p.rect_filled(rect, CornerRadius::same(4), theme::tint(theme::accent(), 45));
+                } else if resp.hovered() {
+                    p.rect_filled(rect, CornerRadius::same(4), theme::bg_hover());
+                }
+                icons::paint(p, egui::Rect::from_min_size(pos2(rect.left() + 4.0, rect.top() + 3.0), vec2(16.0, 16.0)), if *dir { Icon::Folder } else { Icon::File }, if *dir { theme::ansi(4) } else { theme::text_faint() });
+                // Name first, then its folder; matched characters in the accent color.
+                let chars: Vec<char> = rel.chars().collect();
+                let name_at = chars.iter().rposition(|&c| c == '/').map(|k| k + 1).unwrap_or(0);
+                let mut job = LayoutJob::default();
+                let put = |job: &mut LayoutJob, range: std::ops::Range<usize>, base: Color32, size: f32| {
+                    for (c, of) in weft_core::shown_chars(&chars[range.clone()]) {
+                        let hit = (of.start + range.start..of.end + range.start).any(|k| pos.contains(&k));
+                        let fmt = egui::TextFormat { font_id: FontId::proportional(size), color: if hit { theme::accent() } else { base }, underline: if hit { Stroke::new(1.0_f32, theme::accent()) } else { Stroke::NONE }, ..Default::default() };
+                        job.append(&c.to_string(), 0.0, fmt);
+                    }
+                };
+                put(&mut job, name_at..chars.len(), if *dir { theme::text() } else { theme::text_dim() }, 13.0);
+                if name_at > 0 {
+                    job.append("   ", 0.0, egui::TextFormat { font_id: FontId::proportional(11.0), ..Default::default() });
+                    put(&mut job, 0..name_at - 1, theme::text_faint(), 11.0);
+                }
+                let galley = ui.fonts(|f| f.layout_job(job));
+                ui.painter().with_clip_rect(rect).galley(pos2(rect.left() + 24.0, rect.center().y - galley.size().y / 2.0), galley, theme::text());
+                if resp.clicked() {
+                    select = Some(abs.clone());
+                }
+                if resp.double_clicked() {
+                    open = Some((abs.clone(), *dir));
+                }
+                let (abs_m, dir_m) = (abs.clone(), *dir);
+                resp.on_hover_text(if *dir { "double-click: show in the tree" } else { "double-click: open in editor" }).context_menu(|ui| {
+                    for (label, act) in [("Open in editor", "open"), ("Show in the tree", "reveal"), ("Insert path at prompt", "insert"), ("Copy path", "copy")] {
+                        // (Insert: into a terminal of this host only.)
+                        let on = act != "insert" || can_insert;
+                        if (act != "open" || !dir_m) && ui.add_enabled(on, egui::Button::new(label)).on_disabled_hover_text("no terminal of this host is the active one").clicked() {
+                            menu = Some((abs_m.clone(), dir_m, act));
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(s) = select {
+            self.win.side.selected = Some(s);
+        }
+        match open {
+            Some((path, false)) => self.win.actions.push(Action::OpenFile(host.to_string(), path, 1)),
+            Some((path, true)) => self.reveal(host, root, &path),
+            None => {}
+        }
+        if let Some((path, dir, act)) = menu {
+            match act {
+                "open" => self.win.actions.push(Action::OpenFile(host.to_string(), path, 1)),
+                "reveal" => self.reveal(host, root, &path),
+                "insert" => {
+                    if let Some(id) = self.pane_of(host) {
+                        let q = self.quote_in(id, &path);
+                        self.win.actions.push(Action::Send(id, format!("{q} ").into_bytes()));
+                    }
+                }
+                _ => self.win.actions.push(Action::Copy(path)),
+            }
+            let _ = dir;
+        }
+    }
+
+    /// Clear the filter and show `path` in the tree: its folders expanded, it selected.
+    pub(in crate::ui_panels) fn reveal(&mut self, host: &str, root: &str, path: &str) {
+        let rel = path.strip_prefix(root).unwrap_or(path).trim_start_matches('/');
+        let mut acc = root.to_string();
+        let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+        let is_dir = self.model.find_index.get(&(host.to_string(), root.to_string())).and_then(|i| i.entries.iter().find(|e| e.0 == rel)).map(|e| e.1).unwrap_or(false);
+        let n = if is_dir { parts.len() } else { parts.len().saturating_sub(1) };
+        for part in &parts[..n] {
+            acc = join(&acc, part);
+            self.win.side.expanded.insert((host.to_string(), acc.clone()));
+            self.win.actions.push(Action::ListDir(host.to_string(), acc.clone()));
+        }
+        self.win.side.selected = Some(path.to_string());
+        self.win.side.filter.clear();
+    }
+
+    // ---- editor -----------------------------------------------------------------------
+}

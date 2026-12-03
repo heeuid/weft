@@ -15,7 +15,7 @@
 //! before had both: its weft part moves to state.json as weft starts (the
 //! old file kept as settings.json.bak).
 
-use crate::app::{App, Settings, ToastKind};
+use crate::app::{App, Settings, ToastKind, WindowState};
 use crate::host::DataDir;
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -169,9 +169,13 @@ pub fn prefs_of(s: &Settings) -> Map<String, Value> {
     m
 }
 
-/// What weft keeps on its own, as state.json's text.
-pub fn state_text(s: &Settings) -> String {
-    let mut out = Map::new();
+/// What weft keeps on its own for a window, as state.json's text: the
+/// window's part, and the settings kept there (`search`).
+pub fn state_text(s: &Settings, w: &WindowState) -> String {
+    let mut out = match serde_json::to_value(w) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
     if let Ok(Value::Object(mut m)) = serde_json::to_value(s) {
         for k in STATE_KEYS {
             if let Some(v) = m.remove(k) {
@@ -182,9 +186,16 @@ pub fn state_text(s: &Settings) -> String {
     serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default()
 }
 
+/// A window's part from its place in state.json (what is not there, or
+/// not valid, as a new window has it).
+pub fn window_state(state: &Map<String, Value>) -> WindowState {
+    let part: Map<String, Value> = STATE_KEYS.iter().filter_map(|k| state.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
+    serde_json::from_value(Value::Object(part)).unwrap_or_default()
+}
+
 /// The settings from settings.json's names over the defaults, weft's own
 /// part from `state` (or from settings.json, as before state.json).
-fn settings_from(prefs: &Map<String, Value>, state: Option<&Map<String, Value>>) -> Result<Settings, String> {
+fn settings_from(prefs: &Map<String, Value>, state: Option<&Map<String, Value>>) -> Result<(Settings, WindowState), String> {
     let mut all = prefs.clone();
     if let Some(st) = state {
         for k in STATE_KEYS {
@@ -194,7 +205,8 @@ fn settings_from(prefs: &Map<String, Value>, state: Option<&Map<String, Value>>)
             }
         }
     }
-    serde_json::from_value(Value::Object(all)).map_err(|e| e.to_string())
+    let w = window_state(&all);
+    serde_json::from_value(Value::Object(all)).map(|s| (s, w)).map_err(|e| e.to_string())
 }
 
 /// What weft found as it started.
@@ -202,6 +214,8 @@ pub struct Loaded {
     /// The window this weft is (instances.rs).
     pub window: crate::instances::Claim,
     pub settings: Settings,
+    /// The window's part (state.json; settings.json before it).
+    pub state: WindowState,
     /// settings.json was not valid: its text and what is wrong.
     pub bad: Option<(String, String)>,
     /// settings.json as read (empty: none, or not valid), and as weft reads it.
@@ -220,11 +234,11 @@ pub fn load(data: &DataDir, wanted: Option<&str>, reopen: bool) -> Loaded {
     let window = crate::instances::claim(data, wanted, reopen, &restore);
     let state = window.state.clone();
     let state_raw: Option<()> = window.had_state.then_some(());
-    let (settings, bad, prefs_seen, to_move) = match prefs.and_then(|p| settings_from(&p, state.as_ref()).map(|s| (s, p))) {
-        Ok((s, p)) => {
+    let (settings, window_part, bad, prefs_seen, to_move) = match prefs.and_then(|p| settings_from(&p, state.as_ref()).map(|s| (s, p))) {
+        Ok(((s, w), p)) => {
             let to_move = state_raw.is_none() && STATE_KEYS.iter().any(|k| p.contains_key(*k));
             let seen = prefs_of(&s);
-            (s, None, Some(seen), to_move)
+            (s, w, None, Some(seen), to_move)
         }
         Err(e) => {
             data.log(&format!("settings.json: {e}"));
@@ -237,14 +251,14 @@ pub fn load(data: &DataDir, wanted: Option<&str>, reopen: bool) -> Loaded {
             } else {
                 None
             };
-            let s = settings_from(&Map::new(), state.as_ref().or(lenient.as_ref())).unwrap_or_default();
-            (s, Some((prefs_text.clone(), e)), None, false)
+            let (s, w) = settings_from(&Map::new(), state.as_ref().or(lenient.as_ref())).unwrap_or_default();
+            (s, w, Some((prefs_text.clone(), e)), None, false)
         }
     };
     // What weft read as valid only: a file not valid is not "what weft
     // had" (undone to it, it would pass for fixed).
     let prefs_text = if bad.is_some() { String::new() } else { prefs_text };
-    Loaded { window, settings, bad, prefs_text, prefs_seen, to_move }
+    Loaded { window, settings, state: window_part, bad, prefs_text, prefs_seen, to_move }
 }
 
 /// The settings weft knows by these names, said in a few words.
@@ -260,9 +274,9 @@ impl App {
     /// As weft starts on a settings.json from before state.json: its weft
     /// part moved to state.json, the old file kept as settings.json.bak.
     pub fn move_state_out(&mut self) {
-        let path = self.data.path("settings.json");
-        let _ = std::fs::copy(&path, self.data.path("settings.json.bak"));
-        let mut prefs = parse_object(&self.prefs_written).unwrap_or_default();
+        let path = self.model.data.path("settings.json");
+        let _ = std::fs::copy(&path, self.model.data.path("settings.json.bak"));
+        let mut prefs = parse_object(&self.model.prefs_written).unwrap_or_default();
         for k in STATE_KEYS {
             prefs.remove(k);
         }
@@ -272,22 +286,35 @@ impl App {
             return;
         }
         if write_whole(&path, &text).is_ok() {
-            self.prefs_written = text;
-            self.prefs_stamp = stamp(&path);
+            self.model.prefs_written = text;
+            self.model.prefs_stamp = stamp(&path);
         }
-        self.data.log("settings: the session moved from settings.json to state.json (settings.json.bak kept)");
+        self.model.data.log("settings: the session moved from settings.json to state.json (settings.json.bak kept)");
     }
 
-    /// This window's place in state.json, when it changed (or `always`).
-    /// Whether state.json has it now.
+    /// This weft's place in state.json (its main window's, the others in
+    /// it), when it changed (or `always`). Whether state.json has it now.
     pub fn save_state(&mut self, always: bool) -> bool {
-        let text = state_text(&self.settings);
-        if always || text != self.state_written {
-            let place = parse_object(&text).unwrap_or_default();
-            match crate::instances::save(&self.data, &self.window_id, place) {
-                Ok(()) => self.state_written = text,
+        let more = self.more_windows_state();
+        let main = if self.win.win_no == 0 {
+            state_text(&self.model.settings, &self.win.state)
+        } else {
+            let i = self.others.iter().position(|w| w.win_no == 0).unwrap_or(0);
+            self.with_win(i, |a| {
+                a.snapshot_window();
+                state_text(&a.model.settings, &a.win.state)
+            })
+        };
+        let mut place = parse_object(&main).unwrap_or_default();
+        if !more.is_empty() {
+            place.insert("more".into(), Value::Array(more));
+        }
+        let text = serde_json::to_string(&place).unwrap_or_default();
+        if always || text != self.model.state_written {
+            match crate::instances::save(&self.model.data, &self.model.window_id, place) {
+                Ok(()) => self.model.state_written = text,
                 Err(e) => {
-                    self.data.log(&format!("state.json: {e}"));
+                    self.model.data.log(&format!("state.json: {e}"));
                     return false;
                 }
             }
@@ -299,17 +326,17 @@ impl App {
     /// written over the file as it is now (what was changed in it outside
     /// meanwhile stays, and is taken). Not valid on disk: nothing written.
     pub fn save_prefs(&mut self) {
-        if self.settings_bad.is_some() {
+        if self.model.settings_bad.is_some() {
             return;
         }
         // (When each change here was made, up to now.)
         self.note_changed_here();
-        let mine = prefs_of(&self.settings);
-        let changed = differing(&mine, self.prefs_seen.as_ref());
+        let mine = prefs_of(&self.model.settings);
+        let changed = differing(&mine, self.model.prefs_seen.as_ref());
         if changed.is_empty() {
             return;
         }
-        let path = self.data.path("settings.json");
+        let path = self.model.data.path("settings.json");
         let on_disk = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             // None (removed, or never made): made with what weft has.
@@ -322,14 +349,14 @@ impl App {
         // Changed outside since weft last saw it: taken too (below). Empty
         // or not valid there: maybe an editor saving it; left to the next
         // look (poll_prefs tells which), nothing written now.
-        let outside = on_disk != self.prefs_written;
+        let outside = on_disk != self.model.prefs_written;
         let mut file = if !outside && on_disk.trim().is_empty() {
             Map::new()
         } else {
             match parse_object(&on_disk) {
                 Ok(m) => m,
                 Err(_) => {
-                    self.prefs_stamp = None;
+                    self.model.prefs_stamp = None;
                     return;
                 }
             }
@@ -337,7 +364,7 @@ impl App {
         // A setting changed in the file too since weft last saw it, and
         // later than here: the file's stays (the later one wins).
         let changed = if outside { self.later_here(&file, stamp(&path).map(|s| s.0), changed) } else { changed };
-        put(&mut file, &mine, self.prefs_seen.as_ref(), &changed);
+        put(&mut file, &mine, self.model.prefs_seen.as_ref(), &changed);
         // What would be written read as weft would: a value not of its
         // kind in the file said, and nothing written.
         let mut check = file.clone();
@@ -352,20 +379,20 @@ impl App {
         if let Err(e) = write_whole(&path, &text) {
             // Said once (it is tried again at the next save).
             let said = format!("settings.json not saved: {e}");
-            if self.prefs_failed.as_deref() != Some(said.as_str()) {
-                self.toast(said.clone(), ToastKind::Error);
-                self.prefs_failed = Some(said);
+            if self.model.prefs_failed.as_deref() != Some(said.as_str()) {
+                self.notify(said.clone(), ToastKind::Error);
+                self.model.prefs_failed = Some(said);
             }
             return;
         }
-        self.prefs_failed = None;
-        self.changed_here.clear();
-        self.prefs_written = text.clone();
-        self.prefs_stamp = stamp(&path);
+        self.model.prefs_failed = None;
+        self.model.changed_here.clear();
+        self.model.prefs_written = text.clone();
+        self.model.prefs_stamp = stamp(&path);
         self.show_prefs_in_editor(&text);
         let mut kept = false;
         if outside {
-            let old = self.settings.clone();
+            let old = self.model.settings.clone();
             if self.apply_settings_text(&text).is_ok() {
                 self.say_changed(&old, false);
                 // (A host a tab uses taken out outside: put back, below.)
@@ -377,7 +404,7 @@ impl App {
         for k in STATE_KEYS {
             written.remove(k);
         }
-        self.prefs_seen = settings_from(&written, None).ok().map(|s| prefs_of(&s));
+        self.model.prefs_seen = settings_from(&written, None).ok().map(|s| prefs_of(&s.0));
         if kept {
             self.save_prefs();
         }
@@ -387,29 +414,29 @@ impl App {
     /// (another editor, weft's own), read and applied, and what changed
     /// said; not valid, said once and left as it is.
     pub fn poll_prefs(&mut self) {
-        if self.prefs_checked.elapsed() < Duration::from_secs(1) {
+        if self.model.prefs_checked.elapsed() < Duration::from_secs(1) {
             return;
         }
-        self.prefs_checked = Instant::now();
+        self.model.prefs_checked = Instant::now();
         self.note_changed_here();
-        let path = self.data.path("settings.json");
+        let path = self.model.data.path("settings.json");
         let now = stamp(&path);
-        if now == self.prefs_stamp || now.is_none() {
+        if now == self.model.prefs_stamp || now.is_none() {
             return;
         }
-        self.prefs_stamp = now;
+        self.model.prefs_stamp = now;
         let Ok(text) = std::fs::read_to_string(&path) else {
             // (Held by another program a moment: read at the next look.)
-            self.prefs_stamp = None;
+            self.model.prefs_stamp = None;
             return;
         };
-        if text == self.prefs_written && !text.trim().is_empty() {
+        if text == self.model.prefs_written && !text.trim().is_empty() {
             // Undone back to what weft had: valid again.
-            self.prefs_unsure = None;
-            if self.settings_bad.take().is_some() {
-                self.toast("settings.json is valid again", ToastKind::Info);
-                if self.prefs_seen.is_none() {
-                    self.prefs_seen = Some(prefs_of(&self.settings));
+            self.model.prefs_unsure = None;
+            if self.model.settings_bad.take().is_some() {
+                self.notify("settings.json is valid again", ToastKind::Info);
+                if self.model.prefs_seen.is_none() {
+                    self.model.prefs_seen = Some(prefs_of(&self.model.settings));
                 }
             }
             return;
@@ -421,12 +448,12 @@ impl App {
             // (many empty the file, then write it). Read again a second
             // later; the same then, it is so (an empty file: the defaults).
             Err(e) => {
-                let settled = self.prefs_unsure.as_ref().is_some_and(|(t, at)| *t == text && at.elapsed() >= Duration::from_secs(1));
+                let settled = self.model.prefs_unsure.as_ref().is_some_and(|(t, at)| *t == text && at.elapsed() >= Duration::from_secs(1));
                 if !settled {
-                    if self.prefs_unsure.as_ref().is_none_or(|(t, _)| *t != text) {
-                        self.prefs_unsure = Some((text, Instant::now()));
+                    if self.model.prefs_unsure.as_ref().is_none_or(|(t, _)| *t != text) {
+                        self.model.prefs_unsure = Some((text, Instant::now()));
                     }
-                    self.prefs_stamp = None;
+                    self.model.prefs_stamp = None;
                     return;
                 }
                 if text.trim().is_empty() {
@@ -437,35 +464,35 @@ impl App {
                 }
             }
         };
-        self.prefs_unsure = None;
-        let was_bad = self.settings_bad.take();
+        self.model.prefs_unsure = None;
+        let was_bad = self.model.settings_bad.take();
         let fixed = was_bad.is_some();
         // What weft changed and could not save yet (the file was not
         // valid): kept over the file's.
-        let mine = prefs_of(&self.settings);
+        let mine = prefs_of(&self.model.settings);
         // (Fixed after an error: the file's, as the window said.)
-        let pending = match &self.prefs_seen {
+        let pending = match &self.model.prefs_seen {
             Some(seen) if !fixed => differing(&mine, Some(seen)),
             _ => Vec::new(),
         };
         // (A setting changed in the file later than here: the file's.)
         let pending = self.later_here(&file, now.map(|s| s.0), pending);
         let mut merged = file.clone();
-        put(&mut merged, &mine, self.prefs_seen.as_ref(), &pending);
-        let old = self.settings.clone();
+        put(&mut merged, &mine, self.model.prefs_seen.as_ref(), &pending);
+        let old = self.model.settings.clone();
         match self.apply_settings_text(&Value::Object(merged).to_string()) {
             Ok(notes) => {
-                self.prefs_written = text.clone();
+                self.model.prefs_written = text.clone();
                 let mut f = file;
                 for k in STATE_KEYS {
                     f.remove(k);
                 }
-                self.prefs_seen = settings_from(&f, None).ok().map(|s| prefs_of(&s));
+                self.model.prefs_seen = settings_from(&f, None).ok().map(|s| prefs_of(&s.0));
                 // (The changes here the file's replaced: no longer pending.)
                 self.note_changed_here();
                 self.say_changed(&old, fixed);
                 for n in notes {
-                    self.toast(format!("settings.json: {n}"), ToastKind::Info);
+                    self.notify(format!("settings.json: {n}"), ToastKind::Info);
                 }
                 self.show_prefs_in_editor(&text);
                 let kept = self.keep_hosts_in_use(&old);
@@ -475,7 +502,7 @@ impl App {
             }
             Err(e) => {
                 // Still not valid: said only if it is a new error.
-                self.settings_bad = was_bad;
+                self.model.settings_bad = was_bad;
                 self.prefs_not_valid(text, e);
             }
         }
@@ -484,8 +511,8 @@ impl App {
     /// settings.json read now (before an Apply in the window: an edit
     /// outside is taken first).
     pub fn poll_prefs_now(&mut self) {
-        self.prefs_checked = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or(self.prefs_checked);
-        self.prefs_stamp = None;
+        self.model.prefs_checked = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or(self.model.prefs_checked);
+        self.model.prefs_stamp = None;
         self.poll_prefs();
     }
 
@@ -493,11 +520,11 @@ impl App {
     /// (seen at most a second late): to tell which of it and the file's
     /// change to the same setting came later.
     fn note_changed_here(&mut self) {
-        let Some(seen) = &self.prefs_seen else { return };
-        let changed = differing(&prefs_of(&self.settings), Some(seen));
-        self.changed_here.retain(|k, _| changed.contains(k));
+        let Some(seen) = &self.model.prefs_seen else { return };
+        let changed = differing(&prefs_of(&self.model.settings), Some(seen));
+        self.model.changed_here.retain(|k, _| changed.contains(k));
         for k in changed {
-            self.changed_here.entry(k).or_insert_with(SystemTime::now);
+            self.model.changed_here.entry(k).or_insert_with(SystemTime::now);
         }
     }
 
@@ -506,17 +533,17 @@ impl App {
     /// later than weft did (the file's time, `file_at`). The hosts and
     /// their shells are merged one by one, not by time.
     fn later_here(&self, file: &Map<String, Value>, file_at: Option<SystemTime>, keys: Vec<String>) -> Vec<String> {
-        let (Some(seen), Some(file_at)) = (&self.prefs_seen, file_at) else { return keys };
+        let (Some(seen), Some(file_at)) = (&self.model.prefs_seen, file_at) else { return keys };
         let mut f = file.clone();
         for k in STATE_KEYS {
             f.remove(k);
         }
-        let Some(theirs) = settings_from(&f, None).ok().map(|s| prefs_of(&s)) else { return keys };
+        let Some(theirs) = settings_from(&f, None).ok().map(|s| prefs_of(&s.0)) else { return keys };
         keys.into_iter()
             .filter(|k| {
                 let named = k == "profiles" || k == "remote_shells";
                 let file_changed = theirs.get(k) != seen.get(k);
-                let here = self.changed_here.get(k).copied().unwrap_or_else(SystemTime::now);
+                let here = self.model.changed_here.get(k).copied().unwrap_or_else(SystemTime::now);
                 named || !file_changed || here >= file_at
             })
             .collect()
@@ -524,44 +551,44 @@ impl App {
 
     /// settings.json found not valid: said once (per text), left as it is.
     fn prefs_not_valid(&mut self, text: String, e: String) {
-        if self.settings_bad.as_deref() != Some(text.as_str()) {
-            self.toast(format!("settings.json has an error ({e}): weft goes on with the settings it has and saves none to the file until it is fixed (Settings… > Advanced)"), ToastKind::Error);
+        if self.model.settings_bad.as_deref() != Some(text.as_str()) {
+            self.notify(format!("settings.json has an error ({e}): weft goes on with the settings it has and saves none to the file until it is fixed (Settings… > Advanced)"), ToastKind::Error);
         }
-        self.settings_bad = Some(text);
+        self.model.settings_bad = Some(text);
     }
 
     /// What changed in the settings, said.
     fn say_changed(&mut self, old: &Settings, fixed: bool) {
-        let (a, b) = (prefs_of(old), prefs_of(&self.settings));
+        let (a, b) = (prefs_of(old), prefs_of(&self.model.settings));
         let keys: Vec<String> = b.iter().filter(|(k, v)| a.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect();
         let what = if keys.is_empty() { String::new() } else { format!(": {}", names(&keys)) };
         let head = if fixed { "settings.json is valid again" } else { "settings.json changed" };
         if fixed || !keys.is_empty() {
-            self.toast(format!("{head}{what}"), ToastKind::Info);
+            self.notify(format!("{head}{what}"), ToastKind::Info);
         }
     }
 
     /// settings.json as weft has it, written over the file on purpose
     /// (the file not valid, and the person chose weft's settings).
     pub fn settings_take_over(&mut self) {
-        self.settings_bad = None;
-        let path = self.data.path("settings.json");
+        self.model.settings_bad = None;
+        let path = self.model.data.path("settings.json");
         // The file as it was, kept beside.
-        let _ = std::fs::copy(&path, self.data.path("settings.json.bak"));
-        let text = serde_json::to_string_pretty(&Value::Object(prefs_of(&self.settings))).unwrap_or_default();
+        let _ = std::fs::copy(&path, self.model.data.path("settings.json.bak"));
+        let text = serde_json::to_string_pretty(&Value::Object(prefs_of(&self.model.settings))).unwrap_or_default();
         match write_whole(&path, &text) {
             Ok(()) => {
-                self.prefs_failed = None;
-                self.prefs_written = text.clone();
-                self.prefs_stamp = stamp(&path);
-                self.prefs_seen = Some(prefs_of(&self.settings));
+                self.model.prefs_failed = None;
+                self.model.prefs_written = text.clone();
+                self.model.prefs_stamp = stamp(&path);
+                self.model.prefs_seen = Some(prefs_of(&self.model.settings));
                 self.show_prefs_in_editor(&text);
             }
             Err(e) => {
                 let said = format!("settings.json not saved: {e}");
-                if self.prefs_failed.as_deref() != Some(said.as_str()) {
-                    self.toast(said.clone(), ToastKind::Error);
-                    self.prefs_failed = Some(said);
+                if self.model.prefs_failed.as_deref() != Some(said.as_str()) {
+                    self.notify(said.clone(), ToastKind::Error);
+                    self.model.prefs_failed = Some(said);
                 }
             }
         }
@@ -572,13 +599,13 @@ impl App {
     /// valid, taken out outside or under Advanced) put back, with its
     /// shell, so the tab does not come back without it. Whether one was.
     pub fn keep_hosts_in_use(&mut self, old: &Settings) -> bool {
-        let used: Vec<String> = self.panes.values().map(|p| p.host.clone()).collect();
+        let used: Vec<String> = self.model.panes.values().map(|p| p.host.clone()).collect();
         let mut kept = false;
         for p in &old.profiles {
-            if used.contains(&p.name) && !self.settings.profiles.iter().any(|q| q.name == p.name) {
-                self.settings.profiles.push(p.clone());
+            if used.contains(&p.name) && !self.model.settings.profiles.iter().any(|q| q.name == p.name) {
+                self.model.settings.profiles.push(p.clone());
                 if let Some(sh) = old.remote_shells.get(&p.name) {
-                    self.settings.remote_shells.entry(p.name.clone()).or_insert_with(|| sh.clone());
+                    self.model.settings.remote_shells.entry(p.name.clone()).or_insert_with(|| sh.clone());
                 }
                 kept = true;
             }
@@ -589,10 +616,10 @@ impl App {
     /// weft's editor showing settings.json, unchanged there: what is on
     /// disk now shown (no conflict at its next save).
     fn show_prefs_in_editor(&mut self, text: &str) {
-        let path = self.data.path("settings.json");
+        let path = self.model.data.path("settings.json");
         let shown = path.display().to_string().replace('\\', "/");
         let mtime = std::fs::metadata(&path).ok().map(|m| crate::host::mtime_of(&m));
-        for f in self.editor.files.iter_mut().filter(|f| f.host == "local" && f.path.replace('\\', "/") == shown && !f.dirty && !f.saving) {
+        for f in self.model.docs.iter_mut().map(|(_, d)| d).filter(|f| f.host == "local" && f.path.replace('\\', "/") == shown && !f.dirty && !f.saving) {
             f.text = text.to_string();
             f.mtime = mtime;
         }

@@ -38,6 +38,18 @@ fn names(doc: &str, name: &str) -> bool {
     })
 }
 
+/// The .rs files under `dir`, its folders' too (a module's children:
+/// src/ui_panels/side/files.rs).
+pub fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for p in std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+        if p.is_dir() {
+            rust_files(&p, out);
+        } else if p.extension().is_some_and(|e| e == "rs") {
+            out.push(p);
+        }
+    }
+}
+
 #[test]
 fn every_test_is_in_the_document() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -45,7 +57,8 @@ fn every_test_is_in_the_document() {
     let mut missing = Vec::new();
     let mut count = 0;
     for dir in ["src", "crates/weft-core/src", "crates/weft-draw/src"] {
-        let mut files: Vec<_> = std::fs::read_dir(root.join(dir)).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "rs")).collect();
+        let mut files = Vec::new();
+        rust_files(&root.join(dir), &mut files);
         files.sort();
         for file in files {
             let stem = file.file_stem().unwrap().to_string_lossy().into_owned();

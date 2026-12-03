@@ -9,8 +9,9 @@
 //! it into "<name>.weft-part", renamed into place when the file is complete.
 
 use crate::app::{Action, App, Pending, ToastKind};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::time::Instant;
+use weft_core::agent::Op;
 
 /// Bytes read and written per request.
 pub const CHUNK: u64 = 512 * 1024;
@@ -140,9 +141,9 @@ impl App {
     /// Copy `src_path` (a file or a folder) from `src_host` into the folder
     /// `dst_dir` on `dst_host`.
     pub fn start_transfer(&mut self, src_host: &str, src_path: &str, dst_host: &str, dst_dir: &str) {
-        self.next_transfer += 1;
-        let id = self.next_transfer;
-        self.transfers.push(Transfer {
+        self.model.next_transfer += 1;
+        let id = self.model.next_transfer;
+        self.model.transfers.push(Transfer {
             id,
             src_host: src_host.into(),
             src_path: src_path.into(),
@@ -161,12 +162,12 @@ impl App {
             started: Instant::now(),
             ended: None,
         });
-        self.data.log(&format!("transfer {id}: {src_host}:{src_path} -> {dst_host}:{dst_dir}"));
-        self.xfer_request(id, true, json!({"op": "walk", "path": src_path}), Step::Walk);
+        self.model.data.log(&format!("transfer {id}: {src_host}:{src_path} -> {dst_host}:{dst_dir}"));
+        self.xfer_request(id, true, Op::Walk { path: src_path.to_string() }, Step::Walk);
     }
 
     pub fn cancel_transfer(&mut self, id: u64) {
-        let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) else { return };
+        let Some(t) = self.model.transfers.iter_mut().find(|t| t.id == id) else { return };
         if t.state != State::Running {
             return;
         }
@@ -180,35 +181,35 @@ impl App {
     }
 
     fn abort_part(&mut self, id: u64) {
-        let Some(t) = self.transfers.iter().find(|t| t.id == id) else { return };
+        let Some(t) = self.model.transfers.iter().find(|t| t.id == id) else { return };
         if t.items.is_empty() {
             return;
         }
         if let Some(part) = t.part() {
-            self.xfer_request(id, false, json!({"op": "finish", "part": part, "abort": true}), Step::Abort);
+            self.xfer_request(id, false, Op::Finish { part: part.clone(), path: None, abort: true }, Step::Abort);
         }
     }
 
-    fn xfer_request(&mut self, id: u64, on_source: bool, req: Value, step: Step) {
-        let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) else { return };
+    fn xfer_request(&mut self, id: u64, on_source: bool, req: Op, step: Step) {
+        let Some(t) = self.model.transfers.iter_mut().find(|t| t.id == id) else { return };
         t.busy = true;
         let host = if on_source { t.src_host.clone() } else { t.dst_host.clone() };
         self.request(&host, req, Pending::Xfer { t: id, step });
     }
 
     fn fail_transfer(&mut self, id: u64, err: String) {
-        let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) else { return };
+        let Some(t) = self.model.transfers.iter_mut().find(|t| t.id == id) else { return };
         t.state = State::Failed(err.clone());
         t.ended = Some(Instant::now());
         let name = t.name.clone();
-        self.data.log(&format!("transfer {id} failed: {err}"));
+        self.model.data.log(&format!("transfer {id} failed: {err}"));
         self.toast(format!("copying {name} failed: {err}"), ToastKind::Error);
         self.abort_part(id);
     }
 
     /// The next file to copy, or the end.
     fn next_file(&mut self, id: u64) {
-        let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) else { return };
+        let Some(t) = self.model.transfers.iter_mut().find(|t| t.id == id) else { return };
         while t.items.get(t.file).is_some_and(|i| i.dir) {
             t.file += 1;
         }
@@ -218,18 +219,18 @@ impl App {
             t.ended = Some(Instant::now());
             let (name, host, dir, n) = (t.name.clone(), t.dst_host.clone(), t.dst_dir.clone(), t.files());
             let what = if t.is_dir { format!("{name} ({n} files)") } else { name };
-            self.data.log(&format!("transfer {id} done: {} bytes", t.done));
+            self.model.data.log(&format!("transfer {id} done: {} bytes", t.done));
             self.toast(format!("copied {what} to {host}:{dir}"), ToastKind::Ok);
-            self.actions.push(Action::ListDir(host, dir));
+            self.win.actions.push(Action::ListDir(host, dir));
             return;
         };
         let src = t.src_of(&item);
-        self.xfer_request(id, true, json!({"op": "rchunk", "path": src, "off": 0, "len": CHUNK}), Step::Read);
+        self.xfer_request(id, true, Op::Rchunk { path: src.clone(), off: 0, len: CHUNK }, Step::Read);
     }
 
     /// An answer to one of a transfer's requests.
     pub fn on_transfer(&mut self, id: u64, step: Step, ok: bool, r: &Value, err: String) {
-        let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) else { return };
+        let Some(t) = self.model.transfers.iter_mut().find(|t| t.id == id) else { return };
         t.busy = false;
         if step == Step::Abort {
             return;
@@ -254,21 +255,21 @@ impl App {
                     .unwrap_or_default();
                 t.total = t.items.iter().map(|i| i.size).sum();
                 let first = join(&t.dst_dir, &t.name);
-                self.xfer_request(id, false, json!({"op": "stat", "path": first}), Step::Name(0));
+                self.xfer_request(id, false, Op::Stat { path: first.clone() }, Step::Name(0));
             }
             Step::Name(k) => {
                 // Taken there, or by another copy to the same folder.
                 let cand = candidate(&base_name(&t.src_path), t.is_dir, k);
                 let (dh, dd) = (t.dst_host.clone(), t.dst_dir.clone());
-                let claimed = self.transfers.iter().any(|o| o.id != id && o.named && o.state == State::Running && o.dst_host == dh && o.dst_dir == dd && o.name.to_lowercase() == cand.to_lowercase());
-                let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) else { return };
+                let claimed = self.model.transfers.iter().any(|o| o.id != id && o.named && o.state == State::Running && o.dst_host == dh && o.dst_dir == dd && o.name.to_lowercase() == cand.to_lowercase());
+                let Some(t) = self.model.transfers.iter_mut().find(|t| t.id == id) else { return };
                 if claimed || r["exists"].as_bool().unwrap_or(false) {
                     if k >= 999 {
                         self.fail_transfer(id, "no free name at the destination".into());
                         return;
                     }
                     let next = join(&t.dst_dir, &candidate(&base_name(&t.src_path), t.is_dir, k + 1));
-                    self.xfer_request(id, false, json!({"op": "stat", "path": next}), Step::Name(k + 1));
+                    self.xfer_request(id, false, Op::Stat { path: next.clone() }, Step::Name(k + 1));
                     return;
                 }
                 t.name = cand;
@@ -276,7 +277,7 @@ impl App {
                 if t.is_dir {
                     let dirs: Vec<String> = t.items.iter().filter(|i| i.dir).map(|i| i.rel.clone()).collect();
                     let root = t.dest();
-                    self.xfer_request(id, false, json!({"op": "mkdirs", "root": root, "dirs": dirs}), Step::Mkdirs);
+                    self.xfer_request(id, false, Op::Mkdirs { root: root.clone(), dirs }, Step::Mkdirs);
                 } else {
                     self.next_file(id);
                 }
@@ -286,7 +287,7 @@ impl App {
                 let (n, eof) = (r["n"].as_u64().unwrap_or(0), r["eof"].as_bool().unwrap_or(true));
                 let Some(part) = t.part() else { return };
                 let off = t.off;
-                let req = json!({"op": "wchunk", "path": part, "off": off, "b64": r["b64"].as_str().unwrap_or("")});
+                let req = Op::Wchunk { path: part.clone(), off, b64: r["b64"].as_str().unwrap_or("").to_string() };
                 self.xfer_request(id, false, req, Step::Write { n, eof });
             }
             Step::Write { n, eof } => {
@@ -295,10 +296,10 @@ impl App {
                 let item = t.items[t.file].clone();
                 if eof {
                     let (part, path) = (t.part().unwrap_or_default(), t.dst_of(&item));
-                    self.xfer_request(id, false, json!({"op": "finish", "part": part, "path": path}), Step::Finish);
+                    self.xfer_request(id, false, Op::Finish { part: part.clone(), path: Some(path.clone()), abort: false }, Step::Finish);
                 } else {
                     let (src, off) = (t.src_of(&item), t.off);
-                    self.xfer_request(id, true, json!({"op": "rchunk", "path": src, "off": off, "len": CHUNK}), Step::Read);
+                    self.xfer_request(id, true, Op::Rchunk { path: src.clone(), off, len: CHUNK }, Step::Read);
                 }
             }
             Step::Finish => {
@@ -311,7 +312,7 @@ impl App {
 
     /// Transfers still copying.
     pub fn transfers_running(&self) -> bool {
-        self.transfers.iter().any(|t| t.state == State::Running)
+        self.model.transfers.iter().any(|t| t.state == State::Running)
     }
 }
 
@@ -319,7 +320,7 @@ impl App {
 
 use crate::app::{PanelId, Region, SideTab};
 use crate::theme;
-use egui::{vec2, Align2, Color32, CornerRadius, FontId, Id, Rect, RichText, Stroke};
+use egui::{vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Stroke};
 
 impl App {
     /// Where a file on `host` can be sent from its menu: the local Downloads
@@ -335,18 +336,18 @@ impl App {
         if host != "local" {
             add("local", &downloads_dir(), "your Downloads folder".into());
         }
-        for (n, v) in &self.side_views {
+        for (n, v) in &self.win.side_views {
             if let Some((h, d)) = &v.root {
-                if h != host || self.side_views.len() > 1 {
+                if h != host || self.win.side_views.len() > 1 {
                     add(h, d, format!("what side panel {} shows", n + 1));
                 }
             }
         }
-        for t in &self.tabs {
+        for t in &self.win.tabs {
             let mut ids = Vec::new();
             t.root.leaves(&mut ids);
             for id in ids {
-                if let Some(p) = self.panes.get(&id).filter(|p| p.host != host) {
+                if let Some(p) = self.model.panes.get(&id).filter(|p| p.host != host) {
                     if let Some(cwd) = p.term.cwd.clone().or(p.initial_cwd.clone()) {
                         add(&p.host, &cwd, format!("where the terminal \"{}\" is", p.title()));
                     }
@@ -359,21 +360,21 @@ impl App {
     /// What is under `pos` to copy into: a folder row, a side panel's Files
     /// tab (its folder), or a terminal (its directory). (host, folder).
     fn drop_target(&self, pos: egui::Pos2) -> Option<(String, String)> {
-        if let Some((_, h, d)) = self.drop_dirs.iter().find(|(r, _, _)| r.contains(pos)) {
+        if let Some((_, h, d)) = self.win.drop_dirs.iter().find(|(r, _, _)| r.contains(pos)) {
             return Some((h.clone(), d.clone()));
         }
-        for (p, r) in &self.panel_rects {
-            if p.region == Region::Side && r.contains(pos) && self.settings.side_tabs.get(&p.n).copied().unwrap_or(SideTab::Files) == SideTab::Files {
-                if let Some((h, d)) = self.side_views.get(&p.n).and_then(|v| v.root.clone()) {
+        for (p, r) in &self.win.panel_rects {
+            if p.region == Region::Side && r.contains(pos) && self.win.state.side_tabs.get(&p.n).copied().unwrap_or(SideTab::Files) == SideTab::Files {
+                if let Some((h, d)) = self.win.side_views.get(&p.n).and_then(|v| v.root.clone()) {
                     return Some((h, d));
                 }
             }
         }
-        let over_terms = self.panel_rects.get(&PanelId::TERMS).is_some_and(|r| r.contains(pos));
+        let over_terms = self.win.panel_rects.get(&PanelId::TERMS).is_some_and(|r| r.contains(pos));
         if over_terms {
-            for (id, r) in &self.pane_rects {
+            for (id, r) in &self.win.pane_rects {
                 if r.contains(pos) {
-                    let p = self.panes.get(id)?;
+                    let p = self.model.panes.get(id)?;
                     return p.term.cwd.clone().or(p.initial_cwd.clone()).map(|c| (p.host.clone(), c));
                 }
             }
@@ -383,7 +384,7 @@ impl App {
 
     /// The folder row under the pointer, if it is over one.
     fn drop_row(&self, pos: egui::Pos2) -> Option<Rect> {
-        self.drop_dirs.iter().map(|(r, _, _)| *r).find(|r| r.contains(pos))
+        self.win.drop_dirs.iter().map(|(r, _, _)| *r).find(|r| r.contains(pos))
     }
 
     /// Files dragged: a row from a Files panel, or files from the system's
@@ -391,7 +392,7 @@ impl App {
     pub fn ui_file_drop(&mut self, ctx: &egui::Context) {
         self.poll_drag_fetch(ctx);
         let (hovered, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("file-drop")));
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, self.win.id("file-drop")));
         // From outside weft the system reports no position: ask for the cursor.
         if hovered || !dropped.is_empty() {
             ctx.request_repaint();
@@ -411,13 +412,13 @@ impl App {
             // go (as weft's own drag would have), not the copies fetched here.
             // (Soon after, and the copies as they were: one changed since is
             // its own file.)
-            if self.dragged_out.as_ref().is_some_and(|c| !c.fresh(crate::dragout::BACK)) {
-                self.dragged_out = None;
+            if self.model.dragged_out.as_ref().is_some_and(|c| !c.fresh(crate::dragout::BACK)) {
+                self.model.dragged_out = None;
             }
-            let ours = |p: &std::path::Path| self.dragged_out.as_ref().is_some_and(|c| c.here.iter().any(|o| o == p));
+            let ours = |p: &std::path::Path| self.model.dragged_out.as_ref().is_some_and(|c| c.here.iter().any(|o| o == p));
             let back = !dropped.is_empty() && dropped.iter().all(|f| f.path.as_deref().is_some_and(ours));
             if back {
-                if let (Some((h, d)), Some(crate::dragout::Copies { host: src_host, paths: src, .. })) = (target.clone(), self.dragged_out.take()) {
+                if let (Some((h, d)), Some(crate::dragout::Copies { host: src_host, paths: src, .. })) = (target.clone(), self.model.dragged_out.take()) {
                     for s in &src {
                         let parent = s.trim_end_matches('/').rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }).unwrap_or("");
                         // Not into itself, nor where it already is.
@@ -439,16 +440,16 @@ impl App {
             }
             return;
         }
-        let Some((src_host, src_paths)) = self.file_drag.clone() else { return };
+        let Some((src_host, src_paths)) = self.win.file_drag.clone() else { return };
         let Some(first) = src_paths.first().cloned() else {
-            self.file_drag = None;
+            self.win.file_drag = None;
             return;
         };
         let (pos, released) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.any_released() || !i.pointer.primary_down()));
         // Out of the window, still held: on to another app (a browser's
         // upload, a file manager), the system's drag.
-        if self.drag_out_ok && !released && pos.is_none_or(|p| !ctx.screen_rect().contains(p)) {
-            self.file_drag = None;
+        if self.model.drag_out_ok && !released && pos.is_none_or(|p| !ctx.screen_rect().contains(p)) {
+            self.win.file_drag = None;
             self.drag_out_of(&src_host, &src_paths);
             return;
         }
@@ -467,7 +468,7 @@ impl App {
             drop_hint(&painter, p, self.drop_row(p), &text, target.is_some());
         }
         if released {
-            self.file_drag = None;
+            self.win.file_drag = None;
             if let Some((h, d)) = target {
                 for s in &src_paths {
                     self.start_transfer(&src_host, s, &h, &d);
@@ -479,13 +480,13 @@ impl App {
     /// The transfers: progress, speed, cancel; finished ones go after a while.
     pub fn ui_transfers(&mut self, ctx: &egui::Context) {
         let linger = std::time::Duration::from_secs(8);
-        self.transfers.retain(|t| !(t.state == State::Done && t.ended.is_some_and(|e| e.elapsed() > linger)));
-        if self.transfers.is_empty() {
+        self.model.transfers.retain(|t| !(t.state == State::Done && t.ended.is_some_and(|e| e.elapsed() > linger)));
+        if self.model.transfers.is_empty() {
             return;
         }
         if self.transfers_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        } else if let Some(left) = self.transfers.iter().filter(|t| t.state == State::Done).filter_map(|t| t.ended).map(|e| linger.saturating_sub(e.elapsed())).min() {
+        } else if let Some(left) = self.model.transfers.iter().filter(|t| t.state == State::Done).filter_map(|t| t.ended).map(|e| linger.saturating_sub(e.elapsed())).min() {
             // Only to take a finished one away; failed and cancelled ones stay
             // until cleared, with nothing to redraw meanwhile.
             ctx.request_repaint_after(left + std::time::Duration::from_millis(50));
@@ -493,23 +494,23 @@ impl App {
         let mut cancel = None;
         let mut clear = false;
         let screen = ctx.screen_rect();
-        egui::Area::new(Id::new("transfers"))
+        egui::Area::new(self.win.id("transfers"))
             .order(egui::Order::Foreground)
             .anchor(Align2::RIGHT_BOTTOM, vec2(-14.0, -36.0))
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).fill(theme::bg_raised()).corner_radius(CornerRadius::same(8)).inner_margin(10.0).show(ui, |ui| {
                     ui.set_width((screen.width() * 0.4).clamp(280.0, 420.0));
                     ui.horizontal(|ui| {
-                        let running = self.transfers.iter().filter(|t| t.state == State::Running).count();
+                        let running = self.model.transfers.iter().filter(|t| t.state == State::Running).count();
                         ui.label(RichText::new(if running > 0 { format!("Copying {running}") } else { "Copies".to_string() }).strong().size(12.5));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if self.transfers.iter().any(|t| t.state != State::Running) && ui.small_button("Clear").on_hover_text("remove the finished, failed and cancelled ones").clicked() {
+                            if self.model.transfers.iter().any(|t| t.state != State::Running) && ui.small_button("Clear").on_hover_text("remove the finished, failed and cancelled ones").clicked() {
                                 clear = true;
                             }
                         });
                     });
                     egui::ScrollArea::vertical().max_height(screen.height() * 0.5).show(ui, |ui| {
-                        for t in &self.transfers {
+                        for t in &self.model.transfers {
                             ui.add_space(4.0);
                             let (frac, color) = match &t.state {
                                 State::Done => (1.0, theme::success()),
@@ -549,7 +550,7 @@ impl App {
             self.cancel_transfer(id);
         }
         if clear {
-            self.transfers.retain(|t| t.state == State::Running);
+            self.model.transfers.retain(|t| t.state == State::Running);
         }
     }
 }
@@ -637,6 +638,7 @@ mod tests {
     }
 
     use super::*;
+    use serde_json::json;
 
     /// Real copies through real agents: local -> r1 -> r2 -> local, two
     /// "remote" hosts being agent.py run by python here.
@@ -673,7 +675,7 @@ mod tests {
                 let _ = ctx.run(Default::default(), |ctx| app.ui_transfers(ctx));
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            let t = app.transfers.last().unwrap();
+            let t = app.model.transfers.last().unwrap();
             assert_eq!(t.state, State::Done, "{src_host}:{src} -> {dst_host}:{dst}");
         };
         run(&mut app, "local", &p("src/folder"), "r1", &p("r1"));
@@ -711,7 +713,7 @@ mod tests {
             app.poll();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(app.transfers.iter().all(|t| t.state == State::Done));
+        assert!(app.model.transfers.iter().all(|t| t.state == State::Done));
         let mut got: Vec<String> = ["README.md", "README (1).md"].iter().map(|n| std::fs::read_to_string(dir.join("to").join(n)).unwrap()).collect();
         got.sort();
         assert_eq!(got, ["from a", "from b"]);

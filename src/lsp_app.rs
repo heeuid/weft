@@ -121,7 +121,8 @@ pub struct Server {
     pub log: VecDeque<String>,
     /// Sent once it has answered initialize.
     outbox: Vec<Value>,
-    wants: HashMap<i64, Want>,
+    /// What each request is for, and the window that asked (its number).
+    wants: HashMap<i64, (Want, crate::model::Origin)>,
     started: Instant,
     /// What it is busy with ($/progress): token -> its words.
     pub progress: BTreeMap<String, String>,
@@ -215,8 +216,9 @@ pub enum LspDo {
     Settings,
 }
 
+/// The language servers and what they know, for every window (`model.lsp`).
 #[derive(Default)]
-pub struct Lsp {
+pub struct LspServers {
     pub servers: Vec<Server>,
     next_sid: u64,
     /// The editor's files that are open in a server: (host, path) -> its
@@ -226,12 +228,6 @@ pub struct Lsp {
     /// not again until the settings change or a server is restarted.
     tried: HashSet<(String, String)>,
     pub diags: HashMap<(String, String), Arc<Vec<DiagMark>>>,
-    pub hover: Option<Hover>,
-    /// Where the pointer rests in the editor.
-    probe: Option<Probe>,
-    /// A place to put the cursor once its file is read.
-    jump: Option<(String, String, u32, u32, Encoding)>,
-    listing: Option<Listing>,
     next_ask: u64,
     /// When the servers of a language in a folder (host, language, root)
     /// ended unasked lately: started again 4 times in 3 minutes at most.
@@ -241,6 +237,19 @@ pub struct Lsp {
     sent: HashMap<(String, String), String>,
     /// Each host's agent (its pid) as last seen ready.
     agents: HashMap<String, u64>,
+}
+
+/// A window's view of the language servers: its hover, where its pointer
+/// rests, where its cursor goes once a file is read, its listing
+/// (`win.lsp`; docs/architecture.md 0.1.1).
+#[derive(Default)]
+pub struct LspView {
+    pub hover: Option<Hover>,
+    /// Where the pointer rests in the editor.
+    probe: Option<Probe>,
+    /// A place to put the cursor once its file is read.
+    jump: Option<(String, String, u32, u32, Encoding)>,
+    listing: Option<Listing>,
     /// Lines of this PC's files for a listing, read on a thread.
     local_lines: Option<std::sync::mpsc::Receiver<(u64, LineTexts)>>,
 }
@@ -251,8 +260,9 @@ fn norm(path: &str, windows: bool) -> String {
 }
 
 /// A file the editor has that a server could take: its language.
-fn eligible(f: &crate::app::EditorFile) -> Option<(&'static Language, &'static str)> {
-    if f.binary || f.scratch || f.loading || f.diff.is_some() || f.error.is_some() || f.bytes.is_some() {
+fn eligible(f: &crate::app::Document) -> Option<(&'static Language, &'static str)> {
+    // (A diff tab's document is a scratch.)
+    if f.binary || f.scratch || f.loading || f.error.is_some() || f.bytes.is_some() {
         return None;
     }
     lsp::language_of(&f.path)
@@ -296,12 +306,12 @@ impl App {
         if self.profile(host).is_local() {
             cfg!(windows)
         } else {
-            self.conns.get(host).is_some_and(|c| c.info["platform"].as_str() == Some("win32"))
+            self.model.conns.get(host).is_some_and(|c| c.info["platform"].as_str() == Some("win32"))
         }
     }
 
     fn server_mut(&mut self, sid: u64) -> Option<&mut Server> {
-        self.lsp.servers.iter_mut().find(|s| s.sid == sid)
+        self.model.lsp.servers.iter_mut().find(|s| s.sid == sid)
     }
 
     /// Every frame: what servers said, the editor's files given to them
@@ -309,7 +319,7 @@ impl App {
     pub fn lsp_tick(&mut self) {
         // What local servers said.
         let mut events = Vec::new();
-        for s in &self.lsp.servers {
+        for s in &self.model.lsp.servers {
             if let Some(l) = &s.local {
                 events.extend(l.poll().into_iter().map(|e| (s.sid, e)));
             }
@@ -317,40 +327,25 @@ impl App {
         for (sid, e) in events {
             self.lsp_event(sid, e);
         }
-        // A listing's lines read from this PC's disk.
-        if let Some(rx) = &self.lsp.local_lines {
-            match rx.try_recv() {
-                Ok((ask, got)) => {
-                    self.lsp.local_lines = None;
-                    if self.lsp.listing.as_ref().is_some_and(|l| l.ask == ask) {
-                        let mut l = self.lsp.listing.take().unwrap();
-                        l.lines.extend(got);
-                        self.lsp_show_listing(l);
-                    }
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(_) => self.lsp.local_lines = None,
-            }
-        }
         // A host's agent new (back after it went): its files with no
         // server looked at anew (a folder asked of the old one may never
         // have come).
-        let agents: Vec<(String, u64)> = self.conns.iter().filter(|(_, c)| c.status == weft_core::host::ConnStatus::Ready).filter_map(|(h, c)| c.info["pid"].as_u64().map(|p| (h.clone(), p))).collect();
+        let agents: Vec<(String, u64)> = self.model.conns.iter().filter(|(_, c)| c.status == weft_core::host::ConnStatus::Ready).filter_map(|(h, c)| c.info["pid"].as_u64().map(|p| (h.clone(), p))).collect();
         for (host, pid) in agents {
-            if self.lsp.agents.insert(host.clone(), pid).is_some_and(|old| old != pid) {
-                let docs = &self.lsp.docs;
-                self.lsp.tried.retain(|k| k.0 != host || docs.contains_key(k));
+            if self.model.lsp.agents.insert(host.clone(), pid).is_some_and(|old| old != pid) {
+                let docs = &self.model.lsp.docs;
+                self.model.lsp.tried.retain(|k| k.0 != host || docs.contains_key(k));
             }
         }
         // A remote server whose agent is gone (offline, or another since a
         // reconnect) is gone with it.
         let gone: Vec<(u64, String)> = self
-            .lsp
+            .model.lsp
             .servers
             .iter()
             .filter(|s| s.local.is_none() && s.agent.is_some() && !matches!(s.state, State::Ended(_)))
             .filter(|s| {
-                let c = self.conns.get(&s.host);
+                let c = self.model.conns.get(&s.host);
                 let failed = c.is_none_or(|c| matches!(c.status, weft_core::host::ConnStatus::Failed(_)));
                 failed || (s.agent.is_some() && c.and_then(|c| c.info["pid"].as_u64()) != s.agent)
             })
@@ -360,71 +355,122 @@ impl App {
             // Started again once the host is back: its files looked at anew
             // (until then the editor says it waits for the host).
             self.lsp_ended(sid, format!("the connection to {host} ended"));
-            self.lsp.servers.retain(|s| s.sid != sid);
-            self.lsp.tried.retain(|k| k.0 != host);
+            self.model.lsp.servers.retain(|s| s.sid != sid);
+            self.model.lsp.tried.retain(|k| k.0 != host);
         }
-        if !self.settings.lsp.enabled {
-            if !self.lsp.servers.is_empty() || !self.lsp.docs.is_empty() {
-                let sids: Vec<u64> = self.lsp.servers.iter().map(|s| s.sid).collect();
+        if !self.model.settings.lsp.enabled {
+            if !self.model.lsp.servers.is_empty() || !self.model.lsp.docs.is_empty() {
+                let sids: Vec<u64> = self.model.lsp.servers.iter().map(|s| s.sid).collect();
                 for sid in sids {
                     self.lsp_stop(sid);
                 }
-                self.lsp.servers.clear();
-                self.lsp.docs.clear();
-                self.lsp.diags.clear();
-                self.lsp.sent.clear();
-                self.lsp.crashes.clear();
-                self.lsp.tried.clear();
+                self.model.lsp.servers.clear();
+                self.model.lsp.docs.clear();
+                self.model.lsp.diags.clear();
+                self.model.lsp.sent.clear();
+                self.model.lsp.crashes.clear();
+                self.model.lsp.tried.clear();
             }
             return;
         }
         // The editor's files: opened in their server, their changes sent
         // (a quarter second apart at most), closed when their tab is.
-        let open: Vec<(String, String)> = self.editor.files.iter().filter(|f| eligible(f).is_some()).map(|f| (f.host.clone(), f.path.clone())).collect();
-        for i in 0..self.editor.files.len() {
-            let f = &self.editor.files[i];
+        // (Every window's: a file open in any of them stays in its server.)
+        let open: Vec<(String, String)> = self.all_files().filter(|f| eligible(f).is_some()).map(|f| (f.host.clone(), f.path.clone())).collect();
+        self.lsp_sync_files();
+        let closed: Vec<(String, String)> = self.model.lsp.docs.keys().filter(|k| !open.contains(k)).cloned().collect();
+        self.lsp_close_docs(closed, &open);
+        // A server no file needs for a minute is stopped; one that ended is
+        // forgotten once nothing of it is shown (a file of its language
+        // with no server shows why it ended).
+        let used: HashSet<u64> = self.model.lsp.docs.values().map(|d| d.0).collect();
+        let waiting: HashSet<(String, &'static str)> =
+            self.all_files().filter(|f| !self.model.lsp.docs.contains_key(&(f.host.clone(), f.path.clone()))).filter_map(|f| eligible(f).map(|(l, _)| (f.host.clone(), l.id))).collect();
+        self.lsp_idle(used, waiting);
+        self.lsp_window_tick();
+        for i in 0..self.others.len() {
+            self.with_win(i, |a| a.lsp_window_tick());
+        }
+    }
+
+    /// Every frame, for App's window: its listing's lines read from this
+    /// PC's disk; a definition's file, now read: the cursor put on it.
+    fn lsp_window_tick(&mut self) {
+        if let Some(rx) = &self.win.lsp.local_lines {
+            match rx.try_recv() {
+                Ok((ask, got)) => {
+                    self.win.lsp.local_lines = None;
+                    if self.win.lsp.listing.as_ref().is_some_and(|l| l.ask == ask) {
+                        let mut l = self.win.lsp.listing.take().unwrap();
+                        l.lines.extend(got);
+                        self.lsp_show_listing(l);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => self.win.lsp.local_lines = None,
+            }
+        }
+        self.lsp_jump_here();
+        // Its file closed meanwhile: no jump.
+        if self.win.lsp.jump.as_ref().is_some_and(|j| !self.all_files().any(|f| f.host == j.0 && f.path == j.1)) {
+            self.win.lsp.jump = None;
+        }
+    }
+
+    /// The editor files of every window.
+    fn all_files(&self) -> impl Iterator<Item = &crate::app::Document> {
+        self.model.docs.iter().map(|(_, d)| d)
+    }
+
+    /// The editor's files (every window's): opened in their server, their
+    /// changes sent (a quarter second apart at most).
+    fn lsp_sync_files(&mut self) {
+        let ids: Vec<crate::model::DocId> = self.model.docs.iter().map(|(id, _)| id).collect();
+        for id in ids {
+            let f = &self.model.docs[id];
             let Some((lang, lang_id)) = eligible(f) else { continue };
             let key = (f.host.clone(), f.path.clone());
-            if let Some(&(sid, hash, at)) = self.lsp.docs.get(&key) {
+            if let Some(&(sid, hash, at)) = self.model.lsp.docs.get(&key) {
                 if at.elapsed() < Duration::from_millis(250) {
                     continue;
                 }
                 let now = crate::app::text_hash(&f.text);
                 // (Over a slow link the text waits while a megabyte is still
                 // to be written: the latest goes once it is.)
-                let behind = self.conns.get(&key.0).is_some_and(|c| c.backlog() > 1 << 20);
+                let behind = self.model.conns.get(&key.0).is_some_and(|c| c.backlog() > 1 << 20);
                 if now == hash || behind {
-                    self.lsp.docs.insert(key, (sid, hash, Instant::now()));
+                    self.model.lsp.docs.insert(key, (sid, hash, Instant::now()));
                 } else {
                     let text = f.text.clone();
                     self.lsp_give(key, sid, now, text);
                 }
                 continue;
             }
-            if self.lsp.tried.contains(&key) {
+            if self.model.lsp.tried.contains(&key) {
                 continue;
             }
             self.lsp_attach(&key.0, &key.1, lang, lang_id);
         }
-        let closed: Vec<(String, String)> = self.lsp.docs.keys().filter(|k| !open.contains(k)).cloned().collect();
+    }
+
+    /// Files no window has open any more: closed in their server.
+    fn lsp_close_docs(&mut self, closed: Vec<(String, String)>, open: &[(String, String)]) {
         for key in closed {
-            let (sid, _, _) = self.lsp.docs.remove(&key).unwrap();
-            self.lsp.diags.remove(&key);
-            self.lsp.sent.remove(&key);
-            self.lsp.tried.remove(&key);
+            let (sid, _, _) = self.model.lsp.docs.remove(&key).unwrap();
+            self.model.lsp.diags.remove(&key);
+            self.model.lsp.sent.remove(&key);
+            self.model.lsp.tried.remove(&key);
             if let Some(m) = self.server_mut(sid).and_then(|s| s.session.close(&key.1)) {
                 self.lsp_post(sid, m);
             }
         }
-        self.lsp.tried.retain(|k| open.contains(k));
-        // A server no file needs for a minute is stopped; one that ended is
-        // forgotten once nothing of it is shown (a file of its language
-        // with no server shows why it ended).
-        let used: HashSet<u64> = self.lsp.docs.values().map(|d| d.0).collect();
-        let waiting: HashSet<(String, &'static str)> =
-            self.editor.files.iter().filter(|f| !self.lsp.docs.contains_key(&(f.host.clone(), f.path.clone()))).filter_map(|f| eligible(f).map(|(l, _)| (f.host.clone(), l.id))).collect();
+        self.model.lsp.tried.retain(|k| open.contains(k));
+    }
+
+    /// Servers no file needs for a minute stopped; one slow to start said so.
+    fn lsp_idle(&mut self, used: HashSet<u64>, waiting: HashSet<(String, &'static str)>) {
         let mut stop = Vec::new();
-        for s in &mut self.lsp.servers {
+        for s in &mut self.model.lsp.servers {
             let shown = matches!(s.state, State::Ended(_)) && waiting.contains(&(s.host.clone(), s.lang.id));
             if shown || used.contains(&s.sid) || s.state == State::Starting && s.started.elapsed() < Duration::from_secs(60) {
                 s.idle = None;
@@ -438,26 +484,26 @@ impl App {
         }
         for sid in stop {
             self.lsp_stop(sid);
-            self.lsp.servers.retain(|s| s.sid != sid);
+            self.model.lsp.servers.retain(|s| s.sid != sid);
         }
-        if self.lsp.servers.iter().any(|s| s.state == State::Starting || s.idle.is_some()) {
-            self.ctx.request_repaint_after(Duration::from_millis(500));
+        if self.model.lsp.servers.iter().any(|s| s.state == State::Starting || s.idle.is_some()) {
+            self.model.ctx.request_repaint_after(Duration::from_millis(500));
         }
-        // A definition's file, now read: the cursor put on it.
-        if let Some((host, path, line, col, enc)) = self.lsp.jump.clone() {
-            match self.editor.files.iter().position(|f| f.host == host && f.path == path) {
-                Some(i) if self.editor.files[i].loading => {}
-                Some(i) => {
-                    self.lsp.jump = None;
-                    let f = &mut self.editor.files[i];
-                    let at = Lines::new(&f.text).offset(line, col, enc);
-                    f.goto = Some(line as usize + 1);
-                    self.editor.active = i;
-                    self.editor.select = Some((at, at));
-                }
-                None => self.lsp.jump = None,
-            }
+    }
+
+    /// The definition App's window jumped to, its file read: the cursor
+    /// put on it.
+    fn lsp_jump_here(&mut self) {
+        let Some((host, path, line, col, enc)) = self.win.lsp.jump.clone() else { return };
+        let Some(i) = self.win.editor.tabs.iter().position(|t| self.model.docs[t.doc].host == host && self.model.docs[t.doc].path == path) else { return };
+        if self.model.docs[self.win.editor.tabs[i].doc].loading {
+            return;
         }
+        self.win.lsp.jump = None;
+        let at = Lines::new(&self.tab_doc(i).unwrap().text).offset(line, col, enc);
+        self.win.editor.tabs[i].goto = Some(line as usize + 1);
+        self.win.editor.active = i;
+        self.win.editor.select = Some((at, at));
     }
 
     /// A file into the server for its language and folder, started if
@@ -468,20 +514,20 @@ impl App {
             // (Programs are looked for on the login shell's PATH too: read
             // first, off this thread.)
             if !lsp::login_path_ready() {
-                self.ctx.request_repaint_after(Duration::from_millis(100));
+                self.model.ctx.request_repaint_after(Duration::from_millis(100));
                 return;
             }
             let sep = if path.contains('\\') { '\\' } else { '/' };
             let root = lsp::root_of(path, lang.roots, sep, |p| std::path::Path::new(p).exists());
-            self.lsp.tried.insert(key);
+            self.model.lsp.tried.insert(key);
             self.lsp_open_in(host, path, lang, lang_id, &root);
         } else {
-            let ready = self.conns.get(host).is_some_and(|c| c.status == weft_core::host::ConnStatus::Ready);
+            let ready = self.model.conns.get(host).is_some_and(|c| c.status == weft_core::host::ConnStatus::Ready);
             if !ready {
                 return;
             }
-            self.lsp.tried.insert(key);
-            self.request(host, json!({"op": "lsp_root", "path": path, "markers": lang.roots}), Pending::Lsp(Asked::Root { path: path.to_string(), lang: lang.id }));
+            self.model.lsp.tried.insert(key);
+            self.request(host, weft_core::agent::Op::LspRoot { path: path.into(), markers: lang.roots }, Pending::Lsp(Asked::Root { path: path.to_string(), lang: lang.id }));
             let _ = lang_id;
         }
     }
@@ -489,11 +535,11 @@ impl App {
     fn lsp_open_in(&mut self, host: &str, path: &str, lang: &'static Language, lang_id: &str, root: &str) {
         // (Closed while its folder was asked for: nothing to start; asked
         // twice, its second answer: open already.)
-        if !self.editor.files.iter().any(|f| f.host == host && f.path == path) || self.lsp.docs.contains_key(&(host.to_string(), path.to_string())) {
+        if !self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).any(|f| f.host == host && f.path == path) || self.model.lsp.docs.contains_key(&(host.to_string(), path.to_string())) {
             return;
         }
         let windows = self.host_windows(host);
-        let found = self.lsp.servers.iter().find(|s| s.host == host && s.lang.id == lang.id && norm(&s.root, windows) == norm(root, windows)).map(|s| (s.sid, s.state.clone()));
+        let found = self.model.lsp.servers.iter().find(|s| s.host == host && s.lang.id == lang.id && norm(&s.root, windows) == norm(root, windows)).map(|s| (s.sid, s.state.clone()));
         let sid = match found {
             Some((_, State::Ended(_))) => return,
             Some((sid, _)) => sid,
@@ -502,12 +548,12 @@ impl App {
                 None => return,
             },
         };
-        let Some(f) = self.editor.files.iter().find(|f| f.host == host && f.path == path) else { return };
+        let Some(f) = self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).find(|f| f.host == host && f.path == path) else { return };
         let (text, hash) = (f.text.clone(), crate::app::text_hash(&f.text));
         let Some(s) = self.server_mut(sid) else { return };
         let m = s.session.open(path, lang_id, &text);
-        self.lsp.docs.insert((host.to_string(), path.to_string()), (sid, hash, Instant::now()));
-        self.lsp.sent.insert((host.to_string(), path.to_string()), text);
+        self.model.lsp.docs.insert((host.to_string(), path.to_string()), (sid, hash, Instant::now()));
+        self.model.lsp.sent.insert((host.to_string(), path.to_string()), text);
         self.lsp_post(sid, m);
     }
 
@@ -515,12 +561,12 @@ impl App {
     /// programs found, started; on a remote host asked of the agent. None:
     /// not to be (turned off). One not found is kept as ended, to say why.
     fn lsp_start(&mut self, host: &str, lang: &'static Language, root: &str) -> Option<u64> {
-        let r = self.settings.lsp.resolve(host, lang);
+        let r = self.model.settings.lsp.resolve(host, lang);
         if !r.enabled {
             return None;
         }
-        self.lsp.next_sid += 1;
-        let sid = self.lsp.next_sid;
+        self.model.lsp.next_sid += 1;
+        let sid = self.model.lsp.next_sid;
         let windows = self.host_windows(host);
         let mut s = Server {
             sid,
@@ -562,23 +608,23 @@ impl App {
             }
         } else {
             // (Its agent from now: one gone before answering ends it too.)
-            s.agent = self.conns.get(host).and_then(|c| c.info["pid"].as_u64());
-            self.request(host, json!({"op": "lsp_start", "sid": sid, "root": root, "cmds": r.cmds}), Pending::Lsp(Asked::Start { sid }));
+            s.agent = self.model.conns.get(host).and_then(|c| c.info["pid"].as_u64());
+            self.request(host, weft_core::agent::Op::LspStart { sid, root: root.to_string(), cmds: r.cmds.clone() }, Pending::Lsp(Asked::Start { sid }));
         }
         if let State::Ended(why) = &s.state {
             let why = format!("weft: {why}");
             s.say(why);
         }
-        self.lsp.servers.push(s);
+        self.model.lsp.servers.push(s);
         Some(sid)
     }
 
     /// A file's text, changed, given to its server (its problems moved
     /// with the edit until it says anew).
     fn lsp_give(&mut self, key: (String, String), sid: u64, hash: u64, text: String) {
-        self.lsp.docs.insert(key.clone(), (sid, hash, Instant::now()));
-        if let Some(old) = self.lsp.sent.insert(key.clone(), text.clone()) {
-            if let Some(d) = self.lsp.diags.get_mut(&key) {
+        self.model.lsp.docs.insert(key.clone(), (sid, hash, Instant::now()));
+        if let Some(old) = self.model.lsp.sent.insert(key.clone(), text.clone()) {
+            if let Some(d) = self.model.lsp.diags.get_mut(&key) {
                 follow_edit(Arc::make_mut(d).as_mut_slice(), &old, &text);
             }
         }
@@ -590,9 +636,9 @@ impl App {
     /// The file's text given to its server now if changed since (a
     /// request's position is in the text as it is).
     fn lsp_sync(&mut self, idx: usize) {
-        let Some(f) = self.editor.files.get(idx) else { return };
+        let Some(f) = self.tab_doc(idx) else { return };
         let key = (f.host.clone(), f.path.clone());
-        let Some(&(sid, hash, _)) = self.lsp.docs.get(&key) else { return };
+        let Some(&(sid, hash, _)) = self.model.lsp.docs.get(&key) else { return };
         let now = crate::app::text_hash(&f.text);
         if now != hash {
             let text = f.text.clone();
@@ -611,11 +657,11 @@ impl App {
     }
 
     fn lsp_send(&mut self, sid: u64, msg: &Value) {
-        let Some(s) = self.lsp.servers.iter().find(|s| s.sid == sid) else { return };
+        let Some(s) = self.model.lsp.servers.iter().find(|s| s.sid == sid) else { return };
         if let Some(l) = &s.local {
             l.send(msg);
-        } else if let Some(c) = self.conns.get_mut(&s.host) {
-            c.request(json!({"op": "lsp_send", "sid": sid, "msg": msg}));
+        } else if let Some(c) = self.model.conns.get_mut(&s.host) {
+            c.request(weft_core::agent::Op::LspSend { sid, msg: msg.clone() });
         }
     }
 
@@ -633,19 +679,19 @@ impl App {
         s.state = State::Ended("stopped".into());
         if s.local.take().is_none() {
             let host = s.host.clone();
-            if self.conns.get(&host).is_some_and(|c| c.status == weft_core::host::ConnStatus::Ready) {
-                self.conns.get_mut(&host).unwrap().request(json!({"op": "lsp_stop", "sid": sid}));
+            if self.model.conns.get(&host).is_some_and(|c| c.status == weft_core::host::ConnStatus::Ready) {
+                self.model.conns.get_mut(&host).unwrap().request(weft_core::agent::Op::LspStop { sid });
             }
         }
         self.lsp_forget_docs(sid);
     }
 
     fn lsp_forget_docs(&mut self, sid: u64) {
-        let keys: Vec<(String, String)> = self.lsp.docs.iter().filter(|(_, d)| d.0 == sid).map(|(k, _)| k.clone()).collect();
+        let keys: Vec<(String, String)> = self.model.lsp.docs.iter().filter(|(_, d)| d.0 == sid).map(|(k, _)| k.clone()).collect();
         for k in keys {
-            self.lsp.docs.remove(&k);
-            self.lsp.diags.remove(&k);
-            self.lsp.sent.remove(&k);
+            self.model.lsp.docs.remove(&k);
+            self.model.lsp.diags.remove(&k);
+            self.model.lsp.sent.remove(&k);
         }
     }
 
@@ -670,19 +716,19 @@ impl App {
     /// given to the new one.
     pub fn lsp_restart(&mut self, sid: u64) {
         self.lsp_stop(sid);
-        let Some(s) = self.lsp.servers.iter().position(|s| s.sid == sid) else { return };
-        let s = self.lsp.servers.remove(s);
+        let Some(s) = self.model.lsp.servers.iter().position(|s| s.sid == sid) else { return };
+        let s = self.model.lsp.servers.remove(s);
         let host = s.host.clone();
-        self.lsp.crashes.remove(&(host.clone(), s.lang.id, s.root.clone()));
-        self.lsp.tried.retain(|k| k.0 != host);
+        self.model.lsp.crashes.remove(&(host.clone(), s.lang.id, s.root.clone()));
+        self.model.lsp.tried.retain(|k| k.0 != host);
     }
 
     /// A server that ended unasked: started again (its files given to the
     /// new one), unless it has ended 5 times in 3 minutes; then it stays
     /// ended, saying so, until restarted.
     fn lsp_crashed(&mut self, sid: u64) {
-        let Some(s) = self.lsp.servers.iter_mut().find(|s| s.sid == sid) else { return };
-        let times = self.lsp.crashes.entry((s.host.clone(), s.lang.id, s.root.clone())).or_default();
+        let Some(s) = self.model.lsp.servers.iter_mut().find(|s| s.sid == sid) else { return };
+        let times = self.model.lsp.crashes.entry((s.host.clone(), s.lang.id, s.root.clone())).or_default();
         times.retain(|t| t.elapsed() < Duration::from_secs(180));
         times.push(Instant::now());
         let n = times.len();
@@ -694,28 +740,28 @@ impl App {
         }
         let line = format!("lsp [{}]: {name} ended ({why}); started again", s.host);
         let host = s.host.clone();
-        self.data.log(&line);
-        self.lsp.servers.retain(|s| s.sid != sid);
-        self.lsp.tried.retain(|k| k.0 != host);
+        self.model.data.log(&line);
+        self.model.lsp.servers.retain(|s| s.sid != sid);
+        self.model.lsp.tried.retain(|k| k.0 != host);
     }
 
     /// The settings changed: the servers whose settings they change started
     /// again as they say (the others go on); files with none looked at anew.
     pub fn lsp_settings_changed(&mut self) {
-        let changed: Vec<(u64, String)> = self.lsp.servers.iter().filter(|s| self.settings.lsp.resolve(&s.host, s.lang) != s.conf).map(|s| (s.sid, s.host.clone())).collect();
+        let changed: Vec<(u64, String)> = self.model.lsp.servers.iter().filter(|s| self.model.settings.lsp.resolve(&s.host, s.lang) != s.conf).map(|s| (s.sid, s.host.clone())).collect();
         for (sid, host) in changed {
             self.lsp_stop(sid);
-            self.lsp.servers.retain(|s| s.sid != sid);
-            self.lsp.tried.retain(|k| k.0 != host);
-            self.lsp.crashes.retain(|k, _| k.0 != host);
+            self.model.lsp.servers.retain(|s| s.sid != sid);
+            self.model.lsp.tried.retain(|k| k.0 != host);
+            self.model.lsp.crashes.retain(|k, _| k.0 != host);
         }
-        let docs = &self.lsp.docs;
-        self.lsp.tried.retain(|k| docs.contains_key(k));
+        let docs = &self.model.lsp.docs;
+        self.model.lsp.tried.retain(|k| docs.contains_key(k));
     }
 
     /// A file saved: its server told (some check only then: rust-analyzer's cargo check).
     pub fn lsp_saved(&mut self, host: &str, path: &str) {
-        let Some(&(sid, _, _)) = self.lsp.docs.get(&(host.to_string(), path.to_string())) else { return };
+        let Some(&(sid, _, _)) = self.model.lsp.docs.get(&(host.to_string(), path.to_string())) else { return };
         if let Some(m) = self.server_mut(sid).and_then(|s| s.session.saved(path)) {
             self.lsp_post(sid, m);
         }
@@ -724,7 +770,7 @@ impl App {
     /// What a remote host's agent says of a server (its "lsp" events).
     pub fn lsp_remote_event(&mut self, host: &str, r: Value) {
         let Some(sid) = r["sid"].as_u64() else { return };
-        if !self.lsp.servers.iter().any(|s| s.sid == sid && s.host == host) {
+        if !self.model.lsp.servers.iter().any(|s| s.sid == sid && s.host == host) {
             return;
         }
         let e = if let Some(m) = r.get("msg") {
@@ -754,7 +800,7 @@ impl App {
                 }
             }
             Event::End(why) => {
-                let unasked = self.lsp.servers.iter().any(|s| s.sid == sid && !matches!(s.state, State::Ended(_)));
+                let unasked = self.model.lsp.servers.iter().any(|s| s.sid == sid && !matches!(s.state, State::Ended(_)));
                 self.lsp_ended(sid, why);
                 if unasked {
                     self.lsp_crashed(sid);
@@ -807,7 +853,19 @@ impl App {
                 let enc = s.session.encoding;
                 let host = s.host.clone();
                 let name = s.name();
-                let Some(want) = s.wants.remove(&id) else { return };
+                let Some((want, win)) = s.wants.remove(&id) else { return };
+                // Answered in the window that asked (its hover, its jump,
+                // its Search panel); none if it is gone.
+                self.in_window(win.win, |a| a.lsp_answered(sid, host, name, windows, enc, want, result));
+            }
+        }
+    }
+
+    /// What a server answered, in the window that asked.
+    #[allow(clippy::too_many_arguments)]
+    fn lsp_answered(&mut self, sid: u64, host: String, name: String, windows: bool, enc: Encoding, want: Want, result: Result<Value, String>) {
+        {
+            {
                 let r = match result {
                     Ok(r) => r,
                     Err(e) => {
@@ -820,7 +878,7 @@ impl App {
                 match want {
                     Want::Hover { host, path, at } => {
                         let text = lsp::hover_text(&r);
-                        self.lsp.hover = (!text.is_empty()).then_some(Hover { host, path, at, text });
+                        self.win.lsp.hover = (!text.is_empty()).then_some(Hover { host, path, at, text });
                     }
                     Want::Definition => {
                         let places = lsp::places(&r, windows);
@@ -852,19 +910,19 @@ impl App {
                 let enc = s.session.encoding;
                 let Some((path, version, list)) = lsp::diagnostics(&params, windows) else { return };
                 let want = norm(&path, windows);
-                let Some(f) = self.editor.files.iter().find(|f| f.host == host && norm(&f.path, windows) == want) else { return };
+                let Some(f) = self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).find(|f| f.host == host && norm(&f.path, windows) == want) else { return };
                 let key = (host, f.path.clone());
-                if self.lsp.docs.get(&key).map(|d| d.0) != Some(sid) {
+                if self.model.lsp.docs.get(&key).map(|d| d.0) != Some(sid) {
                     return;
                 }
                 // For an older text than it has: it says again for this one.
-                let now = self.lsp.servers.iter().find(|s| s.sid == sid).and_then(|s| s.session.version(&key.1));
+                let now = self.model.lsp.servers.iter().find(|s| s.sid == sid).and_then(|s| s.session.version(&key.1));
                 if version.zip(now).is_some_and(|(v, now)| v < now) {
                     return;
                 }
                 // Placed in the text it has (moved with edits since as they
                 // are given to it).
-                let lines = Lines::new(self.lsp.sent.get(&key).unwrap_or(&f.text));
+                let lines = Lines::new(self.model.lsp.sent.get(&key).unwrap_or(&f.text));
                 let mut marks: Vec<DiagMark> = list
                     .into_iter()
                     .map(|d| {
@@ -884,8 +942,8 @@ impl App {
                     })
                     .collect();
                 marks.sort_by_key(|d| (d.pieces.first().map(|p| p.0), d.severity));
-                self.lsp.diags.insert(key, Arc::new(marks));
-                self.ctx.request_repaint();
+                self.model.lsp.diags.insert(key, Arc::new(marks));
+                self.model.ctx.request_repaint();
             }
             "window/logMessage" | "window/showMessage" => {
                 let kind = match params["type"].as_u64() {
@@ -898,7 +956,7 @@ impl App {
                 s.say(format!("[{kind}] {text}"));
                 if method == "window/showMessage" && kind == "error" {
                     let name = s.name();
-                    self.toast(format!("{name}: {text}"), ToastKind::Error);
+                    self.notify(format!("{name}: {text}"), ToastKind::Error);
                 }
             }
             "$/progress" => {
@@ -934,7 +992,7 @@ impl App {
         match asked {
             Asked::Root { path, lang } => {
                 if !ok {
-                    self.data.log(&format!("lsp [{host}]: the folder of {path}: {err}"));
+                    self.model.data.log(&format!("lsp [{host}]: the folder of {path}: {err}"));
                     return;
                 }
                 let Some(l) = lsp::language(lang) else { return };
@@ -943,21 +1001,21 @@ impl App {
                 self.lsp_open_in(host, &path, l, lang_id, &root);
             }
             Asked::Start { sid } => {
-                let agent = self.conns.get(host).and_then(|c| c.info["pid"].as_u64());
-                let online = self.conns.get(host).is_some_and(|c| c.status == weft_core::host::ConnStatus::Ready);
-                if !self.lsp.servers.iter().any(|s| s.sid == sid && s.state == State::Starting) {
+                let agent = self.model.conns.get(host).and_then(|c| c.info["pid"].as_u64());
+                let online = self.model.conns.get(host).is_some_and(|c| c.status == weft_core::host::ConnStatus::Ready);
+                if !self.model.lsp.servers.iter().any(|s| s.sid == sid && s.state == State::Starting) {
                     // Stopped (or forgotten) while being started: not left
                     // running.
                     if ok && online {
-                        self.conns.get_mut(host).unwrap().request(json!({"op": "lsp_stop", "sid": sid}));
+                        self.model.conns.get_mut(host).unwrap().request(weft_core::agent::Op::LspStop { sid });
                     }
                     return;
                 }
                 if !ok && !online {
                     // The host went: tried again once it is back.
                     self.lsp_forget_docs(sid);
-                    self.lsp.servers.retain(|s| s.sid != sid);
-                    self.lsp.tried.retain(|k| k.0 != host);
+                    self.model.lsp.servers.retain(|s| s.sid != sid);
+                    self.model.lsp.tried.retain(|k| k.0 != host);
                     return;
                 }
                 let Some(s) = self.server_mut(sid) else { return };
@@ -983,10 +1041,10 @@ impl App {
             }
             Asked::Lines { ask } => {
                 // (An older listing's answer leaves the newer one be.)
-                if self.lsp.listing.as_ref().is_none_or(|l| l.ask != ask) {
+                if self.win.lsp.listing.as_ref().is_none_or(|l| l.ask != ask) {
                     return;
                 }
-                let mut l = self.lsp.listing.take().unwrap();
+                let mut l = self.win.lsp.listing.take().unwrap();
                 if ok {
                     for (path, got) in r["files"].as_object().into_iter().flatten() {
                         for (n, text) in got.as_object().into_iter().flatten() {
@@ -1004,11 +1062,11 @@ impl App {
     /// The server for the editor's active file, and where its cursor is
     /// (or `at`): None when it has none ready.
     fn lsp_at(&self, idx: usize, at: Option<usize>) -> Option<(u64, Value, String)> {
-        let f = self.editor.files.get(idx)?;
-        let &(sid, _, _) = self.lsp.docs.get(&(f.host.clone(), f.path.clone()))?;
-        let s = self.lsp.servers.iter().find(|s| s.sid == sid && s.state == State::Ready)?;
-        let edit_id = egui::Id::new(("editor", idx, f.path.clone()));
-        let at = at.or_else(|| egui::TextEdit::load_state(&self.ctx, edit_id).and_then(|st| st.cursor.char_range()).map(|r| r.primary.index))?;
+        let f = self.tab_doc(idx)?;
+        let &(sid, _, _) = self.model.lsp.docs.get(&(f.host.clone(), f.path.clone()))?;
+        let s = self.model.lsp.servers.iter().find(|s| s.sid == sid && s.state == State::Ready)?;
+        let edit_id = crate::app::editor_id(self.win.win_no, idx, &f.path);
+        let at = at.or_else(|| egui::TextEdit::load_state(&self.model.ctx, edit_id).and_then(|st| st.cursor.char_range()).map(|r| r.primary.index))?;
         let (line, col) = Lines::new(&f.text).position(at, s.session.encoding);
         let (a, b) = crate::widgets::word_at(&f.text, at);
         let word: String = f.text.chars().skip(a).take(b - a).collect();
@@ -1017,18 +1075,19 @@ impl App {
 
     /// Whether the active file's server says it does this.
     pub fn lsp_can(&self, idx: usize, provider: &str) -> bool {
-        let Some(f) = self.editor.files.get(idx) else { return false };
-        let Some(&(sid, _, _)) = self.lsp.docs.get(&(f.host.clone(), f.path.clone())) else { return false };
-        self.lsp.servers.iter().any(|s| s.sid == sid && s.state == State::Ready && s.session.can(provider))
+        let Some(f) = self.tab_doc(idx) else { return false };
+        let Some(&(sid, _, _)) = self.model.lsp.docs.get(&(f.host.clone(), f.path.clone())) else { return false };
+        self.model.lsp.servers.iter().any(|s| s.sid == sid && s.state == State::Ready && s.session.can(provider))
     }
 
     fn lsp_ask(&mut self, sid: u64, method: &str, mut params: Value, want: Want) {
         if method == "textDocument/references" {
             params["context"] = json!({"includeDeclaration": true});
         }
+        let win = crate::model::Origin { win: self.win.win_no };
         let Some(s) = self.server_mut(sid) else { return };
         let (id, req) = s.session.request(method, params);
-        s.wants.insert(id, want);
+        s.wants.insert(id, (want, win));
         self.lsp_send(sid, &req);
     }
 
@@ -1061,7 +1120,7 @@ impl App {
         }
         self.lsp_sync(idx);
         let Some((sid, p, _)) = self.lsp_at(idx, Some(at)) else { return };
-        let f = &self.editor.files[idx];
+        let f = self.tab_doc(idx).unwrap();
         let want = Want::Hover { host: f.host.clone(), path: f.path.clone(), at };
         self.lsp_ask(sid, "textDocument/hover", p, want);
     }
@@ -1078,9 +1137,9 @@ impl App {
     fn lsp_jump(&mut self, host: &str, p: &lsp::Place, enc: Encoding) {
         let windows = self.host_windows(host);
         let want = norm(&p.path, windows);
-        let path = self.editor.files.iter().find(|f| f.host == host && norm(&f.path, windows) == want).map(|f| f.path.clone()).unwrap_or_else(|| if windows { drive_upper(&p.path.replace('\\', "/")) } else { p.path.clone() });
+        let path = self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).find(|f| f.host == host && norm(&f.path, windows) == want).map(|f| f.path.clone()).unwrap_or_else(|| if windows { drive_upper(&p.path.replace('\\', "/")) } else { p.path.clone() });
         self.open_file(host, &path, p.line as usize + 1);
-        self.lsp.jump = Some((host.to_string(), path, p.line, p.col, enc));
+        self.win.lsp.jump = Some((host.to_string(), path, p.line, p.col, enc));
     }
 
     /// Places in the Search tab, each with its line's text: from the
@@ -1088,14 +1147,14 @@ impl App {
     /// remote host's.
     fn lsp_list(&mut self, sid: u64, host: &str, places: Vec<lsp::Place>, enc: Encoding, note: String) {
         let root = self.server_mut(sid).map(|s| s.root.clone()).unwrap_or_default();
-        self.lsp.next_ask += 1;
-        let mut l = Listing { ask: self.lsp.next_ask, host: host.to_string(), root, note, places, enc, lines: HashMap::new() };
+        self.model.lsp.next_ask += 1;
+        let mut l = Listing { ask: self.model.lsp.next_ask, host: host.to_string(), root, note, places, enc, lines: HashMap::new() };
         let windows = self.host_windows(host);
         let local = self.profile(host).is_local();
         let mut missing: BTreeMap<String, Vec<u32>> = BTreeMap::new();
         for p in &l.places {
             let want = norm(&p.path, windows);
-            let text = if let Some(f) = self.editor.files.iter().find(|f| f.host == host && norm(&f.path, windows) == want) {
+            let text = if let Some(f) = self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).find(|f| f.host == host && norm(&f.path, windows) == want) {
                 f.text.split('\n').nth(p.line as usize).map(String::from)
             } else {
                 missing.entry(p.path.clone()).or_default().push(p.line + 1);
@@ -1109,11 +1168,11 @@ impl App {
             self.lsp_show_listing(l);
         } else {
             let ask = l.ask;
-            self.lsp.listing = Some(l);
+            self.win.lsp.listing = Some(l);
             self.grep_stop();
-            self.side.grep_job += 1;
-            self.side.grep_on = None;
-            self.side.grep_busy = true;
+            self.win.side.grep_job = self.next_grep_job();
+            self.win.side.grep_on = None;
+            self.win.side.grep_busy = true;
             if local {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let wake = self.wake();
@@ -1132,9 +1191,9 @@ impl App {
                     let _ = tx.send((ask, got));
                     wake();
                 });
-                self.lsp.local_lines = Some(rx);
+                self.win.lsp.local_lines = Some(rx);
             } else {
-                self.request(host, json!({"op": "lines", "files": missing}), Pending::Lsp(Asked::Lines { ask }));
+                self.request(host, weft_core::agent::Op::Lines { files: missing }, Pending::Lsp(Asked::Lines { ask }));
             }
         }
     }
@@ -1154,32 +1213,32 @@ impl App {
             })
             .collect();
         self.grep_stop();
-        self.side.grep_job += 1;
-        self.side.grep_on = None;
-        self.side.grep_busy = false;
-        self.settings.sidebar = true;
-        self.side.tab = SideTab::Search;
+        self.win.side.grep_job = self.next_grep_job();
+        self.win.side.grep_on = None;
+        self.win.side.grep_busy = false;
+        self.win.state.sidebar = true;
+        self.win.side.tab = SideTab::Search;
         self.set_root(&l.host, &l.root);
-        self.side.grep = Some(json!({"root": l.root.replace('\\', "/"), "hits": hits, "note": l.note}));
+        self.win.side.grep = Some(json!({"root": l.root.replace('\\', "/"), "hits": hits, "note": l.note}));
     }
 
     /// What the editor's toolbar says of a file's server.
     pub fn lsp_status(&self, idx: usize) -> Option<LspStatus> {
-        let f = self.editor.files.get(idx)?;
+        let f = self.tab_doc(idx)?;
         let (lang, _) = eligible(f)?;
         let key = (f.host.clone(), f.path.clone());
-        let s = match self.lsp.docs.get(&key) {
-            Some(&(sid, _, _)) => self.lsp.servers.iter().find(|s| s.sid == sid),
-            None => self.lsp.servers.iter().filter(|s| s.host == f.host && s.lang.id == lang.id).find(|s| matches!(s.state, State::Ended(_))),
+        let s = match self.model.lsp.docs.get(&key) {
+            Some(&(sid, _, _)) => self.model.lsp.servers.iter().find(|s| s.sid == sid),
+            None => self.model.lsp.servers.iter().filter(|s| s.host == f.host && s.lang.id == lang.id).find(|s| matches!(s.state, State::Ended(_))),
         };
-        let diags = self.lsp.diags.get(&key).cloned().unwrap_or_default();
+        let diags = self.model.lsp.diags.get(&key).cloned().unwrap_or_default();
         let count = |sev: Severity| diags.iter().filter(|d| d.severity == sev).count();
         let (errors, warnings) = (count(Severity::Error), count(Severity::Warning));
         let Some(s) = s else {
-            let offline = !self.profile(&f.host).is_local() && !self.conns.get(&f.host).is_some_and(|c| c.status == weft_core::host::ConnStatus::Ready);
-            let words = if !self.settings.lsp.enabled {
+            let offline = !self.profile(&f.host).is_local() && !self.model.conns.get(&f.host).is_some_and(|c| c.status == weft_core::host::ConnStatus::Ready);
+            let words = if !self.model.settings.lsp.enabled {
                 "language servers are off (Settings)".to_string()
-            } else if !self.settings.lsp.resolve(&f.host, lang).enabled {
+            } else if !self.model.settings.lsp.resolve(&f.host, lang).enabled {
                 format!("off for {} (Settings)", lang.name)
             } else if offline {
                 format!("waiting for {}", f.host)
@@ -1202,8 +1261,8 @@ impl App {
     /// A key (or the palette) asking the server of the file the editor
     /// shows; said when that file has none.
     pub fn lsp_key(&mut self, d: LspDo) {
-        let shown = self.editor.visible.then(|| self.editor_shows.get(&self.editor_focus).cloned()).flatten();
-        let Some(idx) = shown.and_then(|(h, p)| self.editor.files.iter().position(|f| f.host == h && f.path == p)) else {
+        let shown = self.win.editor.visible.then(|| self.win.editor_shows.get(&self.win.editor_focus).cloned()).flatten();
+        let Some(idx) = shown.and_then(|(h, p)| self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).position(|f| f.host == h && f.path == p)) else {
             self.toast("no file in the editor to ask a language server about", crate::app::ToastKind::Info);
             return;
         };
@@ -1221,19 +1280,19 @@ impl App {
             LspDo::Restart(sid) => self.lsp_restart(sid),
             LspDo::Settings => self.open_settings_window(crate::settings_ui::Page::Lsp),
             LspDo::Problem(next) => {
-                let Some(f) = self.editor.files.get(idx) else { return };
-                let Some(diags) = self.lsp.diags.get(&(f.host.clone(), f.path.clone())).cloned() else { return };
-                let edit_id = egui::Id::new(("editor", idx, f.path.clone()));
-                let cur = egui::TextEdit::load_state(&self.ctx, edit_id).and_then(|st| st.cursor.char_range()).map_or(0, |r| r.primary.index);
+                let Some(f) = self.tab_doc(idx) else { return };
+                let Some(diags) = self.model.lsp.diags.get(&(f.host.clone(), f.path.clone())).cloned() else { return };
+                let edit_id = crate::app::editor_id(self.win.win_no, idx, &f.path);
+                let cur = egui::TextEdit::load_state(&self.model.ctx, edit_id).and_then(|st| st.cursor.char_range()).map_or(0, |r| r.primary.index);
                 let starts: Vec<(usize, u32)> = diags.iter().filter_map(|d| d.pieces.first().map(|p| (p.0, d.line))).collect();
                 // Around the end: from the first again (or the last).
                 let pick = if next { starts.iter().find(|s| s.0 > cur).or(starts.first()) } else { starts.iter().rev().find(|s| s.0 < cur).or(starts.last()) };
                 let Some(&(at, line)) = pick else { return };
-                let f = &mut self.editor.files[idx];
+                let f = &mut self.win.editor.tabs[idx];
                 f.goto = Some(line as usize + 1);
-                self.editor.select = Some((at, at));
+                self.win.editor.select = Some((at, at));
                 // Its words shown where it is, as the pointer would.
-                self.lsp.probe = None;
+                self.win.lsp.probe = None;
             }
         }
     }
@@ -1244,34 +1303,34 @@ impl App {
     /// Ctrl+clicked: its definition.
     pub fn lsp_pointer(&mut self, ui: &egui::Ui, idx: usize, at: Option<usize>, click: Option<usize>) {
         if let Some(c) = click {
-            self.lsp.probe = None;
-            self.lsp.hover = None;
+            self.win.lsp.probe = None;
+            self.win.lsp.hover = None;
             self.lsp_definition(idx, Some(c));
             return;
         }
-        let Some(f) = self.editor.files.get(idx) else { return };
+        let Some(f) = self.win.editor.tabs.get(idx).map(|t| &self.model.docs[t.doc]) else { return };
         let panel = ui.id();
         // (What was said stays until the pointer rests on another word: it
         // is shown only while on its own.)
         let Some(at) = at else {
-            if self.lsp.probe.as_ref().is_some_and(|p| p.panel == panel) {
-                self.lsp.probe = None;
+            if self.win.lsp.probe.as_ref().is_some_and(|p| p.panel == panel) {
+                self.win.lsp.probe = None;
             }
             return;
         };
         let mine = |p: &Probe| p.panel == panel && p.host == f.host && p.path == f.path;
         // (The word looked for only when the pointer moves.)
-        let still = self.lsp.probe.as_ref().filter(|p| mine(p) && p.at == at).map(|p| p.word);
+        let still = self.win.lsp.probe.as_ref().filter(|p| mine(p) && p.at == at).map(|p| p.word);
         let word = still.unwrap_or_else(|| crate::widgets::word_at(&f.text, at));
-        let same = still.is_some() || self.lsp.probe.as_ref().is_some_and(|p| mine(p) && p.word == word && word.0 < word.1);
+        let same = still.is_some() || self.win.lsp.probe.as_ref().is_some_and(|p| mine(p) && p.word == word && word.0 < word.1);
         if !same {
-            self.lsp.probe = Some(Probe { panel, host: f.host.clone(), path: f.path.clone(), at, word, since: Instant::now(), asked: false });
-            self.lsp.hover = None;
+            self.win.lsp.probe = Some(Probe { panel, host: f.host.clone(), path: f.path.clone(), at, word, since: Instant::now(), asked: false });
+            self.win.lsp.hover = None;
         }
         if ui.input(|i| i.modifiers.command) && word.0 < word.1 {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        let p = self.lsp.probe.as_mut().unwrap();
+        let p = self.win.lsp.probe.as_mut().unwrap();
         let rested = p.since.elapsed();
         if rested < Duration::from_millis(500) {
             ui.ctx().request_repaint_after(Duration::from_millis(500) - rested);
@@ -1288,16 +1347,16 @@ impl App {
             return;
         }
         let problems: Vec<(Severity, String)> = self
-            .lsp
+            .model.lsp
             .diags
             .get(&(host.clone(), path.clone()))
             .map(|d| d.iter().filter(|d| d.pieces.iter().any(|&(a, b)| a <= at && (at < b || a == b && at == a))).map(|d| (d.severity, d.message.clone())).collect())
             .unwrap_or_default();
-        let hover = self.lsp.hover.as_ref().filter(|h| h.host == host && h.path == path && (h.at == at || word.0 <= h.at && h.at < word.1)).map(|h| h.text.clone());
+        let hover = self.win.lsp.hover.as_ref().filter(|h| h.host == host && h.path == path && (h.at == at || word.0 <= h.at && h.at < word.1)).map(|h| h.text.clone());
         if problems.is_empty() && hover.is_none() {
             return;
         }
-        let id = egui::Id::new("lsp-hover").with(idx);
+        let id = self.win.id("lsp-hover").with(idx);
         egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), id, |ui| {
             ui.set_max_width(560.0);
             for (sev, msg) in &problems {
@@ -1533,9 +1592,9 @@ impl App {
         };
         let mut restart: Option<u64> = None;
         let mut stop: Option<u64> = None;
-        let hosts: Vec<String> = self.settings.profiles.iter().map(|p| p.name.clone()).collect();
+        let hosts: Vec<String> = self.model.settings.profiles.iter().map(|p| p.name.clone()).collect();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.checkbox(&mut self.settings.lsp.enabled, "Use language servers in the editor");
+            ui.checkbox(&mut self.model.settings.lsp.enabled, "Use language servers in the editor");
             note(ui, "A language server is a program that knows a language: where a name is defined, where it is used, what is wrong. weft starts the one for a file's language when the file is opened, in its project's folder, on the host the file is on (a remote host's runs there, through weft's connection). weft installs none: each is found on PATH, the login shell's PATH and the usual install folders.");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -1559,7 +1618,7 @@ impl App {
             }
             ui.add_space(4.0);
             let host_local = page.host.is_empty() || self.profile(&page.host).is_local();
-            let ls = &mut self.settings.lsp;
+            let ls = &mut self.model.settings.lsp;
             egui::Grid::new("lsp-langs").num_columns(3).striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
                 for lang in lsp::LANGUAGES {
                     let host = if page.host.is_empty() { "\u{0}" } else { page.host.as_str() };
@@ -1686,10 +1745,10 @@ impl App {
             }
             ui.add_space(10.0);
             ui.label(RichText::new("Running").strong());
-            if self.lsp.servers.is_empty() {
+            if self.model.lsp.servers.is_empty() {
                 note(ui, "None: a server starts when a file of its language is opened.");
             }
-            for s in &self.lsp.servers {
+            for s in &self.model.lsp.servers {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     let (dot, color) = match &s.state {

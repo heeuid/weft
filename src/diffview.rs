@@ -9,12 +9,12 @@
 //! work tree's diff stages, unstages or discards a hunk, or the lines
 //! picked in it (a patch of them for git apply, weft_core::gitdiff::patch).
 
-use crate::app::{App, EditorFile, Pending};
+use crate::app::{App, Document, Pending};
 use crate::theme;
 use egui::text::LayoutJob;
 use egui::{vec2, Color32, FontId, RichText, ScrollArea, Sense, Stroke, TextFormat, Ui};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -596,9 +596,9 @@ impl App {
     /// editor is its own ("diff:<id>"), its name the diff's (two work trees'
     /// same file, two tabs).
     pub fn open_diff(&mut self, host: &str, top: &str, spec: DiffSpec, preview: bool) {
-        self.editor.visible = true;
+        self.win.editor.visible = true;
         let seen = self.git_seen(host, top, &spec.paths());
-        if let Some(i) = self.editor.files.iter().position(|f| f.host == host && f.diff.as_ref().is_some_and(|d| d.top == top && d.spec == spec)) {
+        if let Some(i) = self.win.editor.tabs.iter().position(|t| self.model.docs[t.doc].host == host && t.diff.as_ref().is_some_and(|d| d.top == top && d.spec == spec)) {
             self.show_diff_tab(i);
             self.ask_diff(i);
             return;
@@ -606,18 +606,19 @@ impl App {
         if preview {
             // (A blame's preview tab and a diff's, each their own: a commit
             // opened from a blame does not take its place.)
-            if let Some(i) = self.editor.files.iter().position(|f| f.diff.as_ref().is_some_and(|d| !d.keep && d.spec.is_blame() == spec.is_blame())) {
-                let f = &mut self.editor.files[i];
+            if let Some(i) = self.win.editor.tabs.iter().position(|f| f.diff.as_ref().is_some_and(|d| !d.keep && d.spec.is_blame() == spec.is_blame())) {
+                let t = &mut self.win.editor.tabs[i];
+                let f = &mut self.model.docs[t.doc];
                 // The panel showing it follows it to the other host (its
                 // entry would point at nothing).
                 let was = (f.host.clone(), f.path.clone());
                 f.host = host.to_string();
-                for v in self.editor_shows.values_mut() {
+                for v in self.win.editor_shows.values_mut() {
                     if *v == was {
                         v.0 = host.to_string();
                     }
                 }
-                if let Some(d) = f.diff.as_mut() {
+                if let Some(d) = t.diff.as_mut() {
                     (d.top, d.spec, d.seen, d.out_hash) = (top.to_string(), spec, seen, 0);
                     (d.files, d.rows, d.rows_for, d.changes, d.cur, d.error) = (Vec::new(), Vec::new(), None, Vec::new(), 0, None);
                     (d.picked, d.anchor, d.armed, d.stale, d.stale_at) = (BTreeSet::new(), None, None, false, None);
@@ -665,21 +666,26 @@ impl App {
             menu_at: None,
         };
         let key = format!("diff:{}", doc.id);
-        self.editor.files.push(EditorFile::diff_tab(host, &key, doc));
-        self.show_diff_tab(self.editor.files.len() - 1);
-        self.ask_diff(self.editor.active);
+        // A tab for a diff: nothing to save or read again from a disk.
+        let mut d = Document::new(host, &key);
+        d.scratch = true;
+        let t = self.push_doc_tab(d);
+        t.read = true;
+        t.diff = Some(Box::new(doc));
+        self.show_diff_tab(self.win.editor.tabs.len() - 1);
+        self.ask_diff(self.win.editor.active);
     }
 
     /// The tab at `idx` shown: in the editor panel showing it already (the
     /// keyboard moved there), else in the focused one.
     fn show_diff_tab(&mut self, idx: usize) {
-        self.editor.active = idx;
-        let Some(f) = self.editor.files.get(idx) else { return };
+        self.win.editor.active = idx;
+        let Some(f) = self.tab_doc(idx) else { return };
         let key = (f.host.clone(), f.path.clone());
-        match self.editor_shows.iter().find(|(_, v)| **v == key).map(|(n, _)| *n) {
-            Some(n) => self.editor_focus = n,
+        match self.win.editor_shows.iter().find(|(_, v)| **v == key).map(|(n, _)| *n) {
+            Some(n) => self.win.editor_focus = n,
             None => {
-                self.editor_shows.insert(self.editor_focus, key);
+                self.win.editor_shows.insert(self.win.editor_focus, key);
             }
         }
     }
@@ -687,38 +693,39 @@ impl App {
     /// Next / Previous change: in the diff the focused editor panel shows
     /// (another panel's, behind a window or not shown, stays).
     pub fn step_change(&mut self, by: i32) {
-        if !self.editor.visible {
+        if !self.win.editor.visible {
             return;
         }
-        let Some((host, path)) = self.editor_shows.get(&self.editor_focus).cloned() else { return };
-        if let Some(d) = self.editor.files.iter_mut().find(|f| f.host == host && f.path == path).and_then(|f| f.diff.as_mut()) {
+        let Some((host, path)) = self.win.editor_shows.get(&self.win.editor_focus).cloned() else { return };
+        let docs = &self.model.docs;
+        if let Some(d) = self.win.editor.tabs.iter_mut().find(|t| docs[t.doc].host == host && docs[t.doc].path == path).and_then(|t| t.diff.as_mut()) {
             d.step = by;
         }
     }
 
     /// Is the tab at `idx` in sight (shown by an editor panel)?
     fn diff_in_sight(&self, idx: usize) -> bool {
-        self.editor.visible && self.editor.files.get(idx).is_some_and(|f| self.editor_shows.values().any(|(h, p)| *h == f.host && *p == f.path))
+        self.win.editor.visible && self.tab_doc(idx).is_some_and(|f| self.win.editor_shows.values().any(|(h, p)| *h == f.host && *p == f.path))
     }
 
     pub(crate) fn ask_diff(&mut self, idx: usize) {
-        let prefs = self.settings.diff;
-        let Some(f) = self.editor.files.get_mut(idx) else { return };
-        let host = f.host.clone();
-        let Some(d) = f.diff.as_mut() else { return };
+        let prefs = self.model.settings.diff;
+        let Some(t) = self.win.editor.tabs.get_mut(idx) else { return };
+        let host = self.model.docs[t.doc].host.clone();
+        let Some(d) = t.diff.as_mut() else { return };
         d.loading = true;
         d.asked = Instant::now();
         d.asking += 1;
         d.asked_with = (prefs.whole_file, prefs.ignore_space);
         let args = d.spec.args(if prefs.whole_file { 1_000_000 } else { 3 }, prefs.ignore_space);
         let (top, id, asking) = (d.top.clone(), d.id, d.asking);
-        self.request(&host, json!({"op": "git", "dir": top, "args": args}), Pending::DiffDoc { id, asking });
+        self.request(&host, weft_core::agent::Op::Git { dir: top.clone(), args, input: None }, Pending::DiffDoc { id, asking });
     }
 
     /// git's answer for a diff tab.
     pub fn on_diff(&mut self, id: u64, asking: u64, ok: bool, r: &Value, err: String) {
         // (An older asking's answer, late: not this one's.)
-        let Some(d) = self.editor.files.iter_mut().filter_map(|f| f.diff.as_mut()).find(|d| d.id == id && d.asking == asking) else { return };
+        let Some(d) = self.win.editor.tabs.iter_mut().filter_map(|f| f.diff.as_mut()).find(|d| d.id == id && d.asking == asking) else { return };
         d.loading = false;
         // (Asked after the patch went: what git has now.)
         if d.stale_at.is_some_and(|t| d.asked >= t) {
@@ -755,9 +762,9 @@ impl App {
     /// A git command of ours there ended: its live diffs asked again (a
     /// line staged leaves a file's state as it was, its diff not).
     pub fn diffs_again(&mut self, host: &str, top: &str) {
-        let again: Vec<usize> = (0..self.editor.files.len()).filter(|&i| self.editor.files[i].host == host && self.editor.files[i].diff.as_ref().is_some_and(|d| d.top == top && d.spec.live())).collect();
+        let again: Vec<usize> = (0..self.win.editor.tabs.len()).filter(|&i| self.model.docs[self.win.editor.tabs[i].doc].host == host && self.win.editor.tabs[i].diff.as_ref().is_some_and(|d| d.top == top && d.spec.live())).collect();
         for i in again {
-            if let Some(d) = self.editor.files[i].diff.as_mut() {
+            if let Some(d) = self.win.editor.tabs[i].diff.as_mut() {
                 (d.stale, d.stale_at) = (true, Some(Instant::now()));
             }
             self.ask_diff(i);
@@ -771,9 +778,9 @@ impl App {
     /// diff shown follows it.
     pub fn diffs_follow(&mut self, host: &str, top: &str, state: &weft_core::git::Status) {
         let mut again = Vec::new();
-        let in_sight: Vec<bool> = (0..self.editor.files.len()).map(|i| self.diff_in_sight(i)).collect();
-        for (i, f) in self.editor.files.iter_mut().enumerate() {
-            if f.host != host {
+        let in_sight: Vec<bool> = (0..self.win.editor.tabs.len()).map(|i| self.diff_in_sight(i)).collect();
+        for (i, f) in self.win.editor.tabs.iter_mut().enumerate() {
+            if self.model.docs[f.doc].host != host {
                 continue;
             }
             let Some(d) = f.diff.as_mut().filter(|d| d.top == top && d.spec.live() && !d.loading) else { continue };
@@ -806,34 +813,34 @@ impl App {
 
     /// The diff tab at `idx`.
     pub fn ui_diff(&mut self, ui: &mut Ui, idx: usize) {
-        let mut prefs = self.settings.diff;
+        let mut prefs = self.model.settings.diff;
         let before = prefs;
         let mut reload = false;
         let mut open: Option<(String, usize)> = None;
-        let font = FontId::monospace((self.settings.font_size - 1.0).max(9.0));
-        let host = self.editor.files[idx].host.clone();
+        let font = FontId::monospace((self.model.settings.font_size - 1.0).max(9.0));
+        let host = self.model.docs[self.win.editor.tabs[idx].doc].host.clone();
         // Its work tree's state kept asked for while it shows (the Git tab
         // may not be open): a change there asks it again.
-        if let Some((top, true)) = self.editor.files[idx].diff.as_ref().map(|d| (d.top.clone(), d.spec.live())) {
+        if let Some((top, true)) = self.win.editor.tabs[idx].diff.as_ref().map(|d| (d.top.clone(), d.spec.live())) {
             let _ = self.git_status_at(&host, &top);
         }
-        if self.editor.files[idx].diff.as_ref().is_some_and(|d| !d.loading && d.asked_with != (prefs.whole_file, prefs.ignore_space)) {
+        if self.win.editor.tabs[idx].diff.as_ref().is_some_and(|d| !d.loading && d.asked_with != (prefs.whole_file, prefs.ignore_space)) {
             self.ask_diff(idx);
         }
-        if self.editor.files[idx].diff.as_ref().is_some_and(|d| d.spec.is_blame()) {
+        if self.win.editor.tabs[idx].diff.as_ref().is_some_and(|d| d.spec.is_blame()) {
             self.ui_blame(ui, idx);
             return;
         }
         // (Not while git runs there, nor from lines git has not shown yet.)
-        let busy = self.editor.files[idx].diff.as_ref().and_then(|d| self.git_busy(&host, &d.top).or_else(|| d.stale.then(|| "reading the diff again".to_string())));
+        let busy = self.win.editor.tabs[idx].diff.as_ref().and_then(|d| self.git_busy(&host, &d.top).or_else(|| d.stale.then(|| "reading the diff again".to_string())));
         // Copy's keys: the text selected copied while the view has the keyboard.
-        let copy_keys: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)> = self.keymap.iter().filter(|(c, _)| matches!(c, crate::ui_panels::Cmd::Copy)).cloned().collect();
+        let copy_keys: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)> = self.model.keymap.iter().filter(|(c, _)| matches!(c, crate::ui_panels::Cmd::Copy)).cloned().collect();
         let copy_label = copy_keys.first().and_then(|(_, k)| k.first()).map(|s| s.label()).unwrap_or_default();
         // Two editor panels may show this tab: the keyboard, the find bar,
         // a selection being made and the view held belong to the focused
         // one (as the editor's find does), the other only shows it.
-        let mine = self.drawing.region != crate::app::Region::Editor || self.drawing.n == self.editor_focus;
-        let Some(d) = self.editor.files[idx].diff.as_mut() else { return };
+        let mine = self.win.drawing.region != crate::app::Region::Editor || self.win.drawing.n == self.win.editor_focus;
+        let Some(d) = self.win.editor.tabs[idx].diff.as_mut() else { return };
         d.build(prefs);
         let view_id = view_field(d.id);
         let q_id = find_field(d.id);
@@ -1573,7 +1580,7 @@ impl App {
         let top = d.top.clone();
         if prefs != before {
             let ask = prefs.whole_file != before.whole_file || prefs.ignore_space != before.ignore_space;
-            self.settings.diff = prefs;
+            self.model.settings.diff = prefs;
             self.save_settings();
             if ask {
                 reload = true;

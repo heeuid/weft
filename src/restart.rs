@@ -27,20 +27,20 @@ fn modified(p: &std::path::Path) -> Option<SystemTime> {
 impl App {
     /// Every 15 s: has a newer weft appeared since this one started?
     pub fn check_update(&mut self) {
-        if self.update_ready {
+        if self.model.update_ready {
             return;
         }
         // An idle weft draws no frames: come back for the next check.
         let every = Duration::from_secs(15);
-        self.ctx.request_repaint_after(every.saturating_sub(self.update_checked.elapsed()).max(Duration::from_millis(100)));
-        if self.update_checked.elapsed() < every {
+        self.model.ctx.request_repaint_after(every.saturating_sub(self.model.update_checked.elapsed()).max(Duration::from_millis(100)));
+        if self.model.update_checked.elapsed() < every {
             return;
         }
-        self.update_checked = Instant::now();
-        let newer = self.newer_weft_at.clone().or_else(update_source).and_then(|p| modified(&p)).is_some_and(|m| m > self.started_at + Duration::from_secs(2));
+        self.model.update_checked = Instant::now();
+        let newer = self.model.newer_weft_at.clone().or_else(update_source).and_then(|p| modified(&p)).is_some_and(|m| m > self.model.started_at + Duration::from_secs(2));
         if newer {
-            self.update_ready = true;
-            self.data.log("a newer weft is there: offering a restart");
+            self.model.update_ready = true;
+            self.model.data.log("a newer weft is there: offering a restart");
         }
     }
 
@@ -56,7 +56,7 @@ impl App {
             // weft.bat: it rebuilds, and shows the build in its own console.
             Some(bat) => {
                 let mut c = std::process::Command::new("cmd");
-                c.arg("/c").arg(&bat).env("WEFT_WINDOW", &self.window_id);
+                c.arg("/c").arg(&bat).env("WEFT_WINDOW", &self.model.window_id);
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt;
@@ -68,7 +68,7 @@ impl App {
             None => {
                 let exe = update_source().or_else(|| std::env::current_exe().ok());
                 match exe {
-                    Some(exe) => std::process::Command::new(&exe).arg("--window").arg(&self.window_id).spawn().map(|ch| (exe.display().to_string(), ch.id())),
+                    Some(exe) => std::process::Command::new(&exe).arg("--window").arg(&self.model.window_id).spawn().map(|ch| (exe.display().to_string(), ch.id())),
                     None => Err(std::io::Error::other("no weft to start")),
                 }
             }
@@ -76,13 +76,14 @@ impl App {
         match started {
             // The new weft is this window: it is kept for it as this closes.
             Ok((what, pid)) => {
-                self.handing_over = Some(pid);
-                self.data.log(&format!("restart: started {what}; closing"));
-                self.quit_confirmed = true;
-                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.model.handing_over = Some(pid);
+                self.model.data.log(&format!("restart: started {what}; closing"));
+                self.model.quit_confirmed = true;
+                // weft closes (its main window), whichever window restarted it.
+                self.model.ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
             Err(e) => {
-                self.quit_confirmed = false;
+                self.model.quit_confirmed = false;
                 self.toast(format!("restart failed: {e}"), ToastKind::Error)
             }
         }

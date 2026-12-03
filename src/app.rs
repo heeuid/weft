@@ -6,6 +6,7 @@ use crate::term::{BlockState, Term, TermEvent};
 use egui::Rect;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use weft_core::agent::Op;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -620,11 +621,6 @@ pub struct Settings {
     pub ui_scale: f32,
     #[serde(default)]
     pub profiles: Vec<Profile>,
-    #[serde(default = "d_true")]
-    pub sidebar: bool,
-    /// Where the panels are (drag a panel's grip to move it).
-    #[serde(default)]
-    pub layout: Layout,
     #[serde(default)]
     pub show_hidden: bool,
     /// Files shows what git ignores (.gitignore) too.
@@ -682,15 +678,6 @@ pub struct Settings {
     /// written: Ctrl is Ctrl on a Mac too.
     #[serde(default)]
     pub keys: std::collections::BTreeMap<String, KeyList>,
-    #[serde(default)]
-    pub session: Vec<SavedNode>,
-    /// The tab each side panel shows, by panel number (the first one's is
-    /// what the side panel showed before there could be several).
-    #[serde(default)]
-    pub side_tabs: std::collections::BTreeMap<u32, SideTab>,
-    /// What was open besides the terminals when weft closed, to open again.
-    #[serde(default)]
-    pub open: SavedOpen,
     /// Ask before closing an editor file with unsaved changes (also when
     /// closing or restarting weft).
     #[serde(default = "d_true")]
@@ -748,6 +735,32 @@ pub struct Settings {
     /// once: shut down, crashed): "all" of them, the "last" one, or "none".
     #[serde(default = "d_restore")]
     pub restore_windows: String,
+}
+
+/// A window's own part of what weft keeps (state.json, a place per
+/// window): its panels, tabs and what was open. Not settings.json.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct WindowState {
+    #[serde(default = "d_true")]
+    pub sidebar: bool,
+    /// Where the panels are (drag a panel's grip to move it).
+    #[serde(default)]
+    pub layout: Layout,
+    #[serde(default)]
+    pub session: Vec<SavedNode>,
+    /// The tab each side panel shows, by panel number (the first one's is
+    /// what the side panel showed before there could be several).
+    #[serde(default)]
+    pub side_tabs: std::collections::BTreeMap<u32, SideTab>,
+    /// What was open besides the terminals when weft closed, to open again.
+    #[serde(default)]
+    pub open: SavedOpen,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        serde_json::from_value(serde_json::json!({})).expect("every field has a default")
+    }
 }
 
 fn d_restore() -> String {
@@ -850,7 +863,7 @@ impl Default for Settings {
                 },
             });
         }
-        Settings { font_size: d_font(), ui_scale: 1.0, profiles, sidebar: true, layout: Layout::default(), show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), session: Vec::new(), side_tabs: Default::default(), open: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, right_click: d_right_click(), console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), lsp: Default::default(), restore_windows: d_restore() }
+        Settings { font_size: d_font(), ui_scale: 1.0, profiles, show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, right_click: d_right_click(), console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), lsp: Default::default(), restore_windows: d_restore() }
     }
 }
 
@@ -1655,7 +1668,15 @@ pub struct SideState {
     pub band: Option<(egui::Pos2, bool, Vec<String>)>,
 }
 
-pub struct EditorFile {
+/// The text field of editor tab `idx` (showing `path`) of window `win_no`
+/// (`App::editor_id`).
+pub fn editor_id(win_no: u64, idx: usize, path: &str) -> egui::Id {
+    egui::Id::new(("editor", win_no, idx, path))
+}
+
+/// A file's content as weft has it: the app's, one for every tab of any
+/// window showing it (docs/architecture.md 0.1.1). In `model.docs`.
+pub struct Document {
     pub host: String,
     pub path: String,
     pub text: String,
@@ -1669,6 +1690,8 @@ pub struct EditorFile {
     pub disk_asked: Option<Instant>,
     pub disk_gen: u64,
     pub binary: bool,
+    /// Not a file (a scratch text, a diff tab's place): its tab's own,
+    /// never shared, never found by opening a file.
     pub scratch: bool,
     pub loading: bool,
     pub saving: bool,
@@ -1676,6 +1699,43 @@ pub struct EditorFile {
     /// file clean only if nothing was typed since.
     pub saving_of: Option<u64>,
     pub conflict: bool,
+    /// When it was last saved (a moment of "✓").
+    pub saved_at: Option<Instant>,
+    pub error: Option<String>,
+    /// Raw bytes of a non-text file (images are shown, not edited).
+    pub bytes: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+impl Document {
+    /// `path` of `host`, nothing in it yet.
+    pub fn new(host: &str, path: &str) -> Document {
+        Document {
+            host: host.into(),
+            path: path.into(),
+            text: String::new(),
+            dirty: false,
+            mtime: None,
+            outdated: None,
+            disk_asked: None,
+            disk_gen: 0,
+            binary: false,
+            scratch: false,
+            loading: false,
+            saving: false,
+            saving_of: None,
+            conflict: false,
+            saved_at: None,
+            error: None,
+            bytes: None,
+        }
+    }
+}
+
+/// An editor tab: a window's view of a document (docs/architecture.md
+/// 0.1.1). In `win.editor.tabs`.
+pub struct EditorTab {
+    /// The document shown (`model.docs`).
+    pub doc: crate::model::DocId,
     pub goto: Option<usize>,
     /// Find bar matches (byte ranges) to paint, and the current one.
     pub marks: std::sync::Arc<Vec<(usize, usize)>>,
@@ -1685,48 +1745,28 @@ pub struct EditorFile {
     /// Read mode: selectable and copyable, not editable (markdown fully
     /// rendered, its markup never shown at the cursor).
     pub read: bool,
-    /// When it was last saved / copied with the Copy button (a moment of "✓").
-    pub saved_at: Option<Instant>,
+    /// When it was last copied with the Copy button (a moment of "✓").
     pub copied_at: Option<Instant>,
-    pub error: Option<String>,
-    /// Raw bytes of a non-text file (images are shown, not edited).
-    pub bytes: Option<std::sync::Arc<Vec<u8>>>,
     pub image: crate::media::ImageState,
     pub pdf: crate::media::PdfState,
     /// A diff's tab (crate::diffview), not a file.
     pub diff: Option<Box<crate::diffview::DiffDoc>>,
 }
 
-impl EditorFile {
-    /// A tab for a diff: nothing to save or read again from a disk.
-    pub fn diff_tab(host: &str, title: &str, doc: crate::diffview::DiffDoc) -> EditorFile {
-        EditorFile {
-            host: host.into(),
-            path: title.into(),
-            text: String::new(),
-            dirty: false,
-            mtime: None,
-            outdated: None,
-            disk_asked: None,
-            disk_gen: 0,
-            binary: false,
-            scratch: true,
-            loading: false,
-            saving: false,
-            saving_of: None,
-            conflict: false,
+impl EditorTab {
+    /// A tab showing `doc`.
+    pub fn new(doc: crate::model::DocId) -> EditorTab {
+        EditorTab {
+            doc,
             goto: None,
             marks: Default::default(),
             mark_cur: None,
             rich: false,
-            read: true,
-            saved_at: None,
+            read: false,
             copied_at: None,
-            error: None,
-            bytes: None,
             image: Default::default(),
             pdf: Default::default(),
-            diff: Some(Box::new(doc)),
+            diff: None,
         }
     }
 }
@@ -1738,8 +1778,41 @@ pub enum Outdated {
     Gone,
 }
 
+impl SideState {
+    /// A side panel as at start: Files, the search's last modes.
+    pub fn fresh(searched: &SearchModes) -> SideState {
+        SideState {
+            tab: SideTab::Files,
+            root: None,
+            follow: true,
+            expanded: HashSet::new(),
+            filter: String::new(),
+            grep_q: String::new(),
+            grep_icase: searched.files_icase,
+            grep_mode: searched.files_mode,
+            grep_hidden: searched.files_hidden,
+            grep_ignored: searched.files_ignored,
+            grep_ran: None,
+            grep_matcher: None,
+            grep_busy: false,
+            grep_job: 0,
+            grep_on: None,
+            grep: None,
+            procs: None,
+            procs_at: None,
+            procs_filter: String::new(),
+            procs_sort: (3, false),
+            procs_host: String::new(),
+            selected: None,
+            picked: Vec::new(),
+            picked_in: Default::default(),
+            band: None,
+        }
+    }
+}
+
 pub struct EditorState {
-    pub files: Vec<EditorFile>,
+    pub tabs: Vec<EditorTab>,
     pub active: usize,
     pub visible: bool,
     /// The find / replace bar, while open (applies to the active file).
@@ -1907,10 +1980,10 @@ pub struct ConnectState {
 /// running for good (pty::finish_closing).
 impl Drop for App {
     fn drop(&mut self) {
-        self.panes.clear();
+        self.model.panes.clear();
         let left = crate::pty::finish_closing(std::time::Duration::from_secs(3));
         if left > 0 {
-            self.data.log(&format!("exit: {left} pseudo console(s) were still closing"));
+            self.model.data.log(&format!("exit: {left} pseudo console(s) were still closing"));
         }
     }
 }
@@ -1926,6 +1999,17 @@ pub fn text_hash(text: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
     h.finish()
+}
+
+impl Pending {
+    /// Only for the view of the window that asked (a search's results, a
+    /// history, a diff): dropped when that window is gone.
+    pub fn for_window_only(&self) -> bool {
+        matches!(
+            self,
+            Pending::Procs | Pending::Grep(_) | Pending::GrepStop | Pending::DiffDoc { .. } | Pending::GitLog { .. } | Pending::GitRefs { .. } | Pending::GitLastMessage { .. } | Pending::Lsp(crate::lsp_app::Asked::Lines { .. })
+        )
+    }
 }
 
 pub enum Pending {
@@ -2089,223 +2173,16 @@ pub enum Action {
     SerialLog(String),
 }
 
+/// weft: what it has one of (`model`) and its windows (`win`, the one
+/// drawn or handled now, and `others`).
 pub struct App {
-    pub ctx: egui::Context,
-    pub data: DataDir,
-    pub settings: Settings,
-    pub conns: HashMap<String, Conn>,
-    pub tabs: Vec<Tab>,
-    pub active_tab: usize,
-    pub panes: HashMap<usize, Pane>,
-    next_pane: usize,
-    pub pending: HashMap<(String, u64), Pending>,
-    pub dir_cache: HashMap<(String, String), DirListing>,
-    pub inflight: HashSet<(String, String)>,
-    pub side: SideState,
-    pub editor: EditorState,
-    /// The editor's language servers (crate::lsp_app).
-    pub lsp: crate::lsp_app::Lsp,
-    pub sys: HashMap<String, Value>,
-    sys_at: HashMap<String, Instant>,
-    pub history: HashMap<String, Vec<String>>,
-    pub toasts: Vec<Toast>,
-    pub palette: Option<PaletteState>,
-    pub connect: Option<ConnectState>,
-    /// Agent authentication prompt: (host, password being typed).
-    pub auth_prompt: Option<(String, String)>,
-    /// Theme picker popup, anchored below the button (rect) that opened it.
-    pub theme_menu: Option<egui::Rect>,
-    /// Ctrl+wheel zoom not yet turned into a size step (touchpads send small steps).
-    pub zoom_acc: f32,
-    /// Ctrl+Shift+wheel notches not yet turned into a UI scale step.
-    pub ui_wheel_acc: f32,
-    /// File filter: name lists per (host, root), and the last result.
-    pub find_index: HashMap<(String, String), FindIndex>,
-    pub find_inflight: HashSet<(String, String)>,
-    pub find_result: Option<FindResult>,
-    /// The help window, while open.
-    pub help: Option<HelpState>,
-    /// Focus mode (terminals only): whether the side panel and the editor
-    /// were shown before, to bring them back.
-    pub focus_mode: Option<(bool, bool)>,
-    /// Memos on disk, read at most once a second.
-    pub memo_cache: Option<(Instant, Vec<MemoInfo>)>,
-    /// Search in the memo list.
-    pub memo_query: String,
-    /// The "Open memo…" window is open.
-    pub memo_picker: bool,
-    /// Keys in force per command (see rebuild_keys).
-    pub keymap: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)>,
-    /// The keys a terminal's program gets (each command's, see rebuild_keys)
-    /// instead of weft: who gets it, by key.
-    pub key_pass: Vec<(KeyPass, Vec<crate::keys::Shortcut>)>,
-    /// Who gets each command's key in a terminal, when not weft.
-    pub key_passes: Vec<(crate::ui_panels::Cmd, crate::keys::Shortcut, KeyPass)>,
-    /// The keyboard shortcuts window, while open.
-    pub keys_window: Option<KeysWindow>,
-    /// A program asking for the clipboard, waiting for the user's word; and
-    /// one allowed, waiting for the clipboard's text (crate::clipread).
-    pub clip_read: Option<crate::clipread::ClipRead>,
-    /// Hints said this run (Action::Hint).
-    pub hinted: HashSet<&'static str>,
-    /// A paste that would run or flood, asked about first.
-    pub paste_ask: Option<crate::paste_ask::PasteAsk>,
-    pub clip_reply: Option<crate::clipread::ClipRead>,
-    /// The pane whose ask was refused last, and when.
-    pub clip_refused: Option<(usize, Instant)>,
-    /// The font picker, while open.
-    pub font_menu: Option<FontMenu>,
-    /// When the oldest unsaved memo change was made (see autosave_memos).
-    pub memo_edited: Option<Instant>,
-    /// A panel being dragged by its grip to another window edge.
-    pub dock_drag: Option<PanelId>,
-    /// A terminal pane being dragged by its header to another place in its tab.
-    pub pane_drag: Option<usize>,
-    /// File transfers, running and finished (until cleared).
-    pub transfers: Vec<crate::transfer::Transfer>,
-    pub next_transfer: u64,
-    /// When this weft started, and whether a newer one has appeared since
-    /// (see restart.rs).
-    pub started_at: std::time::SystemTime,
-    pub update_ready: bool,
-    pub update_checked: Instant,
-    /// The "Serial console…" dialog, while open.
-    pub serial_dialog: Option<crate::serial_ui::SerialDialog>,
-    /// The Settings window.
-    pub settings_window: Option<crate::settings_ui::SettingsWindow>,
-    /// settings.json as found when it was not valid: not written over
-    /// until it is fixed (it was overwritten with the defaults).
-    pub settings_bad: Option<String>,
-    /// settings.json as weft last read or wrote it (its text, its settings
-    /// as weft reads them, when it was changed and its size), and when
-    /// weft last looked at it (store.rs).
-    pub prefs_written: String,
-    pub prefs_seen: Option<serde_json::Map<String, serde_json::Value>>,
-    pub prefs_stamp: Option<(std::time::SystemTime, u64)>,
-    pub prefs_checked: Instant,
-    /// This window's place in state.json as weft last wrote it.
-    pub state_written: String,
-    /// The window this weft is (instances.rs): its name, its lock held
-    /// while weft runs, the windows to open besides (main starts them),
-    /// and the process a restart started to take it over (kept for it as
-    /// weft closes).
-    pub window_id: String,
-    pub window_lock: Option<std::fs::File>,
-    pub windows_to_open: Vec<String>,
-    pub handing_over: Option<u32>,
-    /// The window asked for (--window) was taken by another weft.
-    pub window_missed: bool,
-    /// settings.json read empty or not valid once: believed when it reads
-    /// the same a second later (an editor may be saving it).
-    pub prefs_unsure: Option<(String, Instant)>,
-    /// The last failure to save settings.json, said once.
-    pub prefs_failed: Option<String>,
-    /// When each setting weft changed and has not saved yet was changed
-    /// (store.rs: the later of it and the file's change wins).
-    pub changed_here: HashMap<String, std::time::SystemTime>,
-    /// Profiles made in Connect that have not connected yet: used, not
-    /// kept in settings (nor their tabs in the session) until they do.
-    pub trial_profiles: Vec<Profile>,
-    /// The shells tried on each host in this run (its terminal ended before
-    /// the shell started), so a failure goes on to one not tried yet.
-    pub shells_tried: HashMap<String, Vec<RemoteShell>>,
-    pub serial_log: Option<crate::serial_ui::SerialLogView>,
-    /// Which of the windows Esc closes were open last frame (a bit each),
-    /// and what had the keyboard then.
-    pub esc_windows: u32,
-    pub focus_before: Option<egui::Id>,
-    /// The console host this weft's terminals run on (pty::choose_console_host).
-    pub console_host: crate::pty::ConsoleHost,
-    /// The Display test window's page, while it is open (display_test.rs).
-    pub display_test: Option<usize>,
-    /// Where a newer weft would appear, when not where `restart` looks by
-    /// itself (tests: the environment is one for the whole process).
-    pub newer_weft_at: Option<std::path::PathBuf>,
-    /// New folder / new file / rename / delete, while its dialog is open.
-    pub file_op: Option<crate::fileops::FileOp>,
-    /// A question before something is lost (confirm.rs), while it is asked;
-    /// what goes on once the files it saves are saved; and weft may close
-    /// (it was answered).
-    pub confirm: Option<crate::confirm::Confirm>,
-    /// ssh's questions about a host key it has not seen, from the askpass
-    /// of a connection weft gave a password to: asked here, one at a time.
-    pub host_keys: Vec<weft_core::secret::HostKeyQuestion>,
-    /// Git work trees of the folders shown (crate::gitui).
-    pub git: crate::gitui::GitState,
-    /// This window takes them (a process has one window; tests make many,
-    /// and only the one asked of takes them there).
-    pub answers_host_keys: bool,
-    pub after_save: Option<crate::confirm::AfterSave>,
-    pub quit_confirmed: bool,
-    /// Files being dragged from a Files panel: their host and paths.
-    pub file_drag: Option<(String, Vec<String>)>,
-    /// Files on this PC to hand to the system's drag (they left the
-    /// window): main starts it, having the window.
-    pub drag_out: Option<Vec<std::path::PathBuf>>,
-    /// Remote files being fetched to this PC to be dragged out.
-    pub drag_fetch: Option<crate::dragout::Fetch>,
-    /// Fetched ones, ready to be dragged out again at once: (host, the
-    /// paths there, the copies here, when).
-    pub drag_ready: Option<crate::dragout::Copies>,
-    /// The system's drag can be started from this window (not under
-    /// Wayland): else a row leaving the window stays weft's own drag.
-    pub drag_out_ok: bool,
-    /// What is being dragged out: its host and paths there.
-    pub drag_src: Option<(String, Vec<String>)>,
-    /// The files last handed to the system's drag, and where they are
-    /// from: dropped back on weft itself, the originals are copied (as
-    /// weft's own drag would have), not the copies fetched here.
-    pub dragged_out: Option<crate::dragout::Copies>,
-    /// The system's drag took the button's release: egui is told it.
-    pub release_pointer: bool,
-    /// Folder rows drawn this frame (rect, host, path): drop targets.
-    pub drop_dirs: Vec<(egui::Rect, String, String)>,
-    /// Where each panel was drawn this frame (drop targets).
-    pub panel_rects: HashMap<PanelId, egui::Rect>,
-    /// The panel being drawn (its grip, split and close buttons act on it).
-    pub drawing: PanelId,
-    /// The side panel and the editor last clicked: where a command (History,
-    /// opening a file) lands.
-    pub side_focus: u32,
-    pub editor_focus: u32,
-    /// The file each editor panel shows (host, path), by panel number.
-    pub editor_shows: HashMap<u32, (String, String)>,
-    /// What each side panel's Files tab browses, by panel number: two side
-    /// panels can show two hosts, and files dragged between them are copied.
-    pub side_views: HashMap<u32, SideView>,
-    /// The area the panels share (window minus the status bar).
-    pub layout_rect: egui::Rect,
-    /// ssh passwords for this session only; never written to disk or logs.
-    pub secrets: crate::secret::Vault,
-    auth_prompted: HashSet<String>,
-    pub focus_term: bool,
-    pub pane_rects: Vec<(usize, Rect)>,
-    pub ssh_hosts: Vec<String>,
-    pub actions: Vec<Action>,
-    agent_retried: HashSet<String>,
-    last_save: Instant,
-    /// Records for the History panel, loaded when it is first shown.
-    pub records: Option<Vec<crate::records::Record>>,
-    pub records_query: String,
-    /// Search the output too (else commands only).
-    pub records_in_output: bool,
-    pub records_host: Option<String>,
-    /// The records settings window is open (with sizes measured on opening).
-    pub records_window: Option<Vec<(crate::records::Item, u64)>>,
-    /// "Graphics backend…": the choice being made ("auto", "wgpu", "opengl").
-    pub graphics_window: Option<String>,
-    /// What draws, as weft started: the backend, GPU and driver.
-    pub graphics: String,
-    /// "Python on remote hosts…": the list being edited, a line each.
-    pub python_window: Option<String>,
-    /// "Shells…": what weft has in each shell, and the ones to use.
-    pub shells_window: Option<ShellsWindow>,
-    /// What was said about a host's shell in this run ("host\nshell"): once.
-    pub shell_notes: HashSet<String>,
-    /// Hosts whose chosen shell did not start in this run: their login
-    /// shell is used until another is chosen.
-    pub shell_choice_off: HashSet<String>,
-    last_prune: Option<Instant>,
+    /// What there is one of for the whole app (docs/architecture.md 0.1).
+    pub model: crate::model::AppModel,
+    /// weft's other windows, waiting for their turn (window.rs).
+    pub others: Vec<crate::window::WindowView>,
+    /// The window being drawn or handled now (window.rs); the others
+    /// wait in `others`.
+    pub win: crate::window::WindowView,
 }
 
 pub fn join(dir: &str, name: &str) -> String {
@@ -2352,6 +2229,7 @@ impl App {
         let data_prefs = data.path("settings.json");
         let settings_bad = loaded.bad.clone();
         let mut settings: Settings = loaded.settings.clone();
+        let window_state = loaded.state.clone();
         // D2Coding became the default after JetBrains Mono. Settings still on
         // the old default for both fonts were never changed by hand: move them on.
         if settings.term_font == "builtin:jetbrains-mono" && settings.icon_font == "builtin:jetbrains-mono" {
@@ -2371,192 +2249,141 @@ impl App {
             weft_core::secret::on_host_key_question(move || c.request_repaint());
         }
         let mut app = App {
-            ctx,
-            data,
-            settings,
-            conns: HashMap::new(),
-            tabs: Vec::new(),
-            active_tab: 0,
-            panes: HashMap::new(),
-            next_pane: 1,
-            pending: HashMap::new(),
-            dir_cache: HashMap::new(),
-            inflight: HashSet::new(),
-            side: SideState {
-                tab: SideTab::Files,
-                root: None,
-                follow: true,
-                expanded: HashSet::new(),
-                filter: String::new(),
-                grep_q: String::new(),
-                grep_icase: searched.files_icase,
-                grep_mode: searched.files_mode,
-                grep_hidden: searched.files_hidden,
-                grep_ignored: searched.files_ignored,
-                grep_ran: None,
-                grep_matcher: None,
-                grep_busy: false,
-                grep_job: 0,
-                grep_on: None,
-                grep: None,
-                procs: None,
-                procs_at: None,
-                procs_filter: String::new(),
-                procs_sort: (3, false),
-                procs_host: String::new(),
-                selected: None,
-                picked: Vec::new(),
-                picked_in: Default::default(),
-                band: None,
+            model: crate::model::AppModel {
+                docs: Default::default(),
+                ctx,
+                data,
+                settings,
+                conns: HashMap::new(),
+                panes: HashMap::new(),
+                next_pane: 1,
+                pending: HashMap::new(),
+                focused_win: 0,
+                grep_jobs: 0,
+                dir_cache: HashMap::new(),
+                inflight: HashSet::new(),
+                lsp: Default::default(),
+                sys: HashMap::new(),
+                sys_at: HashMap::new(),
+                history: HashMap::new(),
+                ssh_hosts: host::ssh_config_hosts(),
+                agent_retried: HashSet::new(),
+                auth_prompt: None,
+                find_index: HashMap::new(),
+                find_inflight: HashSet::new(),
+                transfers: Vec::new(),
+                next_transfer: 0,
+                started_at: std::time::SystemTime::now(),
+                update_ready: false,
+                update_checked: Instant::now(),
+                settings_window: None,
+                settings_bad: None,
+                prefs_written: loaded.prefs_text.clone(),
+                prefs_seen: loaded.prefs_seen.clone(),
+                prefs_stamp: std::fs::metadata(data_prefs.clone()).ok().and_then(|m| Some((m.modified().ok()?, m.len()))),
+                prefs_checked: Instant::now(),
+                state_written: String::new(),
+                window_id: loaded.window.id.clone(),
+                window_lock: loaded.window.lock.take(),
+                windows_to_open: loaded.window.others.clone(),
+                handing_over: None,
+                window_missed: loaded.window.missed,
+                prefs_unsure: None,
+                prefs_failed: None,
+                changed_here: HashMap::new(),
+                trial_profiles: Vec::new(),
+                shells_tried: HashMap::new(),
+                console_host,
+                newer_weft_at: None,
+                host_keys: Vec::new(),
+                git: Default::default(),
+                answers_host_keys: !cfg!(test),
+                quit_confirmed: false,
+                drag_out: None,
+                drag_fetch: None,
+                drag_ready: None,
+                drag_out_ok: true,
+                dragged_out: None,
+                drag_src: None,
+                release_pointer: false,
+                secrets: crate::secret::Vault::new(settings_passwords),
+                auth_prompted: HashSet::new(),
+                last_save: Instant::now(),
+                records: None,
+                records_window: None,
+                graphics_window: None,
+                graphics: String::new(),
+                python_window: None,
+                shells_window: None,
+                shell_notes: HashSet::new(),
+                shell_choice_off: HashSet::new(),
+                last_prune: None,
+                next_win: 0,
+                window_icon: None,
+                dialogs_in: None,
+                memo_edited: None,
+                memo_cache: None,
+                keymap: Vec::new(),
+                key_pass: Vec::new(),
+                key_passes: Vec::new(),
+                hinted: HashSet::new(),
+                clip_refused: None,
             },
-            editor: EditorState { files: Vec::new(), active: 0, visible: false, find: None, select: None },
-            lsp: Default::default(),
-            sys: HashMap::new(),
-            sys_at: HashMap::new(),
-            history: HashMap::new(),
-            toasts: Vec::new(),
-            palette: None,
-            connect: None,
-            focus_term: true,
-            pane_rects: Vec::new(),
-            ssh_hosts: host::ssh_config_hosts(),
-            actions: Vec::new(),
-            agent_retried: HashSet::new(),
-            auth_prompt: None,
-            theme_menu: None,
-            zoom_acc: 1.0,
-            ui_wheel_acc: 0.0,
-            find_index: HashMap::new(),
-            find_inflight: HashSet::new(),
-            find_result: None,
-            dock_drag: None,
-            panel_rects: HashMap::new(),
-            drawing: PanelId::TERMS,
-            pane_drag: None,
-            transfers: Vec::new(),
-            next_transfer: 0,
-            started_at: std::time::SystemTime::now(),
-            update_ready: false,
-            update_checked: Instant::now(),
-            serial_dialog: None,
-            settings_window: None,
-            settings_bad: None,
-            prefs_written: loaded.prefs_text.clone(),
-            prefs_seen: loaded.prefs_seen.clone(),
-            prefs_stamp: std::fs::metadata(data_prefs.clone()).ok().and_then(|m| Some((m.modified().ok()?, m.len()))),
-            prefs_checked: Instant::now(),
-            state_written: String::new(),
-            window_id: loaded.window.id.clone(),
-            window_lock: loaded.window.lock.take(),
-            windows_to_open: loaded.window.others.clone(),
-            handing_over: None,
-            window_missed: loaded.window.missed,
-            prefs_unsure: None,
-            prefs_failed: None,
-            changed_here: HashMap::new(),
-            trial_profiles: Vec::new(),
-            shells_tried: HashMap::new(),
-            serial_log: None,
-            console_host,
-            esc_windows: 0,
-            focus_before: None,
-            display_test: None,
-            newer_weft_at: None,
-            file_op: None,
-            confirm: None,
-            host_keys: Vec::new(),
-            git: Default::default(),
-            answers_host_keys: !cfg!(test),
-            after_save: None,
-            quit_confirmed: false,
-            file_drag: None,
-            drag_out: None,
-            drag_fetch: None,
-            drag_ready: None,
-            drag_out_ok: true,
-            dragged_out: None,
-            drag_src: None,
-            release_pointer: false,
-            drop_dirs: Vec::new(),
-            side_focus: 0,
-            editor_focus: 0,
-            editor_shows: HashMap::new(),
-            side_views: HashMap::new(),
-            layout_rect: egui::Rect::NOTHING,
-            secrets: crate::secret::Vault::new(settings_passwords),
-            auth_prompted: HashSet::new(),
-            last_save: Instant::now(),
-            records: None,
-            records_query: String::new(),
-            records_in_output: false,
-            records_host: None,
-            records_window: None,
-            graphics_window: None,
-            graphics: String::new(),
-            python_window: None,
-            shells_window: None,
-            shell_notes: HashSet::new(),
-            shell_choice_off: HashSet::new(),
-            last_prune: None,
-            memo_edited: None,
-            font_menu: None,
-            help: None,
-            focus_mode: None,
-            memo_cache: None,
-            memo_query: String::new(),
-            memo_picker: false,
-            keymap: Vec::new(),
-            key_pass: Vec::new(),
-            key_passes: Vec::new(),
-            keys_window: None,
-            clip_read: None,
-            paste_ask: None,
-            hinted: HashSet::new(),
-            clip_reply: None,
-            clip_refused: None,
+            win: crate::window::WindowView::new(0, egui::ViewportId::ROOT, window_state, SideState::fresh(&searched)),
+            others: Vec::new(),
         };
-        app.side.follow = app.settings.follow_cwd;
-        let session = std::mem::take(&mut app.settings.session);
-        for node in &session {
-            let root = app.restore_node(node);
-            let mut leaves = Vec::new();
-            root.leaves(&mut leaves);
-            app.tabs.push(Tab { root, active: leaves[0], zoomed: false });
+        app.win.side.follow = app.model.settings.follow_cwd;
+        app.restore_tabs();
+        // The other windows it had (state.json, kept with this one).
+        if let Some(more) = loaded.window.state.as_ref().and_then(|s| s.get("more")).and_then(|m| m.as_array()) {
+            app.restore_windows(more);
         }
-        app.settings.session = session;
-        if app.tabs.is_empty() {
-            app.new_tab("local", None);
-        }
-        app.restore_open();
         // settings.json not valid: the defaults for now (the tabs come back
         // all the same, from state.json), the file kept as it is.
         if let Some((text, e)) = settings_bad {
             app.toast(format!("settings.json has an error ({e}): weft runs on the defaults and saves nothing to it until it is fixed (Settings… > Advanced)"), ToastKind::Error);
-            app.settings_bad = Some(text);
+            app.model.settings_bad = Some(text);
         }
         // From before state.json: weft's part moved out of settings.json.
         if loaded.to_move {
             app.move_state_out();
         }
         // A console host that was asked for and isn't there: said once.
-        if let Some(problem) = app.console_host.problem.clone() {
+        if let Some(problem) = app.model.console_host.problem.clone() {
             app.toast(problem, ToastKind::Error);
         }
         app
     }
 
+    /// App's window's tabs and what was open in it, from its settings
+    /// (state.json); a terminal of this PC when it had none.
+    pub(crate) fn restore_tabs(&mut self) {
+        let session = std::mem::take(&mut self.win.state.session);
+        for node in &session {
+            let root = self.restore_node(node);
+            let mut leaves = Vec::new();
+            root.leaves(&mut leaves);
+            self.win.tabs.push(Tab { root, active: leaves[0], zoomed: false });
+        }
+        self.win.state.session = session;
+        if self.win.tabs.is_empty() {
+            self.new_tab("local", None);
+        }
+        self.restore_open();
+    }
+
     /// What is open besides the terminals, to keep with the session.
     fn saved_open(&self) -> SavedOpen {
-        let kept: Vec<usize> = (0..self.editor.files.len()).filter(|&i| !self.editor.files[i].scratch).collect();
-        let mut expanded: Vec<(String, String)> = self.side.expanded.iter().cloned().collect();
+        let kept: Vec<usize> = (0..self.win.editor.tabs.len()).filter(|&i| !self.model.docs[self.win.editor.tabs[i].doc].scratch).collect();
+        let mut expanded: Vec<(String, String)> = self.win.side.expanded.iter().cloned().collect();
         expanded.sort();
         SavedOpen {
-            files: kept.iter().map(|&i| &self.editor.files[i]).map(|f| SavedFile { host: f.host.clone(), path: f.path.clone(), rich: f.rich, read: f.read }).collect(),
-            active: kept.iter().position(|&i| i == self.editor.active).unwrap_or(0),
-            editor: self.editor.visible,
-            editor_shows: self.editor_shows.iter().map(|(n, v)| (*n, v.clone())).collect(),
+            files: kept.iter().map(|&i| &self.win.editor.tabs[i]).map(|t| (t, &self.model.docs[t.doc])).map(|(t, f)| SavedFile { host: f.host.clone(), path: f.path.clone(), rich: t.rich, read: t.read }).collect(),
+            active: kept.iter().position(|&i| i == self.win.editor.active).unwrap_or(0),
+            editor: self.win.editor.visible,
+            editor_shows: self.win.editor_shows.iter().map(|(n, v)| (*n, v.clone())).collect(),
             expanded,
-            side_views: self.side_views.iter().map(|(n, v)| (*n, SavedView { root: v.root.clone(), follow: v.follow })).collect(),
+            side_views: self.win.side_views.iter().map(|(n, v)| (*n, SavedView { root: v.root.clone(), follow: v.follow })).collect(),
         }
     }
 
@@ -2565,22 +2392,23 @@ impl App {
     /// the folders opened in Files and each panel's view. A file that is
     /// gone says so in its tab.
     fn restore_open(&mut self) {
-        let saved = self.settings.open.clone();
+        let saved = self.win.state.open.clone();
         for f in &saved.files {
             self.open_file(&f.host, &f.path, 1);
-            if let Some(e) = self.editor.files.iter_mut().find(|e| e.host == f.host && e.path == f.path) {
+            // (Opened, it is the tab in front.)
+            if let Some(e) = self.win.editor.tabs.get_mut(self.win.editor.active) {
                 e.rich = f.rich;
                 e.read = f.read;
                 // Where it was is not kept: no jump to the first line either.
                 e.goto = None;
             }
         }
-        self.editor.active = saved.active.min(self.editor.files.len().saturating_sub(1));
-        self.editor.visible = saved.editor && !self.editor.files.is_empty();
-        self.editor_shows = saved.editor_shows.into_iter().collect();
-        self.side.expanded = saved.expanded.into_iter().collect();
+        self.win.editor.active = saved.active.min(self.win.editor.tabs.len().saturating_sub(1));
+        self.win.editor.visible = saved.editor && !self.win.editor.tabs.is_empty();
+        self.win.editor_shows = saved.editor_shows.into_iter().collect();
+        self.win.side.expanded = saved.expanded.into_iter().collect();
         for (n, v) in saved.side_views {
-            self.side_views.insert(n, SideView { root: v.root, follow: v.follow, ..Default::default() });
+            self.win.side_views.insert(n, SideView { root: v.root, follow: v.follow, ..Default::default() });
         }
     }
 
@@ -2626,8 +2454,8 @@ impl App {
         if said.contains(crate::host::NO_DECODER_SAID) {
             return;
         }
-        let refused = self.panes.get(&id).is_some_and(|p| p.exec_refused || (p.may_be_refused() && host::says_exec_unknown(said)));
-        let (boot_ran, chose) = self.panes.get(&id).map(|p| (p.boot_ran || p.shell_pid.is_some(), p.started_shell.clone())).unwrap_or_default();
+        let refused = self.model.panes.get(&id).is_some_and(|p| p.exec_refused || (p.may_be_refused() && host::says_exec_unknown(said)));
+        let (boot_ran, chose) = self.model.panes.get(&id).map(|p| (p.boot_ran || p.shell_pid.is_some(), p.started_shell.clone())).unwrap_or_default();
         // Started with the shell chosen for the host, which did not start:
         // its login shell instead, said (once: other terminals of the host
         // may have failed with it too).
@@ -2641,11 +2469,11 @@ impl App {
         // as it starts, pwsh without libicu say, ends ssh with 255 too.)
         let lost = code == 255 && connection_lost(said);
         if let Some(choice) = chose.filter(|_| boot_ran && code != 0 && !lost) {
-            if self.shell_choice_off.insert(host.to_string()) {
-                self.data.log(&format!("pane {id} [{host}]: the chosen shell {choice} ended with {code} before its prompt; its login shell instead"));
+            if self.model.shell_choice_off.insert(host.to_string()) {
+                self.model.data.log(&format!("pane {id} [{host}]: the chosen shell {choice} ended with {code} before its prompt; its login shell instead"));
                 self.toast(format!("{host}: the shell chosen for it, {choice}, did not start (it ended with code {code}): its login shell is used instead. Shells… (command palette) to choose another"), ToastKind::Info);
             }
-            self.actions.push(Action::Restart(id));
+            self.win.actions.push(Action::Restart(id));
             return;
         }
         if boot_ran {
@@ -2680,14 +2508,14 @@ impl App {
         }
         // Started for a shell already given up on (another terminal of the
         // host failed first): it starts again for the one tried now.
-        if self.panes.get(&id).is_some_and(|p| p.started_as != current) {
-            self.actions.push(Action::Restart(id));
+        if self.model.panes.get(&id).is_some_and(|p| p.started_as != current) {
+            self.win.actions.push(Action::Restart(id));
             return;
         }
         if current == RemoteShell::Other {
             return;
         }
-        let tried = self.shells_tried.entry(host.to_string()).or_default();
+        let tried = self.model.shells_tried.entry(host.to_string()).or_default();
         if !tried.contains(&current) {
             tried.push(current);
         }
@@ -2704,28 +2532,28 @@ impl App {
             RemoteShell::Windows => "trying Windows' PowerShell",
             RemoteShell::Other => "a shell weft does not support: a plain ssh, without its shell integration; Files, editor and search do not run there",
         };
-        self.data.log(&format!("pane {id} [{host}]: weft's command for {was} ended with {code} before the shell started; {now}"));
+        self.model.data.log(&format!("pane {id} [{host}]: weft's command for {was} ended with {code} before the shell started; {now}"));
         self.mark_shell(host, next);
         if next == RemoteShell::Other {
             self.toast(format!("{host}: {}", crate::host::UNSUPPORTED_SHELL), ToastKind::Info);
         }
-        self.actions.push(Action::Restart(id));
+        self.win.actions.push(Action::Restart(id));
     }
 
     /// The shell chosen to run on this host instead of its login shell
     /// ("Shells…"): a remote host's, or on macOS and Linux this computer's.
     /// None where it did not start in this run.
     pub fn shell_choice(&self, host: &str) -> Option<String> {
-        if self.shell_choice_off.contains(host) {
+        if self.model.shell_choice_off.contains(host) {
             return None;
         }
         let chosen = if self.profile(host).is_local() {
             if cfg!(windows) {
                 return None;
             }
-            self.settings.unix_shell.trim()
+            self.model.settings.unix_shell.trim()
         } else {
-            self.settings.remote_shells.get(host).map(|s| s.trim()).unwrap_or("")
+            self.model.settings.remote_shells.get(host).map(|s| s.trim()).unwrap_or("")
         };
         (!chosen.is_empty()).then(|| chosen.to_string())
     }
@@ -2734,10 +2562,10 @@ impl App {
     /// it, what is not there is said, once a run for a host and shell.
     pub fn shell_notice(&mut self, host: &str, name: &str) {
         let Some(text) = shell_notice_text(name) else { return };
-        if !self.shell_notes.insert(format!("{host}\n{name}")) {
+        if !self.model.shell_notes.insert(format!("{host}\n{name}")) {
             return;
         }
-        self.data.log(&format!("[{host}] {text}"));
+        self.model.data.log(&format!("[{host}] {text}"));
         self.toast(format!("{host}: {text}"), ToastKind::Info);
     }
 
@@ -2745,16 +2573,16 @@ impl App {
     /// once a run, as its first terminal opens (it may have one now; with a
     /// plain ssh nothing fails, so nothing else would find out).
     fn recheck_shell(&mut self, host: &str) {
-        if self.shells_tried.contains_key(host) {
+        if self.model.shells_tried.contains_key(host) {
             return;
         }
         let profile = self.profile(host);
         if !matches!(profile.kind, HostKind::Ssh { .. } | HostKind::Custom { .. }) {
             return;
         }
-        self.shells_tried.insert(host.to_string(), Vec::new());
+        self.model.shells_tried.insert(host.to_string(), Vec::new());
         if profile.remote_shell() == RemoteShell::Other {
-            self.data.log(&format!("[{host}]: kept as a shell weft does not support; trying a POSIX sh and Windows' PowerShell again"));
+            self.model.data.log(&format!("[{host}]: kept as a shell weft does not support; trying a POSIX sh and Windows' PowerShell again"));
             self.mark_shell(host, RemoteShell::Posix);
         }
     }
@@ -2764,17 +2592,17 @@ impl App {
     fn mark_shell(&mut self, host: &str, to: RemoteShell) {
         let profile = self.profile(host);
         let mut kept = false;
-        for p in self.settings.profiles.iter_mut().filter(|p| p.name == host) {
+        for p in self.model.settings.profiles.iter_mut().filter(|p| p.name == host) {
             p.set_remote_shell(to);
             kept = true;
         }
         // One made in Connect has connected: the host ran weft's command.
         // Kept now (with a plain shell its prompt is never seen).
-        if let Some(i) = self.trial_profiles.iter().position(|p| p.name == host) {
-            let mut p = self.trial_profiles.remove(i);
+        if let Some(i) = self.model.trial_profiles.iter().position(|p| p.name == host) {
+            let mut p = self.model.trial_profiles.remove(i);
             p.set_remote_shell(to);
-            self.data.log(&format!("profile \"{host}\" kept: it connected"));
-            self.settings.profiles.push(p);
+            self.model.data.log(&format!("profile \"{host}\" kept: it connected"));
+            self.model.settings.profiles.push(p);
             kept = true;
         }
         if !kept {
@@ -2782,12 +2610,12 @@ impl App {
             // profile, so what was found stays with it.
             let mut p = profile;
             p.set_remote_shell(to);
-            self.settings.profiles.push(p);
+            self.model.settings.profiles.push(p);
         }
         self.save_settings();
         // The connection keeps its own copy of the profile.
         let marked = self.profile(host);
-        if let Some(c) = self.conns.get_mut(host) {
+        if let Some(c) = self.model.conns.get_mut(host) {
             c.profile = marked;
             self.reconnect(host);
         }
@@ -2797,14 +2625,14 @@ impl App {
     /// a terminal of it showed its prompt, or its agent is up.
     pub fn keep_connected_profiles(&mut self) {
         let connected = |app: &App, name: &str| {
-            app.panes.values().any(|p| p.host == name && p.seen.1) || app.conns.get(name).is_some_and(|c| c.status == ConnStatus::Ready)
+            app.model.panes.values().any(|p| p.host == name && p.seen.1) || app.model.conns.get(name).is_some_and(|c| c.status == ConnStatus::Ready)
         };
-        let (done, rest): (Vec<Profile>, Vec<Profile>) = std::mem::take(&mut self.trial_profiles).into_iter().partition(|p| connected(self, &p.name));
-        self.trial_profiles = rest;
+        let (done, rest): (Vec<Profile>, Vec<Profile>) = std::mem::take(&mut self.model.trial_profiles).into_iter().partition(|p| connected(self, &p.name));
+        self.model.trial_profiles = rest;
         if !done.is_empty() {
             for p in done {
-                self.data.log(&format!("profile \"{}\" kept: it connected", p.name));
-                self.settings.profiles.push(p);
+                self.model.data.log(&format!("profile \"{}\" kept: it connected", p.name));
+                self.model.settings.profiles.push(p);
             }
             self.save_settings();
         }
@@ -2813,7 +2641,7 @@ impl App {
     fn save_node(&self, n: &Node) -> SavedNode {
         match n {
             Node::Leaf(id) => {
-                let p = &self.panes[id];
+                let p = &self.model.panes[id];
                 SavedNode::Pane { host: p.host.clone(), cwd: p.term.cwd.clone().or(p.initial_cwd.clone()) }
             }
             Node::Split { vertical, ratio, a, b } => SavedNode::Split {
@@ -2839,11 +2667,22 @@ impl App {
     }
 
     fn write_settings(&mut self, always: bool) {
+        self.snapshot_window();
+        // What weft keeps on its own (state.json), and the settings a
+        // person sets that changed (settings.json): store.rs.
+        self.save_state(always);
+        self.save_prefs();
+        self.model.last_save = Instant::now();
+    }
+
+    /// App's window's tabs and what is open in it, into its settings (to
+    /// be kept in state.json).
+    pub(crate) fn snapshot_window(&mut self) {
         // Not what is on a profile that has not connected yet (it is not
         // kept: another start would take its name for a host).
-        let trial: Vec<String> = self.trial_profiles.iter().map(|p| p.name.clone()).collect();
+        let trial: Vec<String> = self.model.trial_profiles.iter().map(|p| p.name.clone()).collect();
         let kept = |h: &str| !trial.iter().any(|t| t == h);
-        self.settings.session = self.tabs.iter().filter_map(|t| keep_panes(self.save_node(&t.root), &kept)).collect();
+        self.win.state.session = self.win.tabs.iter().filter_map(|t| keep_panes(self.save_node(&t.root), &kept)).collect();
         let mut open = self.saved_open();
         open.files.retain(|f| kept(&f.host));
         open.expanded.retain(|(h, _)| kept(h));
@@ -2853,16 +2692,11 @@ impl App {
                 v.root = None;
             }
         }
-        self.settings.open = open;
-        // What weft keeps on its own (state.json), and the settings a
-        // person sets that changed (settings.json): store.rs.
-        self.save_state(always);
-        self.save_prefs();
-        self.last_save = Instant::now();
+        self.win.state.open = open;
     }
 
     pub fn profile(&self, name: &str) -> Profile {
-        if let Some(p) = self.settings.profiles.iter().chain(self.trial_profiles.iter()).find(|p| p.name == name) {
+        if let Some(p) = self.model.settings.profiles.iter().chain(self.model.trial_profiles.iter()).find(|p| p.name == name) {
             return p.clone();
         }
         if name == "local" {
@@ -2872,7 +2706,7 @@ impl App {
     }
 
     pub(crate) fn wake(&self) -> impl Fn() + Send + Clone + 'static {
-        let ctx = self.ctx.clone();
+        let ctx = self.model.ctx.clone();
         move || ctx.request_repaint()
     }
 
@@ -2881,15 +2715,15 @@ impl App {
     /// cursor moved back) shows once, whole, instead of flickering through
     /// its steps (as kitty's input delay does).
     fn wake_term(&self) -> impl Fn() + Send + Clone + 'static {
-        let ctx = self.ctx.clone();
+        let ctx = self.model.ctx.clone();
         move || ctx.request_repaint_after(std::time::Duration::from_millis(4))
     }
 
     pub fn ensure_conn(&mut self, host: &str) {
-        if !self.conns.contains_key(host) {
-            let secret = self.secrets.get(host).map(|s| s.to_string());
-            let conn = Conn::open_with_pythons(self.profile(host), &self.data, self.wake(), secret, Some(self.settings.remote_python.clone()));
-            self.conns.insert(host.to_string(), conn);
+        if !self.model.conns.contains_key(host) {
+            let secret = self.model.secrets.get(host).map(|s| s.to_string());
+            let conn = Conn::open_with_pythons(self.profile(host), &self.model.data, self.wake(), secret, Some(self.model.settings.remote_python.clone()));
+            self.model.conns.insert(host.to_string(), conn);
         }
     }
 
@@ -2897,17 +2731,17 @@ impl App {
     /// and given to every connection (each has its own: they no longer
     /// read one list of the whole program).
     pub fn set_remote_python(&mut self, list: Vec<String>) {
-        self.settings.remote_python = if list.is_empty() { crate::host::DEFAULT_PYTHONS.iter().map(|s| s.to_string()).collect() } else { list };
-        crate::host::set_pythons(&self.settings.remote_python);
-        for c in self.conns.values_mut() {
-            c.pythons = Some(self.settings.remote_python.clone());
+        self.model.settings.remote_python = if list.is_empty() { crate::host::DEFAULT_PYTHONS.iter().map(|s| s.to_string()).collect() } else { list };
+        crate::host::set_pythons(&self.model.settings.remote_python);
+        for c in self.model.conns.values_mut() {
+            c.pythons = Some(self.model.settings.remote_python.clone());
         }
     }
 
     pub fn reconnect(&mut self, host: &str) {
         let wake = self.wake();
-        let secret = self.secrets.get(host).map(|s| s.to_string());
-        if let Some(c) = self.conns.get_mut(host) {
+        let secret = self.model.secrets.get(host).map(|s| s.to_string());
+        if let Some(c) = self.model.conns.get_mut(host) {
             c.connect(wake, secret);
         }
     }
@@ -2917,13 +2751,13 @@ impl App {
         let password = zeroize::Zeroizing::new(password);
         let given = !password.is_empty();
         if password.is_empty() {
-            self.secrets.remove(host);
+            self.model.secrets.remove(host);
         } else {
-            self.secrets.insert(host, password);
+            self.model.secrets.insert(host, password);
         }
-        self.agent_retried.insert(host.to_string());
-        self.auth_prompted.remove(host);
-        if self.conns.contains_key(host) {
+        self.model.agent_retried.insert(host.to_string());
+        self.model.auth_prompted.remove(host);
+        if self.model.conns.contains_key(host) {
             self.reconnect(host);
         }
         // Its terminals that have not got in, waiting at a question before
@@ -2933,14 +2767,14 @@ impl App {
         // as it is.
         if given {
             let waiting: Vec<usize> = self
-                .panes
+                .model.panes
                 .iter()
                 .filter(|(_, p)| p.host == host && !p.seen.1 && (p.exited || p.term.at_prompt_question()))
                 .map(|(id, _)| *id)
                 .collect();
             for id in waiting {
-                self.data.log(&format!("pane {id} [{host}] started again with the password given"));
-                self.actions.push(Action::Restart(id));
+                self.model.data.log(&format!("pane {id} [{host}] started again with the password given"));
+                self.win.actions.push(Action::Restart(id));
             }
         }
     }
@@ -2948,30 +2782,30 @@ impl App {
     // ---- panes & tabs ----------------------------------------------------------
 
     pub fn spawn_pane(&mut self, host: &str, cwd: Option<String>) -> usize {
-        let id = self.next_pane;
-        self.next_pane += 1;
+        let id = self.model.next_pane;
+        self.model.next_pane += 1;
         self.recheck_shell(host);
         self.ensure_conn(host);
         let mut pane = Pane::new(id, host, cwd);
         self.start_pty(&mut pane);
-        self.panes.insert(id, pane);
-        if !self.history.contains_key(host) {
-            let hist = std::fs::read_to_string(self.data.path(&format!("history/{}.txt", host::safe_name(host))))
+        self.model.panes.insert(id, pane);
+        if !self.model.history.contains_key(host) {
+            let hist = std::fs::read_to_string(self.model.data.path(&format!("history/{}.txt", host::safe_name(host))))
                 .map(|s| s.lines().filter_map(crate::records::history_command).map(String::from).collect())
                 .unwrap_or_default();
-            self.history.insert(host.to_string(), hist);
+            self.model.history.insert(host.to_string(), hist);
         }
         id
     }
 
     /// A pane for `host` not started: it waits for Enter (see Pane::held).
     pub fn spawn_pane_held(&mut self, host: &str, cwd: Option<String>) -> usize {
-        let id = self.next_pane;
-        self.next_pane += 1;
+        let id = self.model.next_pane;
+        self.model.next_pane += 1;
         let mut pane = Pane::new(id, host, cwd);
         pane.exited = true;
         pane.held = true;
-        self.panes.insert(id, pane);
+        self.model.panes.insert(id, pane);
         id
     }
 
@@ -2982,18 +2816,18 @@ impl App {
             self.start_serial(pane, &via, &port, baud);
             return;
         }
-        let secret = if prof.is_local() { None } else { self.secrets.get(&pane.host) };
+        let secret = if prof.is_local() { None } else { self.model.secrets.get(&pane.host) };
         pane.started_as = prof.remote_shell();
         let choice = self.shell_choice(&pane.host);
         pane.started_shell = choice.clone();
         let mut argv = prof.pty_argv_with(pane.initial_cwd.as_deref(), secret.is_some(), choice.as_deref());
         let mut env = secret.as_deref().map(|s| host::askpass_env(s)).unwrap_or_default();
         if prof.is_local() {
-            let (a, e) = host::local_shell_with(self.settings.local_shell, choice.as_deref().unwrap_or(""));
+            let (a, e) = host::local_shell_with(self.model.settings.local_shell, choice.as_deref().unwrap_or(""));
             argv = a;
             env.extend(e);
             // Windows' shells say nothing of themselves as they start.
-            if cfg!(windows) && self.settings.local_shell == host::LocalShell::Cmd {
+            if cfg!(windows) && self.model.settings.local_shell == host::LocalShell::Cmd {
                 self.shell_notice(&pane.host.clone(), "cmd");
             }
         }
@@ -3016,9 +2850,9 @@ impl App {
         let local_cwd = if prof.is_local() { pane.initial_cwd.clone() } else { None };
         let shown: Vec<String> =
             argv.iter().map(|a| if a.len() > 120 { format!("{}…({} bytes)", &a[..60], a.len()) } else { a.clone() }).collect();
-        self.data.log(&format!("pane {} [{}] spawn {:?}", pane.id, pane.host, shown));
+        self.model.data.log(&format!("pane {} [{}] spawn {:?}", pane.id, pane.host, shown));
         pane.term = Term::new(pane.term.cols, pane.term.rows);
-        pane.term.show_guesses = self.settings.guess_blocks;
+        pane.term.show_guesses = self.model.settings.guess_blocks;
         pane.injected = false;
         pane.shell_pid = None;
         pane.boot_ran = false;
@@ -3050,7 +2884,7 @@ impl App {
                 pane.spawn_error = None;
             }
             Err(e) => {
-                self.data.log(&format!("pane {} spawn failed: {e}", pane.id));
+                self.model.data.log(&format!("pane {} spawn failed: {e}", pane.id));
                 pane.pty = None;
                 pane.exited = true;
                 pane.spawn_error = Some(e);
@@ -3063,7 +2897,7 @@ impl App {
     fn start_serial(&mut self, pane: &mut Pane, via: &str, port: &str, baud: u32) {
         // A remote console's typing is kept once its port is open (not an
         // answer to the bridge, nor a sudo password).
-        let logs = self.data.path("logs");
+        let logs = self.model.data.path("logs");
         pane.serial_log = Some(if via == "local" {
             weft_core::serial_log::Writer::new(logs, &pane.host)
         } else {
@@ -3079,7 +2913,7 @@ impl App {
             pane.term.feed(&mut pane.parser, b"\r\n\x1b[2m\xe2\x80\x94 opened again \xe2\x80\x94\x1b[0m\r\n");
         } else {
             pane.term = Term::new(pane.term.cols, pane.term.rows);
-            pane.term.show_guesses = self.settings.guess_blocks;
+            pane.term.show_guesses = self.model.settings.guess_blocks;
         }
         pane.serial_last = Some(0);
         pane.injected = true; // no shell integration to inject
@@ -3091,7 +2925,7 @@ impl App {
         pane.rec_cwd = None;
         pane.judge_at = None;
         let result = if via == "local" {
-            self.data.log(&format!("pane {} serial {port} at {baud}", pane.id));
+            self.model.data.log(&format!("pane {} serial {port} at {baud}", pane.id));
             match Pty::serial(port, baud, self.wake_term()) {
                 // Not this user's to open (Linux, macOS: not in its group):
                 // the bridge opens it here as on a remote host, says how to
@@ -3099,14 +2933,14 @@ impl App {
                 // password asked in the tab; weft keeps none). Its typing is
                 // logged once the port is open, as a remote one's.
                 Err(e) if cfg!(unix) && e.contains(weft_core::pty::SERIAL_DENIED) => {
-                    self.data.log(&format!("pane {} serial {port}: {e}; through the bridge, for sudo", pane.id));
-                    pane.serial_log = Some(weft_core::serial_log::Writer::after(self.data.path("logs"), &pane.host, &format!("\x1b[2m{}{port} at {baud}", host::SERIAL_READY)));
-                    let argv = vec!["sh".to_string(), "-c".to_string(), host::serial_command_of(port, baud, &self.settings.remote_python)];
+                    self.model.data.log(&format!("pane {} serial {port}: {e}; through the bridge, for sudo", pane.id));
+                    pane.serial_log = Some(weft_core::serial_log::Writer::after(self.model.data.path("logs"), &pane.host, &format!("\x1b[2m{}{port} at {baud}", host::SERIAL_READY)));
+                    let argv = vec!["sh".to_string(), "-c".to_string(), host::serial_command_of(port, baud, &self.model.settings.remote_python)];
                     Pty::spawn(&argv, None, &[], pane.term.cols as u16, pane.term.rows as u16, self.wake_term())
                 }
                 r => r.map_err(|e| {
                     // Is it one of ours?
-                    let ours = self.panes.values().find(|p| p.id != pane.id && p.host == pane.host && !p.exited).map(|p| p.title());
+                    let ours = self.model.panes.values().find(|p| p.id != pane.id && p.host == pane.host && !p.exited).map(|p| p.title());
                     match ours {
                         Some(t) => format!("{e} — open in this weft already, in the tab \"{t}\""),
                         None => e,
@@ -3115,10 +2949,10 @@ impl App {
             }
         } else {
             let through = self.profile(via);
-            let secret = self.secrets.get(via);
-            let argv = through.serial_argv_with(port, baud, secret.is_some(), Some(&self.settings.remote_python));
+            let secret = self.model.secrets.get(via);
+            let argv = through.serial_argv_with(port, baud, secret.is_some(), Some(&self.model.settings.remote_python));
             let env = secret.as_deref().map(|s| host::askpass_env(s)).unwrap_or_default();
-            self.data.log(&format!("pane {} serial {via}:{port} at {baud} over {}", pane.id, argv.first().cloned().unwrap_or_default()));
+            self.model.data.log(&format!("pane {} serial {via}:{port} at {baud} over {}", pane.id, argv.first().cloned().unwrap_or_default()));
             if argv.is_empty() {
                 Err(match through.remote_shell() {
                     crate::host::RemoteShell::Posix => format!("{via}: serial consoles go through ssh or a custom transport"),
@@ -3136,7 +2970,7 @@ impl App {
                 pane.spawn_error = None;
             }
             Err(e) => {
-                self.data.log(&format!("pane {} serial failed: {e}", pane.id));
+                self.model.data.log(&format!("pane {} serial failed: {e}", pane.id));
                 pane.pty = None;
                 pane.exited = true;
                 pane.spawn_error = Some(e);
@@ -3145,11 +2979,11 @@ impl App {
     }
 
     pub fn active_pane_id(&self) -> Option<usize> {
-        self.tabs.get(self.active_tab).map(|t| t.active)
+        self.win.tabs.get(self.win.active_tab).map(|t| t.active)
     }
 
     pub fn active_pane(&self) -> Option<&Pane> {
-        self.active_pane_id().and_then(|id| self.panes.get(&id))
+        self.active_pane_id().and_then(|id| self.model.panes.get(&id))
     }
 
     pub fn active_host(&self) -> String {
@@ -3158,29 +2992,29 @@ impl App {
 
     pub fn new_tab(&mut self, host: &str, cwd: Option<String>) {
         let id = self.spawn_pane(host, cwd);
-        self.tabs.push(Tab { root: Node::Leaf(id), active: id, zoomed: false });
-        self.active_tab = self.tabs.len() - 1;
-        self.focus_term = true;
+        self.win.tabs.push(Tab { root: Node::Leaf(id), active: id, zoomed: false });
+        self.win.active_tab = self.win.tabs.len() - 1;
+        self.win.focus_term = true;
         self.on_active_changed();
     }
 
     pub fn split(&mut self, vertical: bool) {
         let Some(cur) = self.active_pane_id() else { return };
         let (host, cwd) = {
-            let p = &self.panes[&cur];
+            let p = &self.model.panes[&cur];
             (p.host.clone(), p.term.cwd.clone().or(p.initial_cwd.clone()))
         };
         let id = self.spawn_pane(&host, cwd);
-        let tab = &mut self.tabs[self.active_tab];
+        let tab = &mut self.win.tabs[self.win.active_tab];
         tab.root.split_leaf(cur, id, vertical);
         tab.active = id;
         tab.zoomed = false;
-        self.focus_term = true;
+        self.win.focus_term = true;
     }
 
     /// Zoom the active pane to the whole tab, or restore the split layout.
     pub fn toggle_zoom(&mut self) {
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return };
+        let Some(tab) = self.win.tabs.get_mut(self.win.active_tab) else { return };
         let mut leaves = Vec::new();
         tab.root.leaves(&mut leaves);
         if leaves.len() < 2 && !tab.zoomed {
@@ -3188,53 +3022,53 @@ impl App {
             return;
         }
         tab.zoomed = !tab.zoomed;
-        self.focus_term = true;
+        self.win.focus_term = true;
     }
 
     /// Pick a theme; it also becomes the dark/light theme used by "system".
     pub fn pick_theme(&mut self, index: usize) {
         if let Some((_, id, _, light)) = crate::theme::themes().find(|t| t.0 == index) {
-            self.settings.theme = id.to_string();
+            self.model.settings.theme = id.to_string();
             if light {
-                self.settings.theme_light = id.to_string();
+                self.model.settings.theme_light = id.to_string();
             } else {
-                self.settings.theme_dark = id.to_string();
+                self.model.settings.theme_dark = id.to_string();
             }
         }
     }
 
     pub fn close_pane(&mut self, id: usize) {
-        self.panes.remove(&id);
-        for ti in 0..self.tabs.len() {
+        self.model.panes.remove(&id);
+        for ti in 0..self.win.tabs.len() {
             let mut leaves = Vec::new();
-            self.tabs[ti].root.leaves(&mut leaves);
+            self.win.tabs[ti].root.leaves(&mut leaves);
             if !leaves.contains(&id) {
                 continue;
             }
-            let root = std::mem::replace(&mut self.tabs[ti].root, Node::Leaf(0));
+            let root = std::mem::replace(&mut self.win.tabs[ti].root, Node::Leaf(0));
             match root.remove(id) {
                 Some(r) => {
                     let mut rest = Vec::new();
                     r.leaves(&mut rest);
-                    self.tabs[ti].root = r;
-                    self.tabs[ti].zoomed = false;
-                    if self.tabs[ti].active == id {
-                        self.tabs[ti].active = rest[0];
+                    self.win.tabs[ti].root = r;
+                    self.win.tabs[ti].zoomed = false;
+                    if self.win.tabs[ti].active == id {
+                        self.win.tabs[ti].active = rest[0];
                     }
                 }
                 None => {
-                    self.tabs.remove(ti);
-                    if self.active_tab >= self.tabs.len() {
-                        self.active_tab = self.tabs.len().saturating_sub(1);
+                    self.win.tabs.remove(ti);
+                    if self.win.active_tab >= self.win.tabs.len() {
+                        self.win.active_tab = self.win.tabs.len().saturating_sub(1);
                     }
                 }
             }
             break;
         }
-        if self.tabs.is_empty() {
-            self.new_tab("local", None);
+        if self.win.tabs.is_empty() {
+            self.last_tab_gone();
         }
-        self.focus_term = true;
+        self.win.focus_term = true;
         // Another terminal has the keyboard now: Files goes with it.
         self.on_active_changed();
     }
@@ -3242,8 +3076,8 @@ impl App {
     /// Close terminal tabs around tab `at` (tab context menu). The tab that
     /// was right-clicked stays selected when it survives.
     pub fn close_tabs(&mut self, at: usize, which: CloseWhich) {
-        let keep = self.tabs.get(at).map(|t| t.active).filter(|_| !matches!(which, CloseWhich::This | CloseWhich::All));
-        for ti in tabs_to_close(self.tabs.len(), at, which) {
+        let keep = self.win.tabs.get(at).map(|t| t.active).filter(|_| !matches!(which, CloseWhich::This | CloseWhich::All));
+        for ti in tabs_to_close(self.win.tabs.len(), at, which) {
             self.close_tab(ti);
         }
         if let Some(id) = keep {
@@ -3253,13 +3087,18 @@ impl App {
 
     /// Close editor files around tab `at` (tab context menu).
     pub fn close_files(&mut self, at: usize, which: CloseWhich) {
-        let kept = self.editor.files.get(self.editor.active).map(|f| (f.host.clone(), f.path.clone()));
-        let target = self.editor.files.get(at).map(|f| (f.host.clone(), f.path.clone()));
+        let kept = self.win.editor.tabs.get(self.win.editor.active).map(|t| t.doc);
+        let target = self.win.editor.tabs.get(at).map(|t| t.doc);
         self.flush_memos();
         let mut discarded = 0;
         let mut emptied = false;
-        for i in tabs_to_close(self.editor.files.len(), at, which) {
-            let f = self.editor.files.remove(i);
+        for i in tabs_to_close(self.win.editor.tabs.len(), at, which) {
+            let id = self.win.editor.tabs.remove(i).doc;
+            // Shown in another tab still (this window's or another's): kept.
+            if self.doc_shown(id) {
+                continue;
+            }
+            let Some(f) = self.model.docs.remove(id) else { continue };
             if f.dirty && !f.scratch {
                 discarded += 1;
             }
@@ -3275,25 +3114,26 @@ impl App {
             self.toast(format!("closed {discarded} file(s) with unsaved changes discarded"), ToastKind::Info);
         }
         // Stay on the right-clicked file when it is still open, else on the one before.
-        let find = |k: &Option<(String, String)>, files: &[EditorFile]| k.as_ref().and_then(|k| files.iter().position(|f| f.host == k.0 && f.path == k.1));
-        self.editor.active = find(&target, &self.editor.files).or(find(&kept, &self.editor.files)).unwrap_or(self.editor.active).min(self.editor.files.len().saturating_sub(1));
+        let tabs = &self.win.editor.tabs;
+        let find = |k: Option<crate::model::DocId>| k.and_then(|k| tabs.iter().position(|t| t.doc == k));
+        self.win.editor.active = find(target).or(find(kept)).unwrap_or(self.win.editor.active).min(tabs.len().saturating_sub(1));
     }
 
     pub fn close_tab(&mut self, ti: usize) {
         let mut leaves = Vec::new();
-        self.tabs[ti].root.leaves(&mut leaves);
+        self.win.tabs[ti].root.leaves(&mut leaves);
         for id in leaves {
             self.close_pane(id);
         }
     }
 
     pub fn focus_pane(&mut self, id: usize) {
-        for (ti, t) in self.tabs.iter_mut().enumerate() {
+        for (ti, t) in self.win.tabs.iter_mut().enumerate() {
             let mut leaves = Vec::new();
             t.root.leaves(&mut leaves);
             if leaves.contains(&id) {
                 t.active = id;
-                self.active_tab = ti;
+                self.win.active_tab = ti;
                 self.on_active_changed();
                 return;
             }
@@ -3306,7 +3146,7 @@ impl App {
     /// when there is no such split.
     pub fn resize_pane(&mut self, side_by_side: bool, delta: f32) {
         let Some(id) = self.active_pane_id() else { return };
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return };
+        let Some(tab) = self.win.tabs.get_mut(self.win.active_tab) else { return };
         // Zoomed, one pane fills the tab: nothing to resize.
         if tab.zoomed {
             return;
@@ -3319,10 +3159,10 @@ impl App {
 
     pub fn focus_dir(&mut self, dx: f32, dy: f32) {
         let Some(cur) = self.active_pane_id() else { return };
-        let Some(&(_, r)) = self.pane_rects.iter().find(|(id, _)| *id == cur) else { return };
+        let Some(&(_, r)) = self.win.pane_rects.iter().find(|(id, _)| *id == cur) else { return };
         let c = r.center();
         let best = self
-            .pane_rects
+            .win.pane_rects
             .iter()
             .filter(|(id, _)| *id != cur)
             .filter_map(|&(id, o)| {
@@ -3337,7 +3177,7 @@ impl App {
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((id, _)) = best {
             self.focus_pane(id);
-            self.focus_term = true;
+            self.win.focus_term = true;
         }
     }
 
@@ -3364,14 +3204,14 @@ impl App {
     pub fn follow_terminal(&mut self, host: &str, cwd: &str) {
         let new = Some((host.to_string(), cwd.to_string()));
         let mut list = false;
-        for v in self.side_views.values_mut() {
+        for v in self.win.side_views.values_mut() {
             if v.follow && v.root != new {
                 v.root = new.clone();
                 list = true;
             }
         }
-        if self.side.follow && self.side.root != new {
-            self.side.root = new;
+        if self.win.side.follow && self.win.side.root != new {
+            self.win.side.root = new;
             list = true;
         }
         if list {
@@ -3381,111 +3221,120 @@ impl App {
 
     // ---- requests ---------------------------------------------------------------
 
-    pub fn request(&mut self, host: &str, req: Value, pending: Pending) {
+    pub fn request(&mut self, host: &str, req: weft_core::agent::Op, pending: Pending) {
         self.ensure_conn(host);
-        let id = self.conns.get_mut(host).unwrap().request(req);
-        self.pending.insert((host.to_string(), id), pending);
+        let id = self.model.conns.get_mut(host).unwrap().request(req);
+        self.model.pending.insert((host.to_string(), id), crate::model::Request { origin: crate::model::Origin { win: self.win.win_no }, what: pending });
     }
 
     pub fn list_dir(&mut self, host: &str, path: &str) {
         let key = (host.to_string(), path.to_string());
-        if self.inflight.contains(&key) {
+        if self.model.inflight.contains(&key) {
             return;
         }
-        self.inflight.insert(key);
-        let (hidden, ignored) = (self.settings.show_hidden, self.settings.show_ignored);
-        self.request(host, json!({"op": "list", "path": path, "hidden": hidden, "ignored": ignored}), Pending::List { path: path.into() });
+        self.model.inflight.insert(key);
+        let (hidden, ignored) = (self.model.settings.show_hidden, self.model.settings.show_ignored);
+        self.request(host, Op::List { path: path.into(), hidden, ignored: Some(ignored), mode: false }, Pending::List { path: path.into() });
     }
 
     pub fn set_root(&mut self, host: &str, dir: &str) {
         let new = (host.to_string(), dir.to_string());
-        if self.side.root.as_ref() != Some(&new) {
-            self.side.root = Some(new);
+        if self.win.side.root.as_ref() != Some(&new) {
+            self.win.side.root = Some(new);
             self.list_dir(host, dir);
         }
     }
 
     pub fn open_file(&mut self, host: &str, path: &str, line: usize) {
-        self.editor.visible = true;
+        self.win.editor.visible = true;
         // (On a Windows drive a file is the same whatever its case or
         // slashes; not on a share as \\wsl$, Linux's.)
         let drive = self.host_windows(host) && path.as_bytes().get(1) == Some(&b':');
         let same = |p: &str| p == path || drive && p.replace('\\', "/").eq_ignore_ascii_case(&path.replace('\\', "/"));
-        if let Some(i) = self.editor.files.iter().position(|f| f.host == host && same(&f.path)) {
-            self.editor.active = i;
-            self.editor.files[i].goto = Some(line.max(1));
+        // Open already (in any window): this window shows the same document.
+        if let Some(id) = self.model.docs.find(host, same) {
+            match self.win.editor.tabs.iter().position(|t| t.doc == id) {
+                Some(i) => self.win.editor.active = i,
+                None => {
+                    let mut t = EditorTab::new(id);
+                    t.rich = crate::md::is_markdown(path);
+                    self.win.editor.tabs.push(t);
+                    self.win.editor.active = self.win.editor.tabs.len() - 1;
+                }
+            }
+            self.win.editor.tabs[self.win.editor.active].goto = Some(line.max(1));
             return;
         }
-        self.editor.files.push(EditorFile {
-            bytes: None,
-            image: Default::default(),
-            pdf: Default::default(),
-            host: host.into(),
-            path: path.into(),
-            text: String::new(),
-            dirty: false,
-            mtime: None,
-            outdated: None,
-            disk_asked: None,
-            disk_gen: 0,
-            diff: None,
-            binary: false,
-            scratch: false,
-            loading: true,
-            saving: false,
-            saving_of: None,
-            conflict: false,
-            goto: Some(line.max(1)),
-            marks: Default::default(),
-            mark_cur: None,
-            rich: crate::md::is_markdown(path),
-            read: false,
-            saved_at: None,
-            copied_at: None,
-            error: None,
-        });
-        self.editor.active = self.editor.files.len() - 1;
-        self.request(host, json!({"op": "read", "path": path, "max": crate::media::read_limit(path)}), Pending::Open { path: path.into(), line });
+        let mut d = Document::new(host, path);
+        d.loading = true;
+        let t = self.push_doc_tab(d);
+        t.goto = Some(line.max(1));
+        t.rich = crate::md::is_markdown(path);
+        self.request(host, Op::Read { path: path.into(), max: crate::media::read_limit(path) }, Pending::Open { path: path.into(), line });
     }
 
     pub fn open_scratch(&mut self, title: &str, text: String) {
-        self.editor.files.push(EditorFile {
-            bytes: None,
-            image: Default::default(),
-            pdf: Default::default(),
-            host: "scratch".into(),
-            path: title.into(),
-            text,
-            dirty: false,
-            mtime: None,
-            outdated: None,
-            disk_asked: None,
-            disk_gen: 0,
-            diff: None,
-            binary: false,
-            scratch: true,
-            loading: false,
-            saving: false,
-            saving_of: None,
-            conflict: false,
-            goto: None,
-            marks: Default::default(),
-            mark_cur: None,
-            rich: false,
-            read: false,
-            saved_at: None,
-            copied_at: None,
-            error: None,
-        });
-        self.editor.active = self.editor.files.len() - 1;
-        self.editor.visible = true;
+        let mut d = Document::new("scratch", title);
+        d.text = text;
+        d.scratch = true;
+        self.push_doc_tab(d);
+        self.win.editor.visible = true;
+    }
+
+    /// Document `d` added to the app's, shown in a new tab of this window
+    /// (the active one).
+    pub fn push_doc_tab(&mut self, d: Document) -> &mut EditorTab {
+        let id = self.model.docs.add(d);
+        self.win.editor.tabs.push(EditorTab::new(id));
+        self.win.editor.active = self.win.editor.tabs.len() - 1;
+        self.win.editor.tabs.last_mut().unwrap()
+    }
+
+    /// Is document `id` shown in a tab of any window?
+    pub fn doc_shown(&self, id: crate::model::DocId) -> bool {
+        std::iter::once(&self.win).chain(&self.others).any(|w| w.editor.tabs.iter().any(|t| t.doc == id))
+    }
+
+    /// Document `id` gone (its file deleted, a folder): its tabs closed in
+    /// every window, without asking.
+    pub fn close_doc(&mut self, id: crate::model::DocId) {
+        for w in std::iter::once(&mut self.win).chain(&mut self.others) {
+            let e = &mut w.editor;
+            let before = e.tabs.iter().take(e.active).filter(|t| t.doc == id).count();
+            e.tabs.retain(|t| t.doc != id);
+            e.active = e.active.saturating_sub(before).min(e.tabs.len().saturating_sub(1));
+        }
+        self.model.docs.remove(id);
+    }
+
+    /// The documents no tab shows any more (their windows closed) let go of.
+    pub fn drop_unused_docs(&mut self) {
+        let shown: std::collections::HashSet<crate::model::DocId> = std::iter::once(&self.win).chain(&self.others).flat_map(|w| w.editor.tabs.iter().map(|t| t.doc)).collect();
+        self.model.docs.retain(|id| shown.contains(&id));
+    }
+
+    /// Editor tab `idx`'s text field (its cursor, its undo): this window's
+    /// own, another window showing the same document has its own.
+    pub fn editor_id(&self, idx: usize) -> egui::Id {
+        let path = self.win.editor.tabs.get(idx).map(|t| self.model.docs[t.doc].path.as_str()).unwrap_or_default();
+        editor_id(self.win.win_no, idx, path)
+    }
+
+    /// The document of editor tab `idx` of this window.
+    pub fn tab_doc(&self, idx: usize) -> Option<&Document> {
+        self.win.editor.tabs.get(idx).map(|t| &self.model.docs[t.doc])
+    }
+
+    /// The document of editor tab `idx` of this window, to change.
+    pub fn tab_doc_mut(&mut self, idx: usize) -> Option<&mut Document> {
+        self.win.editor.tabs.get(idx).map(|t| &mut self.model.docs[t.doc])
     }
 
     // ---- records ----------------------------------------------------------------
 
     /// Apply the keep times and size limits, on another thread.
     pub fn prune_records(&mut self) {
-        let (root, rules, data) = (self.data.root.clone(), self.settings.records.clone(), self.data.clone());
+        let (root, rules, data) = (self.model.data.root.clone(), self.model.settings.records.clone(), self.model.data.clone());
         std::thread::spawn(move || {
             for line in crate::records::prune(&root, &rules) {
                 data.log(&line);
@@ -3495,7 +3344,7 @@ impl App {
 
     /// The records settings changed: switches, limits and the settings file.
     pub fn records_changed(&mut self) {
-        crate::records::set_switches(&self.settings.records);
+        crate::records::set_switches(&self.model.settings.records);
         self.prune_records();
         self.save_settings();
     }
@@ -3504,13 +3353,13 @@ impl App {
 
     /// Fonts you download go here (or anywhere: a path can be entered).
     pub fn fonts_dir(&self) -> std::path::PathBuf {
-        self.data.path("fonts")
+        self.model.data.path("fonts")
     }
 
     /// Load the fonts in the settings; a font that can't be read is reported
     /// and the built-in default is used in its place.
     pub fn apply_fonts(&mut self) {
-        for p in crate::theme::install_fonts(&self.ctx, &self.settings.term_font, &self.settings.icon_font) {
+        for p in crate::theme::install_fonts(&self.model.ctx, &self.model.settings.term_font, &self.model.settings.icon_font) {
             self.toast(format!("font: {p} — using the built-in font"), ToastKind::Error);
         }
     }
@@ -3518,15 +3367,15 @@ impl App {
     pub fn open_font_menu(&mut self) {
         let _ = std::fs::create_dir_all(self.fonts_dir());
         let files = crate::theme::font_files(&self.fonts_dir());
-        self.font_menu = Some(FontMenu { icons: false, query: String::new(), path: String::new(), files });
+        self.win.font_menu = Some(FontMenu { icons: false, query: String::new(), path: String::new(), files });
     }
 
     /// Choose a font for the terminal (or for icons): applied and saved now.
     pub fn set_font(&mut self, icons: bool, spec: String) {
         if icons {
-            self.settings.icon_font = spec;
+            self.model.settings.icon_font = spec;
         } else {
-            self.settings.term_font = spec;
+            self.model.settings.term_font = spec;
         }
         self.apply_fonts();
         self.save_settings();
@@ -3536,10 +3385,10 @@ impl App {
 
     /// The memo folder, '/'-separated like every editor path.
     pub fn memo_dir(&self) -> String {
-        self.data.path("memos").display().to_string().replace('\\', "/")
+        self.model.data.path("memos").display().to_string().replace('\\', "/")
     }
 
-    pub fn is_memo(&self, f: &EditorFile) -> bool {
+    pub fn is_memo(&self, f: &Document) -> bool {
         f.host == "local" && f.path.starts_with(&format!("{}/", self.memo_dir()))
     }
 
@@ -3556,47 +3405,20 @@ impl App {
             return;
         }
         self.forget_memo_listing();
-        self.editor.files.push(EditorFile {
-            bytes: None,
-            image: Default::default(),
-            pdf: Default::default(),
-            host: "local".into(),
-            path: path.clone(),
-            text: String::new(),
-            dirty: false,
-            mtime: None,
-            outdated: None,
-            disk_asked: None,
-            disk_gen: 0,
-            diff: None,
-            binary: false,
-            scratch: false,
-            loading: false,
-            saving: false,
-            saving_of: None,
-            conflict: false,
-            goto: None,
-            marks: Default::default(),
-            mark_cur: None,
-            rich: true,
-            read: false,
-            saved_at: None,
-            copied_at: None,
-            error: None,
-        });
-        self.editor.active = self.editor.files.len() - 1;
-        self.editor.visible = true;
-        self.focus_term = false;
-        self.ctx.memory_mut(|m| m.request_focus(egui::Id::new(("editor", self.editor.active, path))));
+        self.push_doc_tab(Document::new("local", &path)).rich = true;
+        self.win.editor.visible = true;
+        self.win.focus_term = false;
+        let id = self.editor_id(self.win.editor.active);
+        self.model.ctx.memory_mut(|m| m.request_focus(id));
     }
 
     /// Write changed memos now. Memos have no Save step: they are written
     /// shortly after a change, when closed, and when weft exits.
     pub fn flush_memos(&mut self) {
-        self.memo_edited = None;
+        self.model.memo_edited = None;
         let dir = format!("{}/", self.memo_dir());
         let mut failed = Vec::new();
-        for f in self.editor.files.iter_mut().filter(|f| f.dirty && f.host == "local" && f.path.starts_with(&dir)) {
+        for (_, f) in self.model.docs.iter_mut().filter(|(_, f)| f.dirty && f.host == "local" && f.path.starts_with(&dir)) {
             match std::fs::write(&f.path, &f.text) {
                 Ok(()) => {
                     f.dirty = false;
@@ -3619,90 +3441,83 @@ impl App {
     /// Called every frame: a changed memo is written within DELAY.
     fn autosave_memos(&mut self) {
         const DELAY: Duration = Duration::from_millis(700);
-        if !self.editor.files.iter().any(|f| f.dirty && self.is_memo(f)) {
-            self.memo_edited = None;
+        if !self.model.docs.iter().any(|(_, f)| f.dirty && self.is_memo(f)) {
+            self.model.memo_edited = None;
             return;
         }
-        let since = *self.memo_edited.get_or_insert_with(Instant::now);
+        let since = *self.model.memo_edited.get_or_insert_with(Instant::now);
         if since.elapsed() >= DELAY {
             self.flush_memos();
         } else {
-            self.ctx.request_repaint_after(DELAY - since.elapsed());
+            self.model.ctx.request_repaint_after(DELAY - since.elapsed());
         }
     }
 
     /// The Files panel lists the memo folder afresh after a memo comes or goes.
     fn forget_memo_listing(&mut self) {
         let key = ("local".to_string(), self.memo_dir());
-        if self.dir_cache.remove(&key).is_some() {
+        if self.model.dir_cache.remove(&key).is_some() {
             self.list_dir(&key.0, &key.1);
         }
     }
 
     /// The memos on disk, newest first (re-read at most once a second).
     pub fn memos(&mut self) -> Vec<MemoInfo> {
-        if let Some((at, list)) = &self.memo_cache {
+        if let Some((at, list)) = &self.model.memo_cache {
             if at.elapsed() < Duration::from_secs(1) {
                 return list.clone();
             }
         }
         let list = read_memos(&self.memo_dir());
-        self.memo_cache = Some((Instant::now(), list.clone()));
+        self.model.memo_cache = Some((Instant::now(), list.clone()));
         list
     }
 
     /// Delete a memo file, closing its tab if open.
     pub fn delete_memo_file(&mut self, path: &str) {
-        if let Some(i) = self.editor.files.iter().position(|f| f.host == "local" && f.path == path) {
+        if let Some(i) = self.win.editor.tabs.iter().position(|t| self.model.docs[t.doc].host == "local" && self.model.docs[t.doc].path == path) {
             self.delete_memo(i);
         } else {
             let _ = std::fs::remove_file(path);
             self.forget_memo_listing();
             self.toast(format!("deleted {}", path.rsplit('/').next().unwrap_or(path)), ToastKind::Info);
         }
-        self.memo_cache = None;
+        self.model.memo_cache = None;
     }
 
     /// Delete a memo's file and close its tab.
     pub fn delete_memo(&mut self, idx: usize) {
-        let Some(f) = self.editor.files.get(idx) else { return };
-        if !self.is_memo(f) {
+        let Some(id) = self.win.editor.tabs.get(idx).map(|t| t.doc) else { return };
+        if !self.is_memo(&self.model.docs[id]) {
             return;
         }
-        let path = f.path.clone();
+        let path = self.model.docs[id].path.clone();
         let _ = std::fs::remove_file(&path);
-        self.editor.files.remove(idx);
-        self.editor.active = self.editor.active.min(self.editor.files.len().saturating_sub(1));
+        self.close_doc(id);
         self.forget_memo_listing();
         self.toast(format!("deleted {}", path.rsplit('/').next().unwrap_or(&path)), ToastKind::Info);
     }
 
     pub fn save_file(&mut self, idx: usize, force: bool) {
         // Memos save themselves (Ctrl+S on one just does it now).
-        if self.editor.files.get(idx).is_some_and(|f| self.is_memo(f)) {
+        if self.tab_doc(idx).is_some_and(|f| self.is_memo(f)) {
             self.flush_memos();
             return;
         }
-        let Some(f) = self.editor.files.get_mut(idx) else { return };
+        let Some(f) = self.tab_doc_mut(idx) else { return };
         if f.scratch || f.binary || f.loading {
             return;
         }
         f.saving = true;
         f.saving_of = Some(text_hash(&f.text));
         f.conflict = false;
-        let mut req = json!({"op": "write", "path": f.path, "text": f.text});
-        if let Some(m) = f.mtime {
-            req["expect_mtime"] = json!(m);
-        }
-        if force {
-            req["force"] = json!(true);
-        }
+        let req = Op::Write { path: f.path.clone(), text: f.text.clone(), expect_mtime: f.mtime, force };
         let (host, path) = (f.host.clone(), f.path.clone());
         self.request(&host, req, Pending::Save { path });
     }
 
     pub fn reload_file(&mut self, idx: usize) {
-        let Some(f) = self.editor.files.get_mut(idx) else { return };
+        let Some(f) = self.tab_doc_mut(idx) else { return };
         if f.scratch {
             return;
         }
@@ -3710,7 +3525,7 @@ impl App {
         f.conflict = false;
         f.disk_gen += 1;
         let (host, path) = (f.host.clone(), f.path.clone());
-        self.request(&host, json!({"op": "read", "path": path, "max": crate::media::read_limit(&path)}), Pending::Open { path, line: 0 });
+        self.request(&host, Op::Read { max: crate::media::read_limit(&path), path: path.clone() }, Pending::Open { path, line: 0 });
     }
 
     /// The file shown in the editor, asked about on disk every two seconds
@@ -3718,29 +3533,30 @@ impl App {
     /// said above it). None of it while weft is not looked at.
     fn check_editor_on_disk(&mut self) {
         const EVERY: Duration = Duration::from_secs(2);
-        if !self.editor.visible || !self.ctx.input(|i| i.focused) {
+        if !self.win.editor.visible || !self.model.ctx.input(|i| i.focused) {
             return;
         }
-        let Some(f) = self.editor.files.get_mut(self.editor.active) else { return };
+        let ctx = self.model.ctx.clone();
+        let Some(f) = self.tab_doc_mut(self.win.editor.active) else { return };
         if f.scratch || f.loading || f.saving || f.mtime.is_none() {
             return;
         }
-        self.ctx.request_repaint_after(EVERY);
+        ctx.request_repaint_after(EVERY);
         if f.disk_asked.is_some_and(|t| t.elapsed() < EVERY) {
             return;
         }
         f.disk_asked = Some(Instant::now());
         let (host, path, generation) = (f.host.clone(), f.path.clone(), f.disk_gen);
-        self.request(&host, json!({"op": "stat", "path": path}), Pending::EditorStat { path, generation });
+        self.request(&host, Op::Stat { path: path.clone() }, Pending::EditorStat { path, generation });
     }
 
     pub fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
         let text = text.into();
-        self.data.log(&format!("toast: {text}"));
-        self.toasts.push(Toast { text, kind, at: Instant::now() });
-        if self.toasts.len() > 5 {
-            let i = self.toasts.iter().position(|t| t.kind != ToastKind::Error).unwrap_or(0);
-            self.toasts.remove(i);
+        self.model.data.log(&format!("toast: {text}"));
+        self.win.toasts.push(Toast { text, kind, at: Instant::now() });
+        if self.win.toasts.len() > 5 {
+            let i = self.win.toasts.iter().position(|t| t.kind != ToastKind::Error).unwrap_or(0);
+            self.win.toasts.remove(i);
         }
     }
 
@@ -3748,17 +3564,17 @@ impl App {
     /// is that host's (another host's got this one's paths: a Linux path
     /// cd'd in this PC's PowerShell).
     pub fn pane_of(&self, host: &str) -> Option<usize> {
-        self.active_pane_id().filter(|id| self.panes.get(id).is_some_and(|p| p.host == host))
+        self.active_pane_id().filter(|id| self.model.panes.get(id).is_some_and(|p| p.host == host))
     }
 
     /// A cd to `path`, in the language of that terminal's shell.
     pub fn cd_in(&self, id: usize, path: &str) -> String {
-        self.panes.get(&id).map(|p| p.lang).unwrap_or_default().cd(path)
+        self.model.panes.get(&id).map(|p| p.lang).unwrap_or_default().cd(path)
     }
 
     /// `path` quoted for that terminal's shell.
     pub fn quote_in(&self, id: usize, path: &str) -> String {
-        self.panes.get(&id).map(|p| p.lang).unwrap_or_default().quote(path)
+        self.model.panes.get(&id).map(|p| p.lang).unwrap_or_default().quote(path)
     }
 
     pub fn run_in_pane(&mut self, id: usize, cmd: &str) {
@@ -3767,7 +3583,7 @@ impl App {
         if cmd.trim().is_empty() {
             return;
         }
-        let Some(p) = self.panes.get_mut(&id) else { return };
+        let Some(p) = self.model.panes.get_mut(&id) else { return };
         // (A run's command still to go after its Esc: busy too, or the
         // second run took its place and the first was lost.)
         if !p.term.at_prompt() || p.send_at.is_some() {
@@ -3802,14 +3618,14 @@ impl App {
         bytes.push(b'\r');
         if p.clear_with_esc && !p.clear_key {
             p.send_at = Some((Instant::now() + Duration::from_millis(150), bytes));
-            self.ctx.request_repaint_after(Duration::from_millis(150));
+            self.model.ctx.request_repaint_after(Duration::from_millis(150));
         } else {
             p.send(&bytes);
         }
     }
 
     pub fn paste_into(&mut self, id: usize, text: &str) {
-        let Some(p) = self.panes.get_mut(&id) else { return };
+        let Some(p) = self.model.panes.get_mut(&id) else { return };
         let text = text.replace("\r\n", "\n").replace('\n', "\r");
         // Not bracketed on a serial console: the device may have rebooted
         // under a shell that had asked for it, and its boot loader took
@@ -3828,12 +3644,12 @@ impl App {
 
     pub fn poll(&mut self) {
         self.autosave_memos();
-        let (forgotten, next) = self.secrets.tick();
+        let (forgotten, next) = self.model.secrets.tick();
         for h in forgotten {
-            self.data.log(&format!("{h}: unused password forgotten"));
+            self.model.data.log(&format!("{h}: unused password forgotten"));
         }
         if let Some(d) = next {
-            self.ctx.request_repaint_after(d.max(Duration::from_millis(200)));
+            self.model.ctx.request_repaint_after(d.max(Duration::from_millis(200)));
         }
         let mut events: Vec<(usize, TermEvent)> = Vec::new();
         let mut never_started: Vec<(usize, String, Option<u32>, String)> = Vec::new();
@@ -3842,7 +3658,8 @@ impl App {
         let mut timings: Vec<String> = Vec::new();
         let mut prompted_hosts: Vec<String> = Vec::new();
         let mut guessing = false;
-        for (id, pane) in self.panes.iter_mut() {
+        let mut notes: Vec<(usize, String)> = Vec::new();
+        for (id, pane) in self.model.panes.iter_mut() {
             // Shells without OSC 133: prompts and command ends are guessed when
             // output settles, so look again shortly even without new output.
             guessing |= pane.term.tick();
@@ -3851,7 +3668,7 @@ impl App {
                     let (_, bytes) = pane.send_at.take().unwrap();
                     pane.send(&bytes);
                 } else {
-                    self.ctx.request_repaint_after(*at - Instant::now());
+                    self.model.ctx.request_repaint_after(*at - Instant::now());
                 }
             }
             // An ended serial console lets its port go (its last output
@@ -3884,9 +3701,7 @@ impl App {
                     }
                     // Its day's limit reached: said, not only in the log.
                     if l.take_filled() {
-                        let text = format!("{}: today's serial log is full; nothing more is logged today (Privacy… sets how much is kept)", pane.host);
-                        self.data.log(&format!("toast: {text}"));
-                        self.toasts.push(Toast { text, kind: ToastKind::Info, at: Instant::now() });
+                        notes.push((*id, format!("{}: today's serial log is full; nothing more is logged today (Privacy… sets how much is kept)", pane.host)));
                     }
                 }
                 // Shown with a lone LF as CRLF.
@@ -3906,7 +3721,7 @@ impl App {
                     bytes.extend(pane.sync.take());
                 }
                 if let Some(d) = pane.sync.due(now) {
-                    self.ctx.request_repaint_after(d);
+                    self.model.ctx.request_repaint_after(d);
                 }
                 if !bytes.is_empty() {
                     let before = pane.term.end_line();
@@ -3979,7 +3794,7 @@ impl App {
                     // before any prompt, after questions only.)
                     if ((never_ran && (refused || (at_once && !pane.menu_seen))) || chose_quit) && !pane.interrupted {
                         pane.judge_at = Some(now + Self::JUDGE_AFTER);
-                        self.ctx.request_repaint_after(Self::JUDGE_AFTER);
+                        self.model.ctx.request_repaint_after(Self::JUDGE_AFTER);
                     }
                 }
                 if pane.judge_at.is_some_and(|at| now >= at) {
@@ -3988,7 +3803,7 @@ impl App {
                     let said = t.lines_text(t.first_line(), t.end_line() + 1);
                     never_started.push((*id, pane.host.clone(), pty.exit_code(Duration::from_millis(300)), said));
                 } else if let Some(at) = pane.judge_at {
-                    self.ctx.request_repaint_after(at - now);
+                    self.model.ctx.request_repaint_after(at - now);
                 }
             }
             for e in std::mem::take(&mut pane.term.events) {
@@ -4008,14 +3823,14 @@ impl App {
                 }
                 if b.id > pane.rec_seen && b.state() == BlockState::Done {
                     pane.rec_seen = b.id;
-                    if b.private || !self.settings.records.commands.on {
+                    if b.private || !self.model.settings.records.commands.on {
                         continue;
                     }
                     let mut out = pane.term.block_output(b);
                     if b.command.is_empty() && out.trim().is_empty() {
                         continue;
                     }
-                    let cut = crate::records::limit_output(&mut out, self.settings.records.output_kb);
+                    let cut = crate::records::limit_output(&mut out, self.model.settings.records.output_kb);
                     let dur = b.duration.unwrap_or_default().as_secs_f64();
                     let cwd = pane.rec_cwd.take().filter(|c| c.0 == b.id).map(|c| c.1).unwrap_or_default();
                     new_records.push(crate::records::Record { t: crate::records::now() - dur, host: pane.host.clone(), cwd, cmd: b.command.clone(), exit: b.exit, dur, out, cut });
@@ -4023,39 +3838,44 @@ impl App {
             }
         }
         for t in timings {
-            self.data.log(&t);
+            self.model.data.log(&t);
         }
         // A terminal (started again) got into its host while that host's
         // agent is gone (the network was down a while: a VPN dropped and
         // came back): the agent tries again too, once for each such start.
         prompted_hosts.dedup();
         for h in prompted_hosts {
-            if matches!(self.conns.get(&h).map(|c| &c.status), Some(ConnStatus::Failed(_))) {
-                self.data.log(&format!("agent [{h}] tried again: a terminal got in"));
+            if matches!(self.model.conns.get(&h).map(|c| &c.status), Some(ConnStatus::Failed(_))) {
+                self.model.data.log(&format!("agent [{h}] tried again: a terminal got in"));
                 self.reconnect(&h);
             }
         }
+        // (In the window the terminal is in: its notice, its restart.)
         for (id, host, code, said) in never_started {
-            self.shell_failed(id, &host, code, &said);
+            let no = self.window_of_pane(id).unwrap_or(self.win.win_no);
+            self.in_window(no, |a| a.shell_failed(id, &host, code, &said));
+        }
+        for (id, text) in notes {
+            self.pane_toast(id, text, ToastKind::Info);
         }
         self.keep_connected_profiles();
         if guessing {
-            self.ctx.request_repaint_after(Duration::from_millis(150));
+            self.model.ctx.request_repaint_after(Duration::from_millis(150));
         }
         for (host, cmd) in new_history {
             self.record_history(&host, cmd);
         }
         for r in new_records {
-            if let Err(e) = crate::records::append(&self.data.root, &r) {
-                self.data.log(&format!("record not written: {e}"));
+            if let Err(e) = crate::records::append(&self.model.data.root, &r) {
+                self.model.data.log(&format!("record not written: {e}"));
             }
-            if let Some(all) = self.records.as_mut() {
+            if let Some(all) = self.model.records.as_mut() {
                 all.push(r);
             }
         }
         // Old records and logs go at start and then hourly, off this thread.
-        if self.last_prune.map(|t| t.elapsed() > Duration::from_secs(3600)).unwrap_or(true) {
-            self.last_prune = Some(Instant::now());
+        if self.model.last_prune.map(|t| t.elapsed() > Duration::from_secs(3600)).unwrap_or(true) {
+            self.model.last_prune = Some(Instant::now());
             self.prune_records();
         }
         for (id, e) in events {
@@ -4063,9 +3883,9 @@ impl App {
         }
 
         self.lsp_tick();
-        let hosts: Vec<String> = self.conns.keys().cloned().collect();
+        let hosts: Vec<String> = self.model.conns.keys().cloned().collect();
         for h in hosts {
-            let resps = self.conns.get_mut(&h).map(|c| c.poll()).unwrap_or_default();
+            let resps = self.model.conns.get_mut(&h).map(|c| c.poll()).unwrap_or_default();
             for r in resps {
                 if r["event"] == "lsp" {
                     self.lsp_remote_event(&h, r);
@@ -4077,8 +3897,8 @@ impl App {
             // waiting for it fails now, instead of waiting for good (a file
             // "saving" for ever, and a "Save and close" behind it; a folder
             // that never lists).
-            if let Some(ConnStatus::Failed(why)) = self.conns.get(&h).map(|c| c.status.clone()) {
-                let waiting: Vec<u64> = self.pending.keys().filter(|(host, _)| host == &h).map(|k| k.1).collect();
+            if let Some(ConnStatus::Failed(why)) = self.model.conns.get(&h).map(|c| c.status.clone()) {
+                let waiting: Vec<u64> = self.model.pending.keys().filter(|(host, _)| host == &h).map(|k| k.1).collect();
                 for id in waiting {
                     self.handle_response(&h, json!({"id": id, "ok": false, "error": format!("agent offline: {why}")}));
                 }
@@ -4086,48 +3906,87 @@ impl App {
             // The agent uses BatchMode ssh; if it failed before the interactive
             // pane finished authenticating (host key prompt, etc.), retry once
             // after that pane shows its first prompt.
-            let failed = matches!(self.conns.get(&h).map(|c| &c.status), Some(ConnStatus::Failed(_)));
-            if failed && !self.agent_retried.contains(&h) {
-                let prompted = self.panes.values().any(|p| p.host == h && p.term.shell_prompted());
+            let failed = matches!(self.model.conns.get(&h).map(|c| &c.status), Some(ConnStatus::Failed(_)));
+            if failed && !self.model.agent_retried.contains(&h) {
+                let prompted = self.model.panes.values().any(|p| p.host == h && p.term.shell_prompted());
                 if prompted {
-                    self.agent_retried.insert(h.clone());
+                    self.model.agent_retried.insert(h.clone());
                     self.reconnect(&h);
                 }
             }
             // Keys / ssh-agent were refused (or the password was wrong): ask
             // for a password once instead of leaving the panels dead.
-            let denied = matches!(self.conns.get(&h).map(|c| &c.status), Some(ConnStatus::Failed(e)) if e.contains("Permission denied"));
-            if denied && self.auth_prompt.is_none() && !self.auth_prompted.contains(&h) {
-                self.auth_prompted.insert(h.clone());
-                if self.secrets.remove(&h) {
-                    self.toast(format!("{h}: password was rejected"), ToastKind::Error);
+            let denied = matches!(self.model.conns.get(&h).map(|c| &c.status), Some(ConnStatus::Failed(e)) if e.contains("Permission denied"));
+            if denied && self.model.auth_prompt.is_none() && !self.model.auth_prompted.contains(&h) {
+                self.model.auth_prompted.insert(h.clone());
+                if self.model.secrets.remove(&h) {
+                    self.notify(format!("{h}: password was rejected"), ToastKind::Error);
                 }
-                self.auth_prompt = Some((h.clone(), String::new()));
+                self.model.auth_prompt = Some((h.clone(), String::new()));
             }
-        }
-
-        // Periodic remote system stats for the active host.
-        let host = self.active_host();
-        let ready = self.conns.get(&host).map(|c| c.status == ConnStatus::Ready && !c.profile.is_local()).unwrap_or(false);
-        if ready && self.sys_at.get(&host).map(|t| t.elapsed() > Duration::from_secs(5)).unwrap_or(true) {
-            self.sys_at.insert(host.clone(), Instant::now());
-            let cwd = self.active_pane().and_then(|p| p.term.cwd.clone()).unwrap_or_else(|| "~".into());
-            self.request(&host, json!({"op": "sys", "path": cwd}), Pending::Sys);
         }
 
         // settings.json changed on disk: read again (store.rs).
         self.poll_prefs();
-        self.check_editor_on_disk();
-        if self.last_save.elapsed() > Duration::from_secs(10) {
+        if self.model.last_save.elapsed() > Duration::from_secs(10) {
             self.autosave_settings();
         }
+    }
+
+    /// A window's part of a frame (App's window), before it is drawn: its
+    /// host's load, its file looked at on disk, its toasts let go
+    /// (docs/architecture.md 0.5).
+    pub fn window_tick(&mut self) {
+        if self.model.ctx.input(|i| i.focused) {
+            self.model.focused_win = self.win.win_no;
+        }
+        // Periodic remote system stats for the active host.
+        let host = self.active_host();
+        let ready = self.model.conns.get(&host).map(|c| c.status == ConnStatus::Ready && !c.profile.is_local()).unwrap_or(false);
+        if ready && self.model.sys_at.get(&host).map(|t| t.elapsed() > Duration::from_secs(5)).unwrap_or(true) {
+            self.model.sys_at.insert(host.clone(), Instant::now());
+            let cwd = self.active_pane().and_then(|p| p.term.cwd.clone()).unwrap_or_else(|| "~".into());
+            self.request(&host, Op::Sys { path: cwd }, Pending::Sys);
+        }
+        self.check_editor_on_disk();
         // Long enough to read (4 s, more for a longer one); an error stays
         // until clicked, as VS Code's.
-        self.toasts.retain(|t| t.kind == ToastKind::Error || t.at.elapsed() < Duration::from_secs((4 + t.text.len() / 30).min(12) as u64));
+        self.win.toasts.retain(|t| t.kind == ToastKind::Error || t.at.elapsed() < Duration::from_secs((4 + t.text.len() / 30).min(12) as u64));
+    }
+
+    /// An app-wide notice (a host's password refused, settings.json
+    /// unreadable): shown in the window last focused (docs/architecture.md
+    /// 0.4).
+    pub fn notify(&mut self, text: impl Into<String>, kind: ToastKind) {
+        let text = text.into();
+        let no = self.model.focused_win;
+        if self.has_window(no) {
+            self.in_window(no, |a| a.toast(text, kind));
+        } else {
+            self.toast(text, kind);
+        }
+    }
+
+    /// A new search's number (any window's).
+    pub fn next_grep_job(&mut self) -> u64 {
+        self.model.grep_jobs += 1;
+        self.model.grep_jobs
+    }
+
+    /// A terminal's notice: in the window it is in (none: as an app-wide
+    /// one).
+    pub fn pane_toast(&mut self, pane: usize, text: impl Into<String>, kind: ToastKind) {
+        let text = text.into();
+        match self.window_of_pane(pane) {
+            Some(no) => {
+                self.in_window(no, |a| a.toast(text, kind));
+            }
+            None => self.notify(text, kind),
+        }
     }
 
     fn record_history(&mut self, host: &str, cmd: String) {
-        let hist = self.history.entry(host.to_string()).or_default();
+        let hist = self.model.history.entry(host.to_string()).or_default();
         if hist.last() == Some(&cmd) {
             return;
         }
@@ -4136,7 +3995,7 @@ impl App {
         if hist.len() > 5000 {
             hist.remove(0);
         }
-        if !self.settings.records.history.on {
+        if !self.model.settings.records.history.on {
             return;
         }
         // Appending keeps it cheap and greppable; the time line is bash's
@@ -4144,14 +4003,20 @@ impl App {
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.data.path(&format!("history/{}.txt", host::safe_name(host))))
+            .open(self.model.data.path(&format!("history/{}.txt", host::safe_name(host))))
         {
             let _ = writeln!(f, "#{}\n{}", crate::records::now() as i64, cmd.replace('\n', " "));
         }
     }
 
     pub(crate) fn handle_term_event(&mut self, pane_id: usize, ev: TermEvent) {
-        let Some(host) = self.panes.get(&pane_id).map(|p| p.host.clone()) else { return };
+        // A pane of another window: handled there (its toast, its side
+        // panel following, a file it opens in that window's editor).
+        if let Some(no) = self.window_of_pane(pane_id).filter(|no| *no != self.win.win_no) {
+            self.in_window(no, |a| a.handle_term_event(pane_id, ev));
+            return;
+        }
+        let Some(host) = self.model.panes.get(&pane_id).map(|p| p.host.clone()) else { return };
         // A serial device is not a shell weft talks to: what it prints never
         // opens files, sets the clipboard or asks for anything (a bell still rings).
         if matches!(self.profile(&host).kind, host::HostKind::Serial { .. }) && !matches!(ev, TermEvent::Bell) {
@@ -4159,20 +4024,20 @@ impl App {
         }
         match ev {
             TermEvent::Bell => {
-                if let Some(p) = self.panes.get_mut(&pane_id) {
+                if let Some(p) = self.model.panes.get_mut(&pane_id) {
                     p.bell_at = Some(Instant::now());
                 }
             }
             TermEvent::Clipboard(text) => {
                 let n = text.chars().count();
-                self.ctx.copy_text(text);
+                self.model.ctx.copy_text(text);
                 self.toast(format!("{host}: copied {n} chars to the local clipboard"), ToastKind::Ok);
             }
             TermEvent::ClipboardRead { target, bell } => self.ask_clip_read(pane_id, host, target, bell),
             TermEvent::Notify(msg) => self.toast(format!("{host}: {msg}"), ToastKind::Info),
             TermEvent::CwdChanged => {
                 if Some(pane_id) == self.active_pane_id() {
-                    if let Some(cwd) = self.panes[&pane_id].term.cwd.clone() {
+                    if let Some(cwd) = self.model.panes[&pane_id].term.cwd.clone() {
                         self.follow_terminal(&host, &cwd);
                     }
                 }
@@ -4180,8 +4045,8 @@ impl App {
             TermEvent::Weft { anchor, value } => self.handle_weft(pane_id, &host, anchor, value),
             // No integration: read the shell's directory from its process.
             TermEvent::GuessedDone => {
-                if let Some(pid) = self.panes.get(&pane_id).and_then(|p| p.shell_pid) {
-                    self.request(&host, json!({"op": "cwd", "pid": pid}), Pending::Cwd { pane: pane_id });
+                if let Some(pid) = self.model.panes.get(&pane_id).and_then(|p| p.shell_pid) {
+                    self.request(&host, Op::Cwd { pid }, Pending::Cwd { pane: pane_id });
                 }
             }
         }
@@ -4197,18 +4062,18 @@ impl App {
             "notify" => self.toast(format!("{host}: {}", s("msg")), ToastKind::Info),
             // weft's POSIX command runs there (not a Windows host's cmd).
             "sh" => {
-                if let Some(p) = self.panes.get_mut(&pane_id) {
+                if let Some(p) = self.model.panes.get_mut(&pane_id) {
                     p.boot_ran();
                 }
             }
             // Its integration bound weft's key to empty the line.
             "clear-key" => {
-                if let Some(p) = self.panes.get_mut(&pane_id) {
+                if let Some(p) = self.model.panes.get_mut(&pane_id) {
                     p.clear_key = true;
                 }
             }
             "shell" => {
-                if let Some(p) = self.panes.get_mut(&pane_id) {
+                if let Some(p) = self.model.panes.get_mut(&pane_id) {
                     // A shell starting anew: its own keys are still to be told.
                     p.clear_key = false;
                     p.shell_pid = v.get("pid").and_then(|x| x.as_u64());
@@ -4219,18 +4084,18 @@ impl App {
                         p.lang = host::ShellLang::of_started(&s("name"));
                     }
                 }
-                self.data.log(&format!("pane {pane_id} [{host}] shell {} pid {}", s("name"), v["pid"]));
+                self.model.data.log(&format!("pane {pane_id} [{host}] shell {} pid {}", s("name"), v["pid"]));
                 self.shell_notice(host, &s("name"));
             }
             // The shell chosen for the host is not there (the bootstrap
             // looked): its login shell runs instead. Said.
             "shell-missing" => {
                 let (wanted, using) = (s("wanted"), s("using"));
-                if let Some(p) = self.panes.get_mut(&pane_id) {
+                if let Some(p) = self.model.panes.get_mut(&pane_id) {
                     p.started_shell = None;
                 }
-                self.data.log(&format!("pane {pane_id} [{host}]: the chosen shell {wanted} is not there; its login shell ({using}) instead"));
-                if self.shell_notes.insert(format!("{host}\nmissing {wanted}")) {
+                self.model.data.log(&format!("pane {pane_id} [{host}]: the chosen shell {wanted} is not there; its login shell ({using}) instead"));
+                if self.model.shell_notes.insert(format!("{host}\nmissing {wanted}")) {
                     // (Most often there, but not on the PATH a command gets.)
                     let hint = if wanted.starts_with('/') { "" } else { " (not on the PATH a command gets there: give its full path)" };
                     self.toast(format!("{host}: the shell chosen for it, {wanted}, is not there{hint}: its login shell ({using}) is used instead. Shells… (command palette) to choose another"), ToastKind::Info);
@@ -4239,7 +4104,7 @@ impl App {
             // A remote zsh takes its integration only by typing it (see
             // shell/zsh.zsh): once per shell start, before it has integrated.
             "inject" if s("shell") == "zsh" => {
-                if let Some(p) = self.panes.get_mut(&pane_id) {
+                if let Some(p) = self.model.panes.get_mut(&pane_id) {
                     if !p.injected && !p.term.integrated {
                         p.injected = true;
                         p.send(b" eval \"$WEFT_ZSH\"\r");
@@ -4254,10 +4119,10 @@ impl App {
                 // entries are listed by the host's agent, as Files' are.
                 if matches!(kind, WidgetKind::Files { .. }) && v.get("entries").is_none() {
                     let hidden = v.get("hidden").and_then(|x| x.as_bool()).unwrap_or(false);
-                    self.request(host, json!({"op": "list", "path": s("dir"), "hidden": hidden, "ignored": true, "mode": true}), Pending::WidgetFiles { pane: pane_id, id: id.clone() });
+                    self.request(host, Op::List { path: s("dir"), hidden, ignored: Some(true), mode: true }, Pending::WidgetFiles { pane: pane_id, id: id.clone() });
                 }
                 let rows = v.get("rows").and_then(|r| r.as_u64()).unwrap_or(1).clamp(1, 2000) as usize;
-                let Some(p) = self.panes.get_mut(&pane_id) else { return };
+                let Some(p) = self.model.panes.get_mut(&pane_id) else { return };
                 if let Some(w) = p.widgets.iter_mut().find(|w| w.id == id) {
                     w.kind = kind;
                 } else {
@@ -4268,32 +4133,44 @@ impl App {
                     }
                 }
             }
-            other => self.data.log(&format!("unknown weft event {other:?}")),
+            other => self.model.data.log(&format!("unknown weft event {other:?}")),
         }
     }
 
     /// Stop the search going on: its host answers it with what it found so
     /// far ("stopped"), shown unless another was asked since.
     pub(crate) fn grep_stop(&mut self) {
-        if let Some((host, _)) = self.side.grep_on.clone() {
-            self.request(&host, json!({"op": "grep_stop", "job": self.side.grep_job}), Pending::GrepStop);
+        if let Some((host, _)) = self.win.side.grep_on.clone() {
+            self.request(&host, Op::GrepStop { job: self.win.side.grep_job }, Pending::GrepStop);
         }
     }
 
+    /// An agent's answer, handled in the window that asked; that window
+    /// closed: what it brings for all is kept, what was only for its view
+    /// is not (docs/architecture.md 0.3).
     fn handle_response(&mut self, host: &str, r: Value) {
         let Some(id) = r.get("id").and_then(|v| v.as_u64()) else { return };
-        let Some(pending) = self.pending.remove(&(host.to_string(), id)) else { return };
+        let Some(crate::model::Request { origin, what }) = self.model.pending.remove(&(host.to_string(), id)) else { return };
+        if self.has_window(origin.win) {
+            self.in_window(origin.win, |a| a.on_reply(host, what, r));
+        } else if !what.for_window_only() {
+            self.on_reply(host, what, r);
+        }
+    }
+
+    /// An answer to request `pending`, in App's window (the one that asked).
+    fn on_reply(&mut self, host: &str, pending: Pending, r: Value) {
         let ok = r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         let err = r.get("error").and_then(|v| v.as_str()).unwrap_or("error").to_string();
         match pending {
             Pending::Xfer { t, step } => self.on_transfer(t, step, ok, &r, err),
             Pending::WidgetFiles { pane, id } => {
                 if !ok {
-                    self.data.log(&format!("pane {pane} [{host}]: wls: {err}"));
+                    self.model.data.log(&format!("pane {pane} [{host}]: wls: {err}"));
                     return;
                 }
                 let entries = widget_entries(&r);
-                if let Some(w) = self.panes.get_mut(&pane).and_then(|p| p.widgets.iter_mut().find(|w| w.id == id)) {
+                if let Some(w) = self.model.panes.get_mut(&pane).and_then(|p| p.widgets.iter_mut().find(|w| w.id == id)) {
                     w.kind = WidgetKind::Files { dir: r["path"].as_str().unwrap_or("").into(), entries };
                 }
             }
@@ -4307,14 +4184,14 @@ impl App {
             Pending::GitStashThen { top, hash, pop } => self.on_git_stash_then(host, top, hash, pop, ok, &r),
             p @ (Pending::GitRoot { .. } | Pending::GitStatus { .. } | Pending::GitDone { .. } | Pending::GitUnderway { .. } | Pending::GitUnderwayApply { .. }) => self.on_git(host, p, ok, &r, err),
             Pending::SerialPorts { host } => {
-                if let Some(d) = self.serial_dialog.as_mut().filter(|d| d.host == host) {
+                if let Some(d) = self.win.serial_dialog.as_mut().filter(|d| d.host == host) {
                     d.ports = Some(if ok { Ok(crate::serial_ui::parse_ports(&r)) } else { Err(err) });
                 }
             }
             Pending::List { path } => {
-                self.inflight.remove(&(host.to_string(), path.clone()));
+                self.model.inflight.remove(&(host.to_string(), path.clone()));
                 if !ok {
-                    self.dir_cache.insert((host.into(), path), DirListing { entries: Vec::new(), at: Instant::now(), error: Some(err) });
+                    self.model.dir_cache.insert((host.into(), path), DirListing { entries: Vec::new(), at: Instant::now(), error: Some(err) });
                     return;
                 }
                 let mut entries: Vec<DirEntry> = r["entries"]
@@ -4331,10 +4208,10 @@ impl App {
                     })
                     .unwrap_or_default();
                 entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-                self.dir_cache.insert((host.into(), path), DirListing { entries, at: Instant::now(), error: None });
+                self.model.dir_cache.insert((host.into(), path), DirListing { entries, at: Instant::now(), error: None });
             }
             Pending::EditorStat { path, generation } => {
-                let Some(f) = self.editor.files.iter_mut().find(|f| f.host == host && f.path == path) else { return };
+                let Some(f) = self.model.docs.find(host, |p| p == path).map(|id| &mut self.model.docs[id]) else { return };
                 // Asked before a read or a save of its own: not about it.
                 if !ok || generation != f.disk_gen || f.loading || f.saving {
                     return;
@@ -4349,8 +4226,8 @@ impl App {
                 };
             }
             Pending::Open { path, line } => {
-                let Some(i) = self.editor.files.iter().position(|f| f.host == host && f.path == path) else { return };
-                let f = &mut self.editor.files[i];
+                let Some(id) = self.model.docs.find(host, |p| p == path) else { return };
+                let f = &mut self.model.docs[id];
                 f.loading = false;
                 f.outdated = None;
                 f.disk_gen += 1;
@@ -4358,10 +4235,9 @@ impl App {
                 let is_dir = r.get("is_dir").and_then(|v| v.as_bool()).unwrap_or(false);
                 if !ok || is_dir {
                     if is_dir {
-                        self.editor.files.remove(i);
-                        self.editor.active = self.editor.active.min(self.editor.files.len().saturating_sub(1));
-                        self.settings.sidebar = true;
-                        self.side.tab = SideTab::Files;
+                        self.close_doc(id);
+                        self.win.state.sidebar = true;
+                        self.win.side.tab = SideTab::Files;
                         self.set_root(host, &path);
                     } else {
                         f.error = Some(err);
@@ -4382,16 +4258,18 @@ impl App {
                     f.text = format!("binary file, {} bytes — not editable", r["size"].as_u64().unwrap_or(0));
                 }
                 if line > 0 {
-                    f.goto = Some(line);
+                    for t in self.win.editor.tabs.iter_mut().filter(|t| t.doc == id) {
+                        t.goto = Some(line);
+                    }
                 }
             }
             Pending::Save { path } => {
                 // settings.json saved in the editor: applied at once (the
                 // timed save reads it first).
-                if ok && host == "local" && path.replace('\\', "/") == self.data.path("settings.json").display().to_string().replace('\\', "/") {
-                    self.prefs_checked = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or(self.prefs_checked);
+                if ok && host == "local" && path.replace('\\', "/") == self.model.data.path("settings.json").display().to_string().replace('\\', "/") {
+                    self.model.prefs_checked = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or(self.model.prefs_checked);
                 }
-                let Some(f) = self.editor.files.iter_mut().find(|f| f.host == host && f.path == path) else { return };
+                let Some(f) = self.model.docs.find(host, |p| p == path).map(|id| &mut self.model.docs[id]) else { return };
                 f.saving = false;
                 if !ok {
                     self.toast(format!("save failed: {err}"), ToastKind::Error);
@@ -4414,7 +4292,7 @@ impl App {
                 }
             }
             Pending::Complete { pane } => {
-                let Some(p) = self.panes.get_mut(&pane) else { return };
+                let Some(p) = self.model.panes.get_mut(&pane) else { return };
                 let Some(c) = p.composer.as_mut() else { return };
                 c.pending = false;
                 if ok {
@@ -4426,31 +4304,31 @@ impl App {
             Pending::Procs => {
                 // A late answer from the host shown before: its pids are
                 // not this host's (Kill would end the wrong process).
-                if host != self.side.procs_host {
+                if host != self.win.side.procs_host {
                     return;
                 }
-                self.side.procs_at = Some(Instant::now());
-                self.side.procs = Some(if ok { Ok(r["procs"].as_array().cloned().unwrap_or_default()) } else { Err(err) });
+                self.win.side.procs_at = Some(Instant::now());
+                self.win.side.procs = Some(if ok { Ok(r["procs"].as_array().cloned().unwrap_or_default()) } else { Err(err) });
             }
             Pending::Sys => {
                 if ok {
-                    self.sys.insert(host.into(), r);
+                    self.model.sys.insert(host.into(), r);
                 }
             }
             Pending::GrepStop => {}
             Pending::Grep(job) => {
-                if job != self.side.grep_job {
+                if job != self.win.side.grep_job {
                     return;
                 }
-                self.side.grep_busy = false;
-                self.side.grep_on = None;
+                self.win.side.grep_busy = false;
+                self.win.side.grep_on = None;
                 if ok {
                     // Every line a host found is matched here again, by
                     // weft's own matcher: a host's rg, grep or Python only
                     // narrows them down (glob and fuzzy: lines that may
                     // match; text and regex: its own reading of them).
                     let mut r = r;
-                    if let (Some(m), Some(hits)) = (self.side.grep_matcher.clone(), r["hits"].as_array_mut()) {
+                    if let (Some(m), Some(hits)) = (self.win.side.grep_matcher.clone(), r["hits"].as_array_mut()) {
                         // A line as long as a host cuts it may go on past what
                         // came: kept (its end can't be told).
                         let cut = if m.exact_on_grep() { 4000 } else { 400 };
@@ -4465,7 +4343,7 @@ impl App {
                         }
                     }
                     // Each line's marks, found once (not at every frame).
-                    if let (Some(m), Some(hits)) = (self.side.grep_matcher.clone(), r["hits"].as_array_mut()) {
+                    if let (Some(m), Some(hits)) = (self.win.side.grep_matcher.clone(), r["hits"].as_array_mut()) {
                         for h in hits.iter_mut() {
                             let t = h[2].as_str().unwrap_or("");
                             let t = t.strip_suffix('\r').unwrap_or(t);
@@ -4475,28 +4353,28 @@ impl App {
                             }
                         }
                     }
-                    self.side.grep = Some(r);
+                    self.win.side.grep = Some(r);
                 } else {
                     self.toast(format!("search failed: {err}"), ToastKind::Error);
                 }
             }
             Pending::Tree { root, shown } => {
-                self.find_inflight.remove(&(host.to_string(), root.clone()));
+                self.model.find_inflight.remove(&(host.to_string(), root.clone()));
                 if ok {
                     let mut entries: Vec<(String, bool)> = r["entries"]
                         .as_array()
                         .map(|a| a.iter().filter_map(|e| Some((e[0].as_str()?.to_string(), e[1].as_bool().unwrap_or(false)))).collect())
                         .unwrap_or_default();
                     entries.sort();
-                    let generation = self.find_index.values().map(|i| i.generation).max().unwrap_or(0) + 1;
+                    let generation = self.model.find_index.values().map(|i| i.generation).max().unwrap_or(0) + 1;
                     let truncated = r["truncated"].as_bool().unwrap_or(false);
-                    self.find_index.insert((host.to_string(), root), FindIndex { entries, truncated, at: Instant::now(), generation, shown });
+                    self.model.find_index.insert((host.to_string(), root), FindIndex { entries, truncated, at: Instant::now(), generation, shown });
                 } else {
                     self.toast(format!("file filter: {err}"), ToastKind::Error);
                 }
             }
             Pending::Cwd { pane } => {
-                if let (true, Some(cwd), Some(p)) = (ok, r["cwd"].as_str(), self.panes.get_mut(&pane)) {
+                if let (true, Some(cwd), Some(p)) = (ok, r["cwd"].as_str(), self.model.panes.get_mut(&pane)) {
                     p.term.set_cwd_from_process(cwd.to_string());
                     let events = std::mem::take(&mut p.term.events);
                     for e in events {
@@ -4511,7 +4389,7 @@ impl App {
                         self.file_renamed(host, &from, &to);
                     }
                     for dir in refresh {
-                        self.inflight.remove(&(host.to_string(), dir.clone()));
+                        self.model.inflight.remove(&(host.to_string(), dir.clone()));
                         self.list_dir(host, &dir);
                     }
                 } else {
@@ -4521,7 +4399,7 @@ impl App {
             Pending::Kill => {
                 if ok {
                     self.toast(format!("signal sent to {}", r["pid"]), ToastKind::Ok);
-                    self.actions.push(Action::Procs);
+                    self.win.actions.push(Action::Procs);
                 } else {
                     self.toast(format!("kill failed: {err}"), ToastKind::Error);
                 }
@@ -4531,11 +4409,11 @@ impl App {
 
     /// Start path completion for the composer of `pane_id` (Tab).
     pub fn start_completion(&mut self, pane_id: usize) {
-        let Some(p) = self.panes.get(&pane_id) else { return };
+        let Some(p) = self.model.panes.get(&pane_id) else { return };
         let host = p.host.clone();
         let cwd = p.term.cwd.clone().or(p.initial_cwd.clone());
-        let home = self.conns.get(&host).and_then(|c| c.home());
-        let Some(c) = self.panes.get_mut(&pane_id).and_then(|p| p.composer.as_mut()) else { return };
+        let home = self.model.conns.get(&host).and_then(|c| c.home());
+        let Some(c) = self.model.panes.get_mut(&pane_id).and_then(|p| p.composer.as_mut()) else { return };
         if !c.cands.is_empty() {
             // Cycle through the current candidates.
             c.cand_idx = if c.cand_idx >= c.cands.len() { 0 } else { (c.cand_idx + 1) % c.cands.len() };
@@ -4567,9 +4445,9 @@ impl App {
         // Prefer the local cache of the remote directory: no round trip at all.
         let key = (host.clone(), resolved.trim_end_matches('/').to_string());
         let key = if key.1.is_empty() { (host.clone(), "/".to_string()) } else { key };
-        if let Some(l) = self.dir_cache.get(&key).filter(|l| l.at.elapsed() < Duration::from_secs(15)) {
+        if let Some(l) = self.model.dir_cache.get(&key).filter(|l| l.at.elapsed() < Duration::from_secs(15)) {
             let names: Vec<String> = l.entries.iter().map(|e| if e.dir { format!("{}/", e.name) } else { e.name.clone() }).collect();
-            let c = self.panes.get_mut(&pane_id).and_then(|p| p.composer.as_mut()).unwrap();
+            let c = self.model.panes.get_mut(&pane_id).and_then(|p| p.composer.as_mut()).unwrap();
             let pre = c.text[c.token_start..].to_string();
             c.cands = names.into_iter().filter(|n| n.starts_with(&pre)).collect();
             c.cand_idx = usize::MAX;
@@ -4578,18 +4456,18 @@ impl App {
             return;
         }
         let pre = {
-            let c = self.panes.get_mut(&pane_id).and_then(|p| p.composer.as_mut()).unwrap();
+            let c = self.model.panes.get_mut(&pane_id).and_then(|p| p.composer.as_mut()).unwrap();
             c.text[c.token_start..].to_string()
         };
-        self.request(&host, json!({"op": "complete", "dir": key.1, "prefix": pre}), Pending::Complete { pane: pane_id });
+        self.request(&host, Op::Complete { dir: key.1.clone(), prefix: pre }, Pending::Complete { pane: pane_id });
     }
 
     pub fn apply_actions(&mut self) {
-        let actions = std::mem::take(&mut self.actions);
+        let actions = std::mem::take(&mut self.win.actions);
         for a in actions {
             match a {
                 Action::Send(id, b) => {
-                    if let Some(p) = self.panes.get_mut(&id) {
+                    if let Some(p) = self.model.panes.get_mut(&id) {
                         p.send(&b);
                     }
                 }
@@ -4598,31 +4476,31 @@ impl App {
                 Action::Type(id, t) => self.paste_into(id, &t),
                 Action::Copy(t) => {
                     let n = t.chars().count();
-                    self.ctx.copy_text(t);
+                    self.model.ctx.copy_text(t);
                     self.toast(format!("copied {n} chars"), ToastKind::Ok);
                 }
                 Action::Note(t) => self.toast(t, ToastKind::Info),
                 Action::Hint(name, t) => {
-                    if self.hinted.insert(name) {
+                    if self.model.hinted.insert(name) {
                         self.toast(t, ToastKind::Info);
                     }
                 }
-                Action::OpenUrl(u) => self.ctx.open_url(egui::OpenUrl::new_tab(u)),
+                Action::OpenUrl(u) => self.model.ctx.open_url(egui::OpenUrl::new_tab(u)),
                 Action::OpenFile(h, p, l) => self.open_file(&h, &p, l),
                 Action::Blame(h, p) => self.open_blame(&h, &p),
                 Action::OpenScratch(t, s) => self.open_scratch(&t, s),
                 Action::ListDir(h, p) => self.list_dir(&h, &p),
                 Action::SetRoot(h, p) => {
-                    self.settings.sidebar = true;
-                    self.side.tab = SideTab::Files;
+                    self.win.state.sidebar = true;
+                    self.win.side.tab = SideTab::Files;
                     self.set_root(&h, &p);
                 }
                 Action::Focus(id) => {
                     self.focus_pane(id);
-                    self.focus_term = true;
+                    self.win.focus_term = true;
                 }
                 Action::ToggleFold(id, bid) => {
-                    if let Some(p) = self.panes.get_mut(&id) {
+                    if let Some(p) = self.model.panes.get_mut(&id) {
                         let before = crate::ui_term::visual_rows(&p.term).len();
                         if let Some(b) = p.term.blocks.iter_mut().find(|b| b.id == bid) {
                             b.folded = !b.folded;
@@ -4638,7 +4516,7 @@ impl App {
                     }
                 }
                 Action::ComposerOpen(id, text) => {
-                    if let Some(p) = self.panes.get_mut(&id) {
+                    if let Some(p) = self.model.panes.get_mut(&id) {
                         p.composer = Some(Composer::new(text));
                     }
                 }
@@ -4650,7 +4528,7 @@ impl App {
                 Action::SerialLog(host) => self.open_serial_log(Some(&host)),
                 Action::ClosePane(id) => self.ask_close_panes(vec![id]),
                 Action::Restart(id) => {
-                    if let Some(mut p) = self.panes.remove(&id) {
+                    if let Some(mut p) = self.model.panes.remove(&id) {
                         p.initial_cwd = p.term.cwd.clone().or(p.initial_cwd.clone());
                         // The old one let go first: a serial port opens once
                         // at a time (Windows refused it, its own tab still
@@ -4663,18 +4541,18 @@ impl App {
                             std::thread::sleep(std::time::Duration::from_millis(250));
                         }
                         self.start_pty(&mut p);
-                        self.panes.insert(id, p);
+                        self.model.panes.insert(id, p);
                     }
                 }
                 Action::Grep => {
-                    let Some((host, root)) = self.side.root.clone() else { continue };
-                    if self.side.grep_q.is_empty() {
+                    let Some((host, root)) = self.win.side.root.clone() else { continue };
+                    if self.win.side.grep_q.is_empty() {
                         continue;
                     }
                     // The host's grep is asked for the lines that may match;
                     // the matcher decides (crate::find), as everywhere.
-                    let mode = self.side.grep_mode;
-                    let m = match crate::find::Matcher::build(mode, &self.side.grep_q, crate::find::Target::Line, Some(!self.side.grep_icase)) {
+                    let mode = self.win.side.grep_mode;
+                    let m = match crate::find::Matcher::build(mode, &self.win.side.grep_q, crate::find::Target::Line, Some(!self.win.side.grep_icase)) {
                         Ok(m) => m,
                         Err(e) => {
                             self.toast(format!("search: {e}"), ToastKind::Error);
@@ -4682,33 +4560,42 @@ impl App {
                         }
                     };
                     self.grep_stop();
-                    self.side.grep_job += 1;
-                    self.side.grep_on = Some((host.clone(), Instant::now()));
-                    self.side.grep_busy = true;
-                    self.side.grep = None;
-                    self.side.grep_ran = Some((mode, self.side.grep_q.clone(), self.side.grep_icase));
+                    self.win.side.grep_job = self.next_grep_job();
+                    self.win.side.grep_on = Some((host.clone(), Instant::now()));
+                    self.win.side.grep_busy = true;
+                    self.win.side.grep = None;
+                    self.win.side.grep_ran = Some((mode, self.win.side.grep_q.clone(), self.win.side.grep_icase));
                     let (pattern, regex, icase) = m.grep();
                     // Glob and fuzzy: a remote grep returns more lines, and
                     // whole ones, for weft to decide (this PC's decides itself:
                     // "match").
                     let wide = m.exact_on_grep();
-                    let req = json!({"op": "grep", "job": self.side.grep_job, "pattern": pattern, "path": root,
-                                     "icase": icase, "regex": regex, "hidden": self.side.grep_hidden, "ignored": self.side.grep_ignored,
-                                     "limit": GREP_SHOWN, "scan": if wide { GREP_SCAN } else { GREP_SHOWN }, "line_max": if wide { 4000 } else { 400 },
-                                     "match": {"mode": mode, "query": self.side.grep_q, "case": !self.side.grep_icase}});
-                    self.side.grep_matcher = Some(std::sync::Arc::new(m));
-                    self.request(&host, req, Pending::Grep(self.side.grep_job));
+                    let req = Op::Grep {
+                        job: self.win.side.grep_job,
+                        pattern,
+                        path: root.clone(),
+                        icase,
+                        regex,
+                        hidden: self.win.side.grep_hidden,
+                        ignored: self.win.side.grep_ignored,
+                        limit: GREP_SHOWN,
+                        scan: if wide { GREP_SCAN } else { GREP_SHOWN },
+                        line_max: if wide { 4000 } else { 400 },
+                        matching: weft_core::agent::GrepMatch { mode, query: self.win.side.grep_q.clone(), case: !self.win.side.grep_icase },
+                    };
+                    self.win.side.grep_matcher = Some(std::sync::Arc::new(m));
+                    self.request(&host, req, Pending::Grep(self.win.side.grep_job));
                 }
                 Action::GrepStop => self.grep_stop(),
                 Action::Procs => {
                     let host = self.active_host();
-                    self.side.procs_host = host.clone();
-                    self.side.procs_at = Some(Instant::now());
-                    self.request(&host, json!({"op": "procs"}), Pending::Procs);
+                    self.win.side.procs_host = host.clone();
+                    self.win.side.procs_at = Some(Instant::now());
+                    self.request(&host, Op::Procs, Pending::Procs);
                 }
                 Action::Kill(pid, sig) => {
-                    let host = self.side.procs_host.clone();
-                    self.request(&host, json!({"op": "kill", "pid": pid, "sig": sig}), Pending::Kill);
+                    let host = self.win.side.procs_host.clone();
+                    self.request(&host, Op::Kill { pid, sig }, Pending::Kill);
                 }
                 Action::Save(i) => self.save_file(i, false),
                 Action::NewMemo => self.new_memo(),
@@ -4913,14 +4800,94 @@ mod tests {
     fn a_process_list_from_another_host_is_dropped() {
         let mut h = crate::testkit::Harness::new(json!({}));
         let row = json!([4242, 1, "root", 0.0, 0.1, "00:01", "sshd"]);
-        h.app.side.procs_host = "local".into();
-        h.app.side.procs = None;
-        h.app.pending.insert(("elsewhere".into(), 7), Pending::Procs);
+        h.app.win.side.procs_host = "local".into();
+        h.app.win.side.procs = None;
+        h.app.model.pending.insert(("elsewhere".into(), 7), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Procs });
         h.app.handle_response("elsewhere", json!({"id": 7, "ok": true, "procs": [row.clone()]}));
-        assert!(h.app.side.procs.is_none(), "another host's list is not shown");
-        h.app.pending.insert(("local".into(), 8), Pending::Procs);
+        assert!(h.app.win.side.procs.is_none(), "another host's list is not shown");
+        h.app.model.pending.insert(("local".into(), 8), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Procs });
         h.app.handle_response("local", json!({"id": 8, "ok": true, "procs": [row]}));
-        assert_eq!(h.app.side.procs.as_ref().and_then(|p| p.as_ref().ok()).map(|p| p.len()), Some(1));
+        assert_eq!(h.app.win.side.procs.as_ref().and_then(|p| p.as_ref().ok()).map(|p| p.len()), Some(1));
+    }
+
+    /// An answer goes to the window that asked, whichever is App's now; that
+    /// window closed: a file's save is still kept, a process list for its
+    /// panel is dropped (docs/architecture.md 0.3).
+    #[test]
+    fn an_answer_goes_to_the_window_that_asked() {
+        use crate::model::{Origin, Request};
+        let mut h = crate::testkit::Harness::new(json!({}));
+        h.app.open_window();
+        let other = h.app.others[0].win_no;
+        let row = json!([4242, 1, "root", 0.0, 0.1, "00:01", "sshd"]);
+        (h.app.win.side.procs_host, h.app.win.side.procs) = ("local".into(), None);
+        (h.app.others[0].side.procs_host, h.app.others[0].side.procs) = ("local".into(), None);
+        h.app.model.pending.insert(("local".into(), 31), Request { origin: Origin { win: other }, what: Pending::Procs });
+        h.app.handle_response("local", json!({"id": 31, "ok": true, "procs": [row.clone()]}));
+        assert!(h.app.win.side.procs.is_none(), "not in the window drawn now");
+        assert!(h.app.others[0].side.procs.is_some(), "in the window that asked");
+        // Asked in a window closed since: its panel's list is dropped.
+        h.app.others[0].side.procs = None;
+        h.app.model.pending.insert(("local".into(), 32), Request { origin: Origin { win: 99 }, what: Pending::Procs });
+        h.app.handle_response("local", json!({"id": 32, "ok": true, "procs": [row]}));
+        assert!(h.app.win.side.procs.is_none() && h.app.others[0].side.procs.is_none());
+        // ...a file's save is not: the document is saved.
+        h.app.open_scratch("x", "one".into());
+        let i = h.app.win.editor.tabs.len() - 1;
+        let f = h.app.tab_doc_mut(i).unwrap();
+        (f.host, f.path, f.scratch, f.dirty, f.saving, f.saving_of) = ("local".into(), "/d/a.txt".into(), false, true, true, Some(text_hash("one")));
+        h.app.model.pending.insert(("local".into(), 33), Request { origin: Origin { win: 99 }, what: Pending::Save { path: "/d/a.txt".into() } });
+        h.app.handle_response("local", json!({"id": 33, "ok": true, "mtime": 5.0}));
+        let f = h.app.tab_doc(i).unwrap();
+        assert!(!f.dirty && !f.saving && f.mtime == Some(5.0));
+        // ...nor the names a file filter indexes (every window's, and
+        // waited on by any window filtering that folder).
+        h.app.model.find_inflight.insert(("local".into(), "/d".into()));
+        h.app.model.pending.insert(("local".into(), 34), Request { origin: Origin { win: 99 }, what: Pending::Tree { root: "/d".into(), shown: (false, false) } });
+        h.app.handle_response("local", json!({"id": 34, "ok": true, "entries": [["a.txt", false]]}));
+        assert!(h.app.model.find_inflight.is_empty() && h.app.model.find_index.contains_key(&("local".to_string(), "/d".to_string())));
+    }
+
+    /// What a window keeps between frames is its own: its egui ids differ
+    /// from another's, its tab bar's state is in it (not egui's memory,
+    /// which is every window's), and searches are numbered across windows.
+    #[test]
+    fn a_windows_own_state_is_its_own() {
+        let mut h = crate::testkit::Harness::new(json!({}));
+        h.app.open_window();
+        assert_ne!(h.app.win.id("tab-list"), h.app.others[0].id("tab-list"));
+        h.app.others[0].tabbar.drag = Some(0);
+        h.app.others[0].tabbar.list_query = "abc".into();
+        h.frame(Vec::new());
+        assert!(h.app.win.tabbar.drag.is_none() && h.app.win.tabbar.list_query.is_empty());
+        let a = h.app.next_grep_job();
+        let b = h.app.with_win(0, |a| a.next_grep_job());
+        assert_ne!(a, b);
+    }
+
+    /// An app-wide notice shows in the window last focused; a terminal's in
+    /// the window it is in, whichever window is App's now
+    /// (docs/architecture.md 0.4).
+    #[test]
+    fn notices_go_to_their_window() {
+        let mut h = crate::testkit::Harness::new(json!({}));
+        h.app.open_window();
+        let other = h.app.others[0].win_no;
+        let shown = |w: &crate::window::WindowView, s: &str| w.toasts.iter().any(|t| t.text == s);
+        h.app.model.focused_win = other;
+        h.app.notify("app-wide", ToastKind::Info);
+        assert!(shown(&h.app.others[0], "app-wide") && !shown(&h.app.win, "app-wide"));
+        h.app.model.focused_win = 0;
+        h.app.notify("again", ToastKind::Info);
+        assert!(shown(&h.app.win, "again"));
+        let mut ids = Vec::new();
+        h.app.others[0].tabs[0].root.leaves(&mut ids);
+        h.app.pane_toast(ids[0], "its terminal", ToastKind::Info);
+        assert!(shown(&h.app.others[0], "its terminal") && !shown(&h.app.win, "its terminal"));
+        // A window closed since: the focused one is gone, App's shows it.
+        h.app.model.focused_win = 99;
+        h.app.notify("orphan", ToastKind::Info);
+        assert!(shown(&h.app.win, "orphan"));
     }
 
     /// Typed on while a save was on its way: when the answer comes the file
@@ -4931,27 +4898,27 @@ mod tests {
         let mut h = crate::testkit::Harness::new(json!({}));
         let open = |h: &mut crate::testkit::Harness, path: &str, text: &str| {
             h.app.open_scratch("x", text.into());
-            let f = h.app.editor.files.last_mut().unwrap();
+            let f = h.app.tab_doc_mut(h.app.win.editor.tabs.len() - 1).unwrap();
             (f.host, f.path, f.scratch, f.dirty) = ("local".into(), path.into(), false, true);
-            h.app.editor.files.len() - 1
+            h.app.win.editor.tabs.len() - 1
         };
         // Saved, then typed on before the answer.
         let i = open(&mut h, "/d/a.txt", "one");
-        h.app.editor.files[i].saving = true;
-        h.app.editor.files[i].saving_of = Some(text_hash("one"));
-        h.app.editor.files[i].text.push_str(" two");
-        h.app.pending.insert(("local".into(), 21), Pending::Save { path: "/d/a.txt".into() });
+        h.app.model.docs[h.app.win.editor.tabs[i].doc].saving = true;
+        h.app.model.docs[h.app.win.editor.tabs[i].doc].saving_of = Some(text_hash("one"));
+        h.app.model.docs[h.app.win.editor.tabs[i].doc].text.push_str(" two");
+        h.app.model.pending.insert(("local".into(), 21), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/a.txt".into() } });
         h.app.handle_response("local", json!({"id": 21, "ok": true, "mtime": 7.0}));
-        let f = &h.app.editor.files[i];
+        let f = h.app.tab_doc(i).unwrap();
         assert!(f.dirty && !f.saving && f.saved_at.is_none(), "still unsaved, and not marked saved");
         assert_eq!(f.mtime, Some(7.0), "the file on disk is the one that was written");
         // Saved and left alone: clean.
         let j = open(&mut h, "/d/b.txt", "same");
-        h.app.editor.files[j].saving = true;
-        h.app.editor.files[j].saving_of = Some(text_hash("same"));
-        h.app.pending.insert(("local".into(), 22), Pending::Save { path: "/d/b.txt".into() });
+        h.app.model.docs[h.app.win.editor.tabs[j].doc].saving = true;
+        h.app.model.docs[h.app.win.editor.tabs[j].doc].saving_of = Some(text_hash("same"));
+        h.app.model.pending.insert(("local".into(), 22), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/b.txt".into() } });
         h.app.handle_response("local", json!({"id": 22, "ok": true, "mtime": 8.0}));
-        let f = &h.app.editor.files[j];
+        let f = h.app.tab_doc(j).unwrap();
         assert!(!f.dirty && f.saved_at.is_some());
     }
 
@@ -4962,20 +4929,20 @@ mod tests {
     fn what_waited_for_a_dead_agent_fails() {
         let mut h = crate::testkit::Harness::new(json!({}));
         // The harness's host "t" has an agent that exits at once.
-        assert!(h.wait_for(20.0, |h| matches!(h.app.conns.get("t").map(|c| &c.status), Some(ConnStatus::Failed(_)))), "the agent is gone");
+        assert!(h.wait_for(20.0, |h| matches!(h.app.model.conns.get("t").map(|c| &c.status), Some(ConnStatus::Failed(_)))), "the agent is gone");
         h.app.open_scratch("x", "text".into());
-        let f = h.app.editor.files.last_mut().unwrap();
+        let f = h.app.tab_doc_mut(h.app.win.editor.tabs.len() - 1).unwrap();
         (f.host, f.path, f.scratch, f.saving, f.dirty) = ("t".into(), "/d/a.txt".into(), false, true, true);
-        h.app.pending.insert(("t".into(), 9001), Pending::Save { path: "/d/a.txt".into() });
+        h.app.model.pending.insert(("t".into(), 9001), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/a.txt".into() } });
         h.frames(3);
-        let f = h.app.editor.files.last().unwrap();
+        let f = h.app.tab_doc(h.app.win.editor.tabs.len() - 1).unwrap();
         assert!(!f.saving && f.dirty, "the save failed: not saving any more, still unsaved");
-        assert!(!h.app.pending.contains_key(&("t".to_string(), 9001)));
-        assert!(h.app.toasts.iter().any(|t| t.text.contains("save failed")), "and it is said");
+        assert!(!h.app.model.pending.contains_key(&("t".to_string(), 9001)));
+        assert!(h.app.win.toasts.iter().any(|t| t.text.contains("save failed")), "and it is said");
         // A request made now is answered too.
-        h.app.save_file(h.app.editor.files.len() - 1, false);
+        h.app.save_file(h.app.win.editor.tabs.len() - 1, false);
         h.frames(3);
-        assert!(!h.app.editor.files.last().unwrap().saving);
+        assert!(!h.app.model.docs[h.app.win.editor.tabs.last().unwrap().doc].saving);
     }
 
     /// The network went away a while (a VPN dropped): the agent ended and
@@ -4990,14 +4957,14 @@ mod tests {
         let shell = "import sys, time\nsys.stdout.write('\\x1b]133;A\\x07$ \\x1b]133;B\\x07')\nsys.stdout.flush()\ntime.sleep(120)\n";
         let mut h = crate::testkit::Harness::new(json!({"profiles": [{"name": "v", "kind": "custom", "pty": [py, "-c", shell], "agent": [py, "-c", agent]}], "session": [{"t": "Pane", "host": "v", "cwd": null}]}));
         let count = || std::fs::read_to_string(&runs).map(|s| s.len()).unwrap_or(0);
-        let failed = |h: &crate::testkit::Harness| matches!(h.app.conns.get("v").map(|c| &c.status), Some(ConnStatus::Failed(_)));
-        assert!(h.wait_for(30.0, |h| failed(h) && h.app.panes.values().any(|p| p.seen.1)), "the agent ended, the terminal got in");
+        let failed = |h: &crate::testkit::Harness| matches!(h.app.model.conns.get("v").map(|c| &c.status), Some(ConnStatus::Failed(_)));
+        assert!(h.wait_for(30.0, |h| failed(h) && h.app.model.panes.values().any(|p| p.seen.1)), "the agent ended, the terminal got in");
         h.frames(10);
         let before = count();
         assert!(before >= 1 && failed(&h));
         let id = h.app.active_pane_id().unwrap();
         for n in 1..=2 {
-            h.app.actions.push(Action::Restart(id));
+            h.app.win.actions.push(Action::Restart(id));
             assert!(h.wait_for(30.0, |h| count() > before + n - 1 && failed(h)), "start {n}: the agent tried again ({} runs)", count());
         }
         let _ = std::fs::remove_file(&runs);
@@ -5010,18 +4977,18 @@ mod tests {
     fn a_save_finds_its_file_after_a_rename() {
         let mut h = crate::testkit::Harness::new(json!({}));
         h.app.open_scratch("x", "text".into());
-        let f = h.app.editor.files.last_mut().unwrap();
+        let f = h.app.tab_doc_mut(h.app.win.editor.tabs.len() - 1).unwrap();
         (f.host, f.path, f.scratch, f.saving, f.dirty) = ("local".into(), "/d/old.txt".into(), false, true, true);
-        h.app.pending.insert(("local".into(), 9), Pending::Save { path: "/d/old.txt".into() });
+        h.app.model.pending.insert(("local".into(), 9), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/old.txt".into() } });
         h.app.file_renamed("local", "/d/old.txt", "/d/new.txt");
         h.app.handle_response("local", json!({"id": 9, "ok": true, "mtime": 5.0}));
-        let f = h.app.editor.files.last().unwrap();
+        let f = h.app.tab_doc(h.app.win.editor.tabs.len() - 1).unwrap();
         assert_eq!((f.path.as_str(), f.saving, f.dirty), ("/d/new.txt", false, false));
         // A folder renamed: what is under it follows too.
-        h.app.pending.insert(("local".into(), 10), Pending::Save { path: "/d/new.txt".into() });
+        h.app.model.pending.insert(("local".into(), 10), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/new.txt".into() } });
         h.app.file_renamed("local", "/d", "/e");
-        assert_eq!(h.app.editor.files.last().unwrap().path, "/e/new.txt");
-        assert!(matches!(h.app.pending.get(&("local".to_string(), 10)), Some(Pending::Save { path }) if path == "/e/new.txt"));
+        assert_eq!(h.app.model.docs[h.app.win.editor.tabs.last().unwrap().doc].path, "/e/new.txt");
+        assert!(matches!(h.app.model.pending.get(&("local".to_string(), 10)), Some(crate::model::Request { what: Pending::Save { path }, .. }) if path == "/e/new.txt"));
     }
 
     #[test]

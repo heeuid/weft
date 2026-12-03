@@ -15,6 +15,8 @@ mod copymode;
 mod display_test;
 #[cfg(test)]
 mod doccheck;
+#[cfg(test)]
+mod structure;
 mod diffview;
 mod dragout;
 mod help;
@@ -44,6 +46,8 @@ mod ui_panels;
 mod ui_term;
 mod version;
 mod widgets;
+mod model;
+mod window;
 mod x11;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod xdnd;
@@ -133,8 +137,6 @@ struct WeftApp {
     title: String,
     /// For the health line in the log: since when, frames, font atlas fill.
     health: (Instant, u64, f32),
-    /// Flipped to make egui rebuild its fonts (see raw_input_hook).
-    atlas_flip: bool,
 }
 
 impl eframe::App for WeftApp {
@@ -144,35 +146,46 @@ impl eframe::App for WeftApp {
     /// glyphs part way through, and the text drawn after that (weft's
     /// panels; the status bar comes first) shows blank for a frame. Over
     /// hours of varied text (Hangul, icons, sizes) that became a flicker.
-    /// Past half full, rebuild as the next pass starts: egui does so when
-    /// max_texture_side changes, so it is flipped by one.
+    /// Past half of what weft allows, rebuilt as the next pass starts: egui
+    /// does so when the font definitions change, so a name no text uses is
+    /// put in or taken out. (Not by max_texture_side, as before: weft's
+    /// other windows are given the GPU's own, this hook is the main
+    /// window's only, and two sizes rebuilt the atlas at each window drawn,
+    /// the main window's text drawn with the other's: garbled.)
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // The system's drag kept the button's release from the window: said
         // here, else egui would take the button as still held.
-        if std::mem::take(&mut self.app.release_pointer) {
+        if std::mem::take(&mut self.app.model.release_pointer) {
             let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
             // First, before a press of this frame.
             raw.events.insert(0, egui::Event::PointerGone);
             raw.events.insert(0, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: raw.modifiers });
         }
-        // The glyph atlas: 4096 px at 100 % scale, following the scale up
-        // and down (5120 at 125 %, 6144 at 150 %, 8192 from 200 %), since
-        // glyphs grow with it: about 40 000 different Hangul glyphs before a
-        // rebuild at any scale. Never over 8192: egui makes the atlas as wide
-        // as this, and with the GPU's own limit (16384 and more) it grew into
-        // textures of hundreds of MB, reallocated and uploaded whole each time
-        // it doubled. A scale change rebuilds the fonts anyway, so changing
-        // the size with it costs nothing more. Images, PDF pages and diagrams
-        // don't go by this value (media::load_texture): they keep their size.
-        // WEFT_MAX_TEXTURE sets another (to try things).
+        // The glyph atlas: as much as a 4096 px square at 100 % scale,
+        // following the scale up and down (5120 at 125 %, 6144 at 150 %,
+        // 8192 from 200 %), since glyphs grow with it: about 40 000
+        // different Hangul glyphs before a rebuild at any scale. egui makes
+        // the atlas as wide as the GPU allows (16384 and more) and grows it
+        // down to as tall: left to egui alone (rebuilt at 80 % of that) it
+        // grew into textures of hundreds of MB, reallocated and uploaded
+        // whole each time it doubled. Images, PDF pages and diagrams don't
+        // go by this (media::load_texture). WEFT_MAX_TEXTURE sets another
+        // side (to try things).
         let scaled = ((4096.0 * ctx.pixels_per_point() / 1024.0).ceil() as usize * 1024).clamp(4096, 8192);
-        let cap = std::env::var("WEFT_MAX_TEXTURE").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(scaled);
-        let side = raw.max_texture_side.unwrap_or(cap).min(cap).max(1024);
+        let cap = std::env::var("WEFT_MAX_TEXTURE").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(scaled).max(1024);
         let off = std::env::var("WEFT_ATLAS_REBUILD").is_ok_and(|v| v == "off");
-        if !off && !self.first_frame && ctx.fonts(|f| f.font_atlas_fill_ratio()) > 0.5 {
-            self.atlas_flip = !self.atlas_flip;
+        if !off && !self.first_frame {
+            // (The part used: rows filled, the atlas as wide as it is.)
+            let used = ctx.fonts(|f| f.font_atlas_fill_ratio() as f64 * (f.font_image_size()[0] as f64).powi(2));
+            if used > (cap * cap) as f64 / 2.0 {
+                let mut defs = ctx.fonts(|f| f.lock().fonts.definitions().clone());
+                let flip = egui::FontFamily::Name("weft-atlas-rebuild".into());
+                if defs.families.remove(&flip).is_none() {
+                    defs.families.insert(flip, Vec::new());
+                }
+                ctx.set_fonts(defs);
+            }
         }
-        raw.max_texture_side = Some(side - self.atlas_flip as usize);
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -183,7 +196,7 @@ impl eframe::App for WeftApp {
             }
             if since.elapsed() >= Duration::from_secs(5) {
                 let list: Vec<String> = causes.iter().map(|(k, n)| format!("{n}× {k}")).collect();
-                self.app.data.log(&format!("repaint: {frames} frames in 5 s; {}", list.join("; ")));
+                self.app.model.data.log(&format!("repaint: {frames} frames in 5 s; {}", list.join("; ")));
                 *since = Instant::now();
                 *frames = 0;
                 causes.clear();
@@ -196,20 +209,20 @@ impl eframe::App for WeftApp {
             let (since, frames, last_fill) = &mut self.health;
             *frames += 1;
             let fill = ctx.fonts(|f| f.font_atlas_fill_ratio());
-            if *last_fill > 0.5 && fill < *last_fill * 0.5 {
-                // Past 50 % is weft's own rebuild; 80 % and up means egui had to.
-                self.app.data.log(&format!("health: font atlas rebuilt at {:.0}%", *last_fill * 100.0));
+            if *last_fill > 0.01 && fill < *last_fill * 0.5 {
+                // weft's own rebuild (raw_input_hook); 80 % and up means egui had to.
+                self.app.model.data.log(&format!("health: font atlas rebuilt at {:.0}%", *last_fill * 100.0));
             }
             *last_fill = fill;
             let every = std::env::var("WEFT_HEALTH_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
             if since.elapsed() >= Duration::from_secs(every) {
                 let textures = ctx.tex_manager().read().num_allocated();
                 let side = ctx.fonts(|f| f.max_texture_side());
-                let lines: usize = self.app.panes.values().map(|p| p.term.history.len()).sum();
-                self.app.data.log(&format!(
+                let lines: usize = self.app.model.panes.values().map(|p| p.term.history.len()).sum();
+                self.app.model.data.log(&format!(
                     "health: {frames} frames in {every} s, font atlas {:.0}% of {side}px, {textures} textures, {} panes, {lines} scrollback lines",
                     fill * 100.0,
-                    self.app.panes.len()
+                    self.app.model.panes.len()
                 ));
                 *since = Instant::now();
                 *frames = 0;
@@ -221,7 +234,7 @@ impl eframe::App for WeftApp {
             let now = ctx.input(|i| (i.viewport().native_pixels_per_point.unwrap_or(1.0), i.viewport().monitor_size));
             if self.display != Some(now) {
                 let was = self.display.map(|(s, m)| format!("{:.2}x on {}", s, m.map(|m| format!("{:.0}x{:.0}", m.x, m.y)).unwrap_or("?".into()))).unwrap_or("start".into());
-                self.app.data.log(&format!("display: {was} -> {:.2}x on {}", now.0, now.1.map(|m| format!("{:.0}x{:.0}", m.x, m.y)).unwrap_or("?".into())));
+                self.app.model.data.log(&format!("display: {was} -> {:.2}x on {}", now.0, now.1.map(|m| format!("{:.0}x{:.0}", m.x, m.y)).unwrap_or("?".into())));
                 self.display = Some(now);
             }
         }
@@ -229,21 +242,21 @@ impl eframe::App for WeftApp {
         app.frame(ctx);
         // Files dragged out of the window: the system's drag takes them.
         if self.first_frame {
-            app.drag_out_ok = dragout::possible(frame);
+            app.model.drag_out_ok = dragout::possible(frame);
         }
-        if let Some(paths) = app.drag_out.take() {
-            app.data.log(&format!("drag out: {} items", paths.len()));
-            let (host, src) = app.drag_src.take().unwrap_or_default();
+        if let Some(paths) = app.model.drag_out.take() {
+            app.model.data.log(&format!("drag out: {} items", paths.len()));
+            let (host, src) = app.model.drag_src.take().unwrap_or_default();
             match dragout::start(frame, paths.clone()) {
                 Ok(()) => {
-                    app.dragged_out = Some(dragout::Copies::new(host, src, paths));
+                    app.model.dragged_out = Some(dragout::Copies::new(host, src, paths));
                     // The system's drag took the release (Windows: it is over
                     // now; elsewhere it goes on without weft).
-                    app.release_pointer = true;
+                    app.model.release_pointer = true;
                     ctx.request_repaint();
                 }
                 Err(e) => {
-                    app.data.log(&format!("drag out: {e}"));
+                    app.model.data.log(&format!("drag out: {e}"));
                     app.toast(&e, app::ToastKind::Error);
                 }
             }
@@ -257,7 +270,7 @@ impl eframe::App for WeftApp {
         }
         if self.first_frame {
             self.first_frame = false;
-            self.app.data.log(&format!("startup: first frame built at {}", since_start()));
+            self.app.model.data.log(&format!("startup: first frame built at {}", since_start()));
         }
     }
 }
@@ -366,14 +379,14 @@ fn main() -> eframe::Result<()> {
             let mut app = App::new_window(cc.egui_ctx.clone(), wanted, reopening);
             // Started to open a window another weft took meanwhile: not a
             // new empty one, nothing.
-            if reopening && app.window_missed {
-                app.data.log("windows: the window to open was taken by another weft");
+            if reopening && app.model.window_missed {
+                app.model.data.log("windows: the window to open was taken by another weft");
                 drop(app);
                 std::process::exit(0);
             }
             // The other windows that come back: a weft each.
             if let Ok(me) = std::env::current_exe() {
-                for id in std::mem::take(&mut app.windows_to_open) {
+                for id in std::mem::take(&mut app.model.windows_to_open) {
                     let _ = std::process::Command::new(&me).arg("--window").arg(&id).arg("--reopen").spawn();
                 }
             }
@@ -381,11 +394,12 @@ fn main() -> eframe::Result<()> {
             let before_fonts = since_start();
             app.apply_fonts();
             let fonts = format!("{} (from {before_fonts})", since_start());
-            app.data.log(&format!("startup: window+GL {window}, fonts read {fonts}, app+panes {}", since_start()));
-            app.graphics = graphics_info(cc);
-            app.data.log(&format!("graphics: {}", app.graphics));
+            app.model.data.log(&format!("startup: window+GL {window}, fonts read {fonts}, app+panes {}", since_start()));
+            app.model.graphics = graphics_info(cc);
+            app.model.window_icon = Some(std::sync::Arc::new(app_icon()));
+            app.model.data.log(&format!("graphics: {}", app.model.graphics));
             let repaint_debug = std::env::var_os("WEFT_DEBUG_REPAINT").map(|_| (Instant::now(), 0, Default::default()));
-            Ok(Box::new(WeftApp { app, display: None, first_frame: true, repaint_debug, title: String::new(), health: (Instant::now(), 0, 0.0), atlas_flip: false }))
+            Ok(Box::new(WeftApp { app, display: None, first_frame: true, repaint_debug, title: String::new(), health: (Instant::now(), 0, 0.0) }))
         }),
     );
     // wgpu could not make the window (no DirectX 12 / Vulkan / Metal device,

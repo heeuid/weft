@@ -1,9 +1,173 @@
 # weft 구조
 
+## 0. 설계: 상태의 주인과 계층
+
+weft에서 일의 순서는 **견고하고 유연한 구조 → 기능 → 견고한 에러 처리 → 성능**입니다.
+기능은 이 구조 위의 정해진 자리에 붙습니다. 구조가 맞지 않으면 우회 코드를 붙이지
+않습니다. 구조를 먼저 고칩니다. 이 절은 목표 구조이고, 옮기는 순서와 진행 상황은 0.7에
+있습니다.
+
+### 0.1 상태마다 주인은 하나
+
+한 프로세스에 OS 창이 여러 개 있습니다(egui immediate viewport). 상태는 둘 중 하나에만
+속합니다.
+
+| 주인 | 타입 | 무엇 | 개수 |
+|---|---|---|---|
+| 앱 | `AppModel` | 설정(settings.json), 연결, 페인(세션), 문서(파일의 내용·dirty·저장), Git 데이터(저장소 상태·히스토리·refs), LSP 서버, 기록, 히스토리, 메모, 전송, 비밀번호·호스트 키, 요청 목록 | 프로세스에 하나 |
+| 창 | `WindowView` | 창 자리·크기, 레이아웃(state.json의 창 몫), 탭과 분할, 포커스, 패널 보기(Files의 폴더·선택·스크롤, 검색어), 편집기 탭(어느 문서를 어떻게 보는지), Git 보기(커밋 메시지·커서·펼친 곳), LSP 보기(호버·목록), 토스트, 팔레트·메뉴·질문 창, 드래그 중인 것 | 창마다 하나 |
+
+```
+App
+├─ model: AppModel          하나
+├─ win: WindowView          지금 그리는 창
+└─ others: Vec<WindowView>  나머지 창
+```
+
+판단 기준:
+- 두 창이 같은 값을 봐야 하면 앱의 것입니다. 예: 파일의 내용, 저장소 상태, 세션.
+- 창마다 달라도 되는 값은 창의 것입니다. 예: 어디를 보는지, 무엇을 고르고 입력 중인지.
+- 섞인 구조체는 두지 않습니다. 데이터와 보기가 함께 있으면 둘로 나눕니다. 예:
+  `GitData`/`GitView`, `Document`/`EditorTab`, `LspServers`/`LspView`.
+
+필드를 새로 더할 때는 둘 중 어디에 둘지 위 기준으로 정합니다. 기본값은 없습니다.
+`self.model.x`인지 `self.win.x`인지가 코드에 드러납니다.
+
+### 0.1.1 섞인 구조체를 나눈 모양
+
+**편집기.** 파일의 내용은 앱의 것이고, 탭은 창의 것입니다.
+
+| 앱: `model.docs` (`Docs`, `DocId`로 찾음) | 창: `win.editor.tabs` (`EditorTab`) |
+|---|---|
+| `Document`: 호스트, 경로, 글, dirty, 디스크 시각·바뀜, 읽는 중·저장 중, 충돌, 에러, 바이트 | 보는 문서(`doc: DocId`), 갈 줄, 찾기 표시, 렌더/원문(`rich`), 읽기 모드, 이미지·PDF 보기(확대, 텍스처), diff 탭의 diff |
+
+- 같은 파일을 두 창에서 열면 문서는 하나이고 탭이 둘입니다. 한쪽에서 고치면 다른 쪽에도
+  보입니다. 저장도 한 번입니다.
+- 어느 창의 탭도 보지 않는 문서는 앱에서 지워집니다(`drop_unused_docs`). 탭을 닫을 때
+  저장 안 한 내용을 묻는 것은 그 문서를 보는 마지막 탭일 때뿐입니다.
+- 끝낼 때 묻는 저장 안 한 파일은 앱의 모든 문서입니다. 창 하나의 것이 아닙니다.
+- `scratch` 문서(메모 아닌 임시 글, diff 탭의 자리)는 그것을 만든 탭 하나의 것입니다.
+  파일을 열 때 찾는 대상이 아닙니다.
+- diff는 그 탭이 git에 물은 것의 답(보는 방식 포함)이라 탭의 것입니다.
+- 편집기의 egui id(커서, 되돌리기)는 창 번호를 섞어 만듭니다. 두 창이 같은 문서를
+  보아도 커서는 따로입니다.
+
+**Git.** 저장소의 상태는 앱의 것이고, 무엇을 어떻게 보는지는 창의 것입니다.
+
+| 앱: `model.git` (`GitData`) | 창: `win.git` (`GitView`) |
+|---|---|
+| 폴더의 작업 트리(roots, 묻는 중, 에러), 작업 트리 상태(repos), 브랜치·태그·stash 목록(`RefsData`), 커밋 뒤 이어서 할 일(then_add) | 보는 부분(변경/히스토리), 커밋 메시지·amend, 목록 커서·스크롤, 두 번 눌러야 하는 버튼, 이름 짓기 창, 히스토리(`History`), refs 보기(`RefsView`: 검색, 선택, 이름 바꾸기) |
+
+- 히스토리 목록은 그 창의 검색·브랜치 선택에 대한 답이라 창의 것입니다. 두 창이 다른
+  것을 찾으면 다른 목록을 봅니다.
+
+**LSP.** 서버와 서버가 아는 것은 앱의 것이고, 호버와 목록은 창의 것입니다.
+
+| 앱: `model.lsp` (`LspServers`) | 창: `win.lsp` (`LspView`) |
+|---|---|
+| 서버들, 열린 문서와 보낸 글, 진단(diags), 재시작 기록, 에이전트 | 호버, 포인터가 머문 곳, 읽히면 갈 곳, 참조·심볼 목록 |
+
+**설정.** settings.json은 `Settings`(앱), state.json의 창 몫은 `WindowState`(창: 패널 배치,
+레이아웃, 탭과 세션, 열린 파일)입니다.
+
+### 0.2 계층과 의존 방향
+
+```
+weft-core   터미널 에뮬레이션, PTY, 호스트·에이전트 프로토콜(타입 있는 Op/Reply), git·lsp 파싱
+   ↑        UI 없음. egui를 모름
+weft-draw   키, 테마, 아이콘, 마크다운 그리기
+   ↑
+model       AppModel과 그 메서드: 요청 보내기, 응답 반영, 문서 저장, 세션 관리
+   ↑        egui의 그리기 API를 쓰지 않음
+view        WindowView + 그리기 함수: (&AppModel 읽기, &mut WindowView) → 액션
+```
+
+- 아래 계층은 위 계층을 모릅니다.
+- 그리기 코드는 모델을 직접 고치지 않습니다. 액션(`Action`)을 내고, 프레임 끝에 모델
+  메서드가 처리합니다. 이 메서드는 어느 창이 냈는지(`Origin`)를 받습니다.
+- 에이전트 요청은 `weft_core::agent::Op`(타입)로만 만듭니다. UI 코드에 `json!({"op": ..})`가
+  없습니다.
+
+### 0.3 요청과 응답
+
+```
+view → Action → model.request(op, Origin { win, what }) → 연결
+연결 → model.poll() → 응답 → Origin.what의 처리기 → 모델 갱신
+                                  └─ 창에 보일 것(토스트, 목록)은 Origin.win의 창으로
+```
+
+- 모든 요청은 `Origin`을 가집니다. 응답은 요청한 곳으로 갑니다. "지금 App에 들어 있는 창"으로
+  가는 일이 없습니다.
+- 응답이 데이터이면 모델에 반영합니다. 그러면 그 데이터를 보는 모든 창이 다음 프레임에 그것을
+  그립니다. 예: 저장소 상태를 한 번 물으면 모든 창에 보입니다.
+- 요청에는 기한이 있습니다. 응답이 없거나 연결이 끊기면 실패로 끝나고 Origin에 알립니다. 영영
+  기다리는 요청이 없습니다.
+
+코드에서의 모양:
+
+- `model.pending: HashMap<(호스트, id), Request>`, `Request { origin: Origin, what: Pending }`.
+  `Origin { win }`은 요청을 만든 창의 번호입니다. 창 번호를 따로 들고 다니는 표는 없습니다.
+- 응답은 `App::in_window(origin.win, ..)` 안에서 `on_reply`로 처리합니다. 그 창이 지금
+  그리는 창이든, 기다리는 창이든 같습니다.
+- 그 창이 닫혔으면: 데이터 응답(파일 읽기·저장, git 상태, 폴더 목록, 전송…)은 지금 창에서
+  모델에 반영합니다. 그 창의 보기에만 쓰이는 응답(`Pending::for_window_only`: 검색 결과,
+  프로세스 목록, 히스토리, diff, LSP 목록…)은 버립니다.
+- 터미널의 이벤트(알림, cwd, 파일 열기)는 그 페인이 있는 창이 Origin입니다
+  (`App::window_of_pane`). LSP 서버에 물은 것도 `Origin`을 들고 있습니다.
+- 연결이 끊기면 기다리던 요청은 실패로 끝납니다(지금). 시간 기한은 에러 처리 단계에서
+  요청 종류마다 정합니다.
+
+### 0.4 에러가 가는 곳 (구조에서 정하고, 다듬는 것은 에러 처리 단계에서)
+
+- 에러는 그것을 일으킨 동작의 Origin 창에 보입니다. 일반 에러는 토스트, 패널 안 일이면 그
+  패널 안에 표시합니다.
+- 앱 전체의 일은 앱의 알림으로 가서 포커스된 창에 보입니다. 예: 연결 끊김, 설정 파일 오류.
+- 모든 에러는 로그에 그대로 남습니다. 조용히 삼키는 에러가 없습니다.
+
+### 0.5 한 프레임
+
+```
+update()
+├─ model.poll()                 PTY 출력, 응답 → 모델 (창과 무관)
+├─ 창마다 (메인 창, 그 다음 다른 창들 show_viewport_immediate)
+│   ├─ tick(model, win)        토스트 만료, 디스크 변경 확인, 그 창 호스트의 상태
+│   ├─ draw(&model, &mut win)  → 액션
+│   └─ model.apply(actions, Origin(win))
+└─ 닫힌 창 정리, 저장(state.json: 메인 창 자리 + "more"에 다른 창들)
+```
+
+### 0.6 창마다 다른 egui 상태
+
+egui의 `Memory`(임시 데이터, 팝업)는 모든 viewport가 공유합니다. 그래서 창의 임시 상태는
+egui 메모리에 두지 않고 `WindowView`에 둡니다. egui id가 꼭 필요하면 `win.id("이름")`(창 번호가
+섞인 id)으로만 만듭니다. 맨 `Id::new("...")`는 쓰지 않습니다. 구조 테스트가 이것을 지킵니다.
+
+### 0.7 옮기는 순서와 구조 테스트
+
+각 단계가 끝날 때마다 테스트와 clippy가 통과해야 합니다.
+
+1. (완료) `AppModel` / `WindowView`로 나누기: `App { model, win, others }`. `window_fields!`와
+   swap을 없앱니다.
+2. (완료) 섞인 구조체 나누기: `Document`/`EditorTab`, `GitData`/`GitView`(History·RefsView 포함),
+   `LspServers`/`LspView`, `Prefs`(settings.json)/`WindowState`(state.json).
+3. (완료) 요청에 `Origin` 달기, 응답 처리기 나누기, 타입 있는 `agent::Op`. 창으로 보내던 우회
+   코드(`pending_win`, `win_of_pane`, LSP의 창 번호)를 없앱니다.
+4. (완료) `poll`을 모델 것과 창 것(`tick`)으로 나누기. 창 id 도우미를 만들고 탭 바의 임시 상태를
+   `WindowView`로 옮깁니다.
+5. 파일 나누기: (완료) ui_panels.rs → tabbar, status, side/*, editor_ui, palette, dialogs/*,
+   commands. (완료) host.rs → conn, local_ops, profile, boot(셸·에이전트 시작 명령).
+6. (완료, `src/structure.rs`) 구조 테스트(`doccheck`처럼 CI에서 깨지게):
+   - weft-core에 egui가 없음
+   - model 쪽 파일이 그리기 API를 쓰지 않음
+   - 맨 `Id::new("...")`가 없음
+   - UI 쪽 파일에 `json!({"op"`가 없음
+
+그 다음이 창 기능(탭 옮기기 등)의 마무리, 에러 처리, 성능입니다.
+
 ## 1. UI 계층
 
 ```
-창 (eframe 창 하나: WeftApp → App)
+창 하나 (WeftApp → App; 창마다 이 트리 하나, 0.1)
 ├─ 상태바                          TopBottomPanel::bottom → App::ui_status
 └─ 나머지 전체 (CentralPanel)       → App::ui_layout
     레이아웃 트리  settings.layout: Layout
@@ -38,7 +202,7 @@ CentralPanel 안을 `Layout` 트리로 직접 나눈 사각형입니다. egui `W
 
 ## 2. 한 프레임
 
-모든 상태는 `App` 하나에 있고, `update()`가 매 프레임 그 상태로 화면 전체를 다시 만듭니다 (immediate mode).
+상태는 `AppModel`(앱)과 `WindowView`(창)에 있고(0.1), `update()`가 매 프레임 그 상태로 화면 전체를 다시 만듭니다 (immediate mode). 목표 순서는 0.5입니다. 아래는 창 하나 안의 그리기 순서입니다.
 
 ```
 update()                                   main.rs

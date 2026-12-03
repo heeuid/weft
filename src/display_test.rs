@@ -129,11 +129,11 @@ pub const PAGES: [Page; 4] = [
 
 impl App {
     pub fn ui_display_test(&mut self, ctx: &egui::Context) {
-        let Some(mut page) = self.display_test else { return };
+        let Some(mut page) = self.win.display_test else { return };
         page = page.min(PAGES.len() - 1);
         let mut open = true;
-        let font = theme::term_font(self.settings.font_size);
-        let which = self.settings.term_font.rsplit(['/', '\\']).next().unwrap_or("").to_string();
+        let font = theme::term_font(self.model.settings.font_size);
+        let which = self.model.settings.term_font.rsplit(['/', '\\']).next().unwrap_or("").to_string();
         crate::widgets::dialog(ctx, "Display test", vec2(660.0, 500.0)).open(&mut open).resizable(true).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 for (i, (name, _, _)) in PAGES.iter().enumerate() {
@@ -141,8 +141,8 @@ impl App {
                         page = i;
                     }
                 }
-                let host = if cfg!(windows) { format!(" · console host: {}", self.console_host.what) } else { String::new() };
-                ui.label(RichText::new(format!("font: {which}, {} pt{host}", self.settings.font_size)).size(11.5).color(theme::text_faint()));
+                let host = if cfg!(windows) { format!(" · console host: {}", self.model.console_host.what) } else { String::new() };
+                ui.label(RichText::new(format!("font: {which}, {} pt{host}", self.model.settings.font_size)).size(11.5).color(theme::text_faint()));
             });
             ui.label(RichText::new(PAGES[page].1).size(12.5).color(theme::text_dim()));
             ui.add_space(4.0);
@@ -163,7 +163,7 @@ impl App {
                 }
             });
         });
-        self.display_test = open.then_some(page);
+        self.win.display_test = open.then_some(page);
     }
 }
 

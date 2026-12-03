@@ -35,15 +35,15 @@ pub fn needs_asking(text: &str, bracketed: bool) -> Option<bool> {
 impl App {
     /// A paste into a terminal: asked first when it would run or flood.
     pub fn paste_or_ask(&mut self, id: usize, text: String) {
-        let Some(p) = self.panes.get(&id) else { return };
+        let Some(p) = self.model.panes.get(&id) else { return };
         let bracketed = p.term.bracketed_paste && p.serial_log.is_none();
         match needs_asking(&text, bracketed) {
             // One question at a time: a paste meanwhile waits for none.
-            Some(_) if self.paste_ask.is_some() => self.toast("a paste is waiting for your answer: this one was not pasted", crate::app::ToastKind::Info),
-            Some(runs) if self.settings.confirm_paste => {
+            Some(_) if self.win.paste_ask.is_some() => self.toast("a paste is waiting for your answer: this one was not pasted", crate::app::ToastKind::Info),
+            Some(runs) if self.model.settings.confirm_paste => {
                 let lines = text.lines().count().max(1);
                 let preview = text.lines().take(4).map(|l| weft_core::shown(l).chars().take(80).collect()).collect();
-                self.paste_ask = Some(PasteAsk { pane: id, text, runs, lines, preview, quiet: Quiet::default(), said: None });
+                self.win.paste_ask = Some(PasteAsk { pane: id, text, runs, lines, preview, quiet: Quiet::default(), said: None });
             }
             _ => self.paste_into(id, &text),
         }
@@ -51,10 +51,10 @@ impl App {
 
     /// Before the terminal sees the keys: Enter pastes, Esc does not.
     pub fn paste_ask_keys(&mut self, ctx: &egui::Context) {
-        if self.clip_read.is_some() {
+        if self.win.clip_read.is_some() {
             return;
         }
-        if let Some(a) = self.paste_ask.as_mut() {
+        if let Some(a) = self.win.paste_ask.as_mut() {
             if let Some(s) = a.quiet.keys(ctx) {
                 a.said = Some(s);
             }
@@ -63,11 +63,11 @@ impl App {
 
     pub fn ui_paste_ask(&mut self, ctx: &egui::Context) {
         // One question in view at a time: the clipboard's first.
-        if self.clip_read.is_some() {
+        if self.win.clip_read.is_some() {
             return;
         }
-        let Some(mut a) = self.paste_ask.take() else { return };
-        if !self.panes.contains_key(&a.pane) {
+        let Some(mut a) = self.win.paste_ask.take() else { return };
+        if !self.model.panes.contains_key(&a.pane) {
             return;
         }
         a.quiet.shown();
@@ -79,7 +79,7 @@ impl App {
         } else {
             "That is a lot of text: it is typed into the terminal as it is."
         };
-        let mut ask = self.settings.confirm_paste;
+        let mut ask = self.model.settings.confirm_paste;
         let mut said = a.said.take();
         let mut open = true;
         crate::widgets::dialog(ctx, "Paste", egui::vec2(460.0, 180.0)).open(&mut open).resizable(false).show(ctx, |ui| {
@@ -104,20 +104,20 @@ impl App {
             ui.add_space(4.0);
             ui.checkbox(&mut ask, RichText::new("Ask before pasting lines that would run, or a lot of text").size(12.0));
         });
-        if ask != self.settings.confirm_paste {
-            self.settings.confirm_paste = ask;
+        if ask != self.model.settings.confirm_paste {
+            self.model.settings.confirm_paste = ask;
             self.save_settings();
         }
         if !open {
             said = Some(Said::Esc);
         }
         match said {
-            None => self.paste_ask = Some(a),
+            None => self.win.paste_ask = Some(a),
             Some(s) => {
                 if s == Said::Enter {
                     self.paste_into(a.pane, &a.text);
                 }
-                self.focus_term = true;
+                self.win.focus_term = true;
             }
         }
     }

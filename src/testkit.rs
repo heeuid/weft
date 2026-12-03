@@ -32,6 +32,8 @@ pub struct Harness {
     pub window: Vec<egui::ViewportCommand>,
     pub window_log: Vec<egui::ViewportCommand>,
     close_window: bool,
+    /// The window a frame draws (its number), else the main one.
+    pub shown: Option<u64>,
     /// The modifier keys held down across frames (Alt for an Alt+drag).
     pub held: Modifiers,
     pointer: Pos2,
@@ -79,7 +81,7 @@ impl Harness {
         let mut app = App::new_in(ctx.clone(), crate::host::DataDir::at(&dir));
         // As main does: the fonts the settings name (not only the default).
         app.apply_fonts();
-        let mut h = Harness { app, ctx, dir, size: vec2(1200.0, 800.0), texts: Vec::new(), icons: Vec::new(), shapes: Vec::new(), scale: 1.0, textures: Default::default(), copied: None, window: Vec::new(), window_log: Vec::new(), close_window: false, held: Modifiers::NONE, now: 0.0, pointer: pos2(600.0, 400.0), native_scale: 1.0 };
+        let mut h = Harness { app, ctx, dir, size: vec2(1200.0, 800.0), texts: Vec::new(), icons: Vec::new(), shapes: Vec::new(), scale: 1.0, textures: Default::default(), copied: None, window: Vec::new(), window_log: Vec::new(), close_window: false, shown: None, held: Modifiers::NONE, now: 0.0, pointer: pos2(600.0, 400.0), native_scale: 1.0 };
         h.frames(3);
         h
     }
@@ -97,7 +99,7 @@ impl Harness {
         self.close_window();
         assert!(!self.window.iter().any(|c| matches!(c, egui::ViewportCommand::CancelClose)), "weft closes without a question");
         // The old weft gone (its process ended: its window's lock let go).
-        self.app.window_lock = None;
+        self.app.model.window_lock = None;
         self.app = App::new_in(self.ctx.clone(), crate::host::DataDir::at(&self.dir));
         self.app.apply_fonts();
         self.frames(3);
@@ -127,8 +129,17 @@ impl Harness {
             input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
         }
         let app = &mut self.app;
+        let shown = self.shown;
         crate::icons::seen();
-        let out = self.ctx.run(input, |ctx| app.frame(ctx));
+        // The main window, or another (with weft's own part of the frame).
+        let out = self.ctx.run(input, |ctx| match shown.and_then(|no| app.others.iter().position(|w| w.win_no == no)) {
+            None => app.frame(ctx),
+            Some(i) => {
+                app.shared_tick(ctx);
+                app.with_win(i, |a| a.frame_window(ctx));
+                app.draw_windows_closed();
+            }
+        });
         self.icons = crate::icons::seen();
         self.window = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default();
         self.window_log.extend(self.window.iter().cloned());

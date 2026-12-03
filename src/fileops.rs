@@ -6,7 +6,6 @@ use crate::app::*;
 use crate::theme;
 use crate::transfer::base_name;
 use egui::{vec2, Key, Modifiers, RichText, TextEdit};
-use serde_json::json;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum FileOpKind {
@@ -81,7 +80,7 @@ impl App {
         if self.profile(host).is_local() {
             return Some(if cfg!(windows) { "Recycle Bin" } else { "Trash" });
         }
-        let platform = self.conns.get(host).and_then(|c| c.info.get("platform")).and_then(|p| p.as_str()).unwrap_or("");
+        let platform = self.model.conns.get(host).and_then(|c| c.info.get("platform")).and_then(|p| p.as_str()).unwrap_or("");
         (!platform.starts_with("win")).then_some("Trash")
     }
 
@@ -89,19 +88,19 @@ impl App {
     pub fn ask_delete_many(&mut self, host: &str, paths: &[String]) {
         let Some((first, rest)) = paths.split_first() else { return };
         // Whether any of them is a folder (said in the question).
-        let is_dir = |p: &String| self.dir_cache.iter().any(|((h, d), l)| h == host && *d == parent_of(p) && l.entries.iter().any(|e| e.dir && join(d, &e.name) == *p));
+        let is_dir = |p: &String| self.model.dir_cache.iter().any(|((h, d), l)| h == host && *d == parent_of(p) && l.entries.iter().any(|e| e.dir && join(d, &e.name) == *p));
         let dir = paths.iter().any(is_dir);
         self.ask_file_op(FileOpKind::Delete, host, first, dir);
-        if let Some(op) = self.file_op.as_mut() {
+        if let Some(op) = self.win.file_op.as_mut() {
             op.more = rest.to_vec();
         }
     }
 
     pub fn ask_file_op(&mut self, kind: FileOpKind, host: &str, path: &str, dir: bool) {
         let name = if kind == FileOpKind::Rename { base_name(path) } else { String::new() };
-        self.file_op = Some(FileOp { kind, host: host.into(), path: path.into(), dir, name, focus: true, for_good: false, more: Vec::new() });
+        self.win.file_op = Some(FileOp { kind, host: host.into(), path: path.into(), dir, name, focus: true, for_good: false, more: Vec::new() });
         // The dialog has the keyboard, not the shell.
-        self.focus_term = false;
+        self.win.focus_term = false;
     }
 
     /// Ask the host to do it; the answer comes as a toast, and the folder
@@ -111,8 +110,8 @@ impl App {
         match op.kind {
             FileOpKind::NewFolder | FileOpKind::NewFile => {
                 let path = join(&op.path, &name);
-                let what = if op.kind == FileOpKind::NewFolder { "mkdir" } else { "create" };
-                self.request(&op.host, json!({"op": what, "path": path}), Pending::FileOp { done: format!("created {name}"), refresh: vec![op.path.clone()], renamed: None });
+                let req = if op.kind == FileOpKind::NewFolder { weft_core::agent::Op::Mkdir { path } } else { weft_core::agent::Op::Create { path } };
+                self.request(&op.host, req, Pending::FileOp { done: format!("created {name}"), refresh: vec![op.path.clone()], renamed: None });
             }
             FileOpKind::Rename => {
                 let parent = parent_of(&op.path);
@@ -122,7 +121,7 @@ impl App {
                 }
                 self.request(
                     &op.host,
-                    json!({"op": "rename", "from": op.path, "to": to}),
+                    weft_core::agent::Op::Rename { from: op.path.clone(), to: to.clone() },
                     Pending::FileOp { done: format!("renamed to {name}"), refresh: vec![parent], renamed: Some((op.path.clone(), to)) },
                 );
             }
@@ -135,9 +134,9 @@ impl App {
                         Some(bin) => format!("{name} moved to the {bin}"),
                         None => format!("deleted {name}"),
                     };
-                    self.request(&op.host, json!({"op": "delete", "path": path, "trash": trash.is_some()}), Pending::FileOp { done, refresh: vec![parent_of(path)], renamed: None });
+                    self.request(&op.host, weft_core::agent::Op::Delete { path: path.clone(), trash: trash.is_some() }, Pending::FileOp { done, refresh: vec![parent_of(path)], renamed: None });
                 }
-                self.side.picked.retain(|p| *p != op.path && !op.more.contains(p));
+                self.win.side.picked.retain(|p| *p != op.path && !op.more.contains(p));
             }
         }
     }
@@ -153,32 +152,32 @@ impl App {
             }
         };
         // A save or a read on its way finds the file by its path.
-        for ((h, _), pending) in self.pending.iter_mut() {
-            if let (true, Pending::Save { path } | Pending::Open { path, .. }) = (h == host, pending) {
+        for ((h, _), req) in self.model.pending.iter_mut() {
+            if let (true, Pending::Save { path } | Pending::Open { path, .. }) = (h == host, &mut req.what) {
                 if let Some(p) = moved(path) {
                     *path = p;
                 }
             }
         }
-        for f in self.editor.files.iter_mut().filter(|f| f.host == host) {
+        for f in self.model.docs.iter_mut().map(|(_, d)| d).filter(|f| f.host == host) {
             if let Some(p) = moved(&f.path) {
                 f.path = p;
             }
         }
-        let open: Vec<(String, String)> = self.side.expanded.iter().filter(|(h, _)| h == host).cloned().collect();
+        let open: Vec<(String, String)> = self.win.side.expanded.iter().filter(|(h, _)| h == host).cloned().collect();
         for key in open {
             if let Some(p) = moved(&key.1) {
-                self.side.expanded.remove(&key);
-                self.side.expanded.insert((host.to_string(), p));
+                self.win.side.expanded.remove(&key);
+                self.win.side.expanded.insert((host.to_string(), p));
             }
         }
-        if let Some(p) = self.side.selected.as_deref().and_then(moved) {
-            self.side.selected = Some(p);
+        if let Some(p) = self.win.side.selected.as_deref().and_then(moved) {
+            self.win.side.selected = Some(p);
         }
     }
 
     pub fn ui_file_op(&mut self, ctx: &egui::Context) {
-        let Some(mut op) = self.file_op.take() else { return };
+        let Some(mut op) = self.win.file_op.take() else { return };
         let mut open = true;
         let mut go = false;
         let mut cancel = false;
@@ -232,7 +231,7 @@ impl App {
             }
             let place = if op.kind == FileOpKind::Rename { parent_of(&op.path) } else { op.path.clone() };
             ui.label(small(format!("in {}:{}", op.host, weft_core::shown(&place))));
-            let r = ui.add(TextEdit::singleline(&mut op.name).id(egui::Id::new("file-op-name")).desired_width(f32::INFINITY).hint_text("name"));
+            let r = ui.add(TextEdit::singleline(&mut op.name).id(self.win.id("file-op-name")).desired_width(f32::INFINITY).hint_text("name"));
             if op.focus {
                 r.request_focus();
                 op.focus = false;
@@ -261,11 +260,11 @@ impl App {
         }
         if go {
             self.run_file_op(&op);
-            self.focus_term = true;
+            self.win.focus_term = true;
         } else if open {
-            self.file_op = Some(op);
+            self.win.file_op = Some(op);
         } else {
-            self.focus_term = true;
+            self.win.focus_term = true;
         }
     }
 }

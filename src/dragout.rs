@@ -96,24 +96,24 @@ impl crate::app::App {
     /// drag takes them; a remote host's are fetched here first.
     pub fn drag_out_of(&mut self, host: &str, paths: &[String]) {
         use crate::app::ToastKind;
-        self.drag_src = Some((host.to_string(), paths.to_vec()));
+        self.model.drag_src = Some((host.to_string(), paths.to_vec()));
         if self.profile(host).is_local() {
-            self.drag_out = Some(paths.iter().map(PathBuf::from).collect());
+            self.model.drag_out = Some(paths.iter().map(PathBuf::from).collect());
             return;
         }
-        if let Some(c) = &self.drag_ready {
+        if let Some(c) = &self.model.drag_ready {
             if c.host == host && c.paths == paths && c.fresh(READY) {
-                self.drag_out = Some(c.here.clone());
+                self.model.drag_out = Some(c.here.clone());
                 return;
             }
         }
-        if self.drag_fetch.is_some() {
+        if self.model.drag_fetch.is_some() {
             self.toast("still fetching the ones dragged before", ToastKind::Info);
             return;
         }
         // A folder of its own each time (the names as they are there);
         // those of days ago go (an app may read a dropped file later).
-        let base = self.data.root.join("drag-out");
+        let base = self.model.data.root.join("drag-out");
         if let Ok(rd) = std::fs::read_dir(&base) {
             for e in rd.flatten() {
                 let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86_400);
@@ -129,12 +129,12 @@ impl crate::app::App {
             return;
         }
         let dir = dir.display().to_string().replace('\\', "/");
-        let first = self.next_transfer + 1;
+        let first = self.model.next_transfer + 1;
         for p in paths {
             self.start_transfer(host, p, "local", &dir);
         }
-        let ids = (first..=self.next_transfer).map(|id| (id, None)).collect();
-        self.drag_fetch = Some(Fetch { host: host.into(), paths: paths.to_vec(), dir, ids, let_go: false });
+        let ids = (first..=self.model.next_transfer).map(|id| (id, None)).collect();
+        self.model.drag_fetch = Some(Fetch { host: host.into(), paths: paths.to_vec(), dir, ids, let_go: false });
         self.toast(format!("fetching {} from {host} to drag out: it goes on once here (still held), else drag again", if paths.len() == 1 { crate::transfer::base_name(&paths[0]) } else { format!("{} items", paths.len()) }), ToastKind::Info);
     }
 
@@ -143,12 +143,12 @@ impl crate::app::App {
     pub fn poll_drag_fetch(&mut self, ctx: &egui::Context) {
         use crate::app::ToastKind;
         use crate::transfer::State;
-        let Some(mut f) = self.drag_fetch.take() else { return };
+        let Some(mut f) = self.model.drag_fetch.take() else { return };
         // Let go meanwhile: not started later by another press.
         f.let_go |= ctx.input(|i| i.pointer.any_released() || !i.pointer.primary_down());
         let mut failed = None;
         for (id, here) in f.ids.iter_mut().filter(|(_, h)| h.is_none()) {
-            match self.transfers.iter().find(|t| t.id == *id) {
+            match self.model.transfers.iter().find(|t| t.id == *id) {
                 Some(t) if t.state == State::Running => {}
                 Some(t) if t.state == State::Done => *here = Some(PathBuf::from(t.dest())),
                 Some(t) => failed = Some(format!("{}: {}", t.name, if let State::Failed(e) = &t.state { e.as_str() } else { "cancelled" })),
@@ -167,22 +167,22 @@ impl crate::app::App {
         }
         let here: Vec<PathBuf> = f.ids.iter().filter_map(|(_, h)| h.clone()).collect();
         if here.len() < f.ids.len() {
-            self.drag_fetch = Some(f);
+            self.model.drag_fetch = Some(f);
             return;
         }
         if !f.let_go {
             // Still held: goes on with the pointer's next move (the system's
             // drag starts from a move of the mouse).
             if !ctx.input(|i| i.pointer.is_moving()) {
-                self.drag_fetch = Some(f);
+                self.model.drag_fetch = Some(f);
                 return;
             }
-            self.drag_out = Some(here.clone());
-            self.drag_src = Some((f.host.clone(), f.paths.clone()));
+            self.model.drag_out = Some(here.clone());
+            self.model.drag_src = Some((f.host.clone(), f.paths.clone()));
         } else {
             self.toast(format!("{} here: drag them out again ({})", if here.len() == 1 { "it is" } else { "they are" }, f.dir), ToastKind::Info);
         }
-        self.drag_ready = Some(Copies::new(f.host, f.paths, here));
+        self.model.drag_ready = Some(Copies::new(f.host, f.paths, here));
     }
 }
 

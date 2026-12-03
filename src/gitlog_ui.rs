@@ -9,7 +9,7 @@ use crate::app::{App, Pending};
 use crate::diffview::DiffSpec;
 use crate::theme;
 use egui::{vec2, Color32, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::time::Instant;
 use weft_core::gitlog::{self, Commit, Find, GraphRow, Lanes};
 
@@ -107,7 +107,7 @@ impl App {
     /// The log asked for again from its start, for the search in the field
     /// (`more`: its next page).
     pub fn history_ask(&mut self, host: &str, top: &str, more: bool) {
-        let h = self.git.history.entry((host.to_string(), top.to_string())).or_default();
+        let h = self.win.git.history.entry((host.to_string(), top.to_string())).or_default();
         if !more {
             h.shown = Some((h.query.clone(), h.find, h.all, h.refs.clone()));
         }
@@ -117,7 +117,7 @@ impl App {
     /// The log as it shows (its search as asked, not the field as typed
     /// now), from its start (`count` at least) or its next page.
     fn history_read(&mut self, host: &str, top: &str, more: bool, count: usize) {
-        let h = self.git.history.entry((host.to_string(), top.to_string())).or_default();
+        let h = self.win.git.history.entry((host.to_string(), top.to_string())).or_default();
         if more && (h.done || h.loading) {
             return;
         }
@@ -134,9 +134,9 @@ impl App {
             h.refs_asking += 1;
             h.refs_asking
         });
-        self.request(host, json!({"op": "git", "dir": top, "args": args}), Pending::GitLog { top: top.to_string(), asking });
+        self.request(host, weft_core::agent::Op::Git { dir: top.into(), args, input: None }, Pending::GitLog { top: top.to_string(), asking });
         if let Some(asking) = refs_asking {
-            self.request(host, json!({"op": "git", "dir": top, "args": gitlog::REFS}), Pending::GitRefs { top: top.to_string(), asking });
+            self.request(host, weft_core::agent::Op::Git { dir: top.into(), args: weft_core::agent::strings(gitlog::REFS), input: None }, Pending::GitRefs { top: top.to_string(), asking });
         }
     }
 
@@ -147,7 +147,7 @@ impl App {
         if !(ok && r["code"].as_i64() == Some(0)) {
             return;
         }
-        let Some(h) = self.git.history.get_mut(&(host.to_string(), top.clone())) else { return };
+        let Some(h) = self.win.git.history.get_mut(&(host.to_string(), top.clone())) else { return };
         if h.refs_asking != asking {
             return;
         }
@@ -169,7 +169,7 @@ impl App {
 
     /// A page of the log came.
     pub fn on_git_log(&mut self, host: &str, top: String, asking: u64, ok: bool, r: &Value, err: String) {
-        let Some(h) = self.git.history.get_mut(&(host.to_string(), top)) else { return };
+        let Some(h) = self.win.git.history.get_mut(&(host.to_string(), top)) else { return };
         if h.asking != asking {
             return;
         }
@@ -211,7 +211,7 @@ impl App {
     /// A command of ours changed the repository: its log (if shown) read
     /// again, as it shows and as many as it had.
     pub fn history_changed(&mut self, host: &str, top: &str) {
-        let Some(h) = self.git.history.get(&(host.to_string(), top.to_string())) else { return };
+        let Some(h) = self.win.git.history.get(&(host.to_string(), top.to_string())) else { return };
         if h.shown.is_some() {
             let had = h.commits.len();
             self.history_read(host, top, false, had);
@@ -230,7 +230,7 @@ impl App {
     /// The History section of the Git tab.
     pub fn ui_git_history(&mut self, ui: &mut Ui, host: &str, top: &str) {
         let key = (host.to_string(), top.to_string());
-        if self.git.history.get(&key).is_none_or(|h| h.shown.is_none()) {
+        if self.win.git.history.get(&key).is_none_or(|h| h.shown.is_none()) {
             self.history_ask(host, top, false);
         }
         let mut ask = false;
@@ -241,8 +241,8 @@ impl App {
         let mut naming: Option<Naming> = None;
         let busy = self.git_busy(host, top);
         // A window over it (its Esc, its keys).
-        let behind = self.esc_windows != 0;
-        let Some(h) = self.git.history.get_mut(&key) else { return };
+        let behind = self.win.esc_windows != 0;
+        let Some(h) = self.win.git.history.get_mut(&key) else { return };
         if h.hard_armed.as_ref().is_some_and(|(_, t)| t.elapsed().as_secs() >= 5) {
             h.hard_armed = None;
         }
@@ -556,7 +556,7 @@ impl App {
         if has_keys {
             ui.painter().rect_stroke(out.inner_rect, 3.0, Stroke::new(1.0_f32, theme::tint(theme::accent(), 120)), egui::StrokeKind::Inside);
         }
-        if let Some(h) = self.git.history.get_mut(&key) {
+        if let Some(h) = self.win.git.history.get_mut(&key) {
             (h.view, h.view_h) = (view, out.inner_rect.height());
         }
         if ask {
@@ -565,7 +565,7 @@ impl App {
             self.history_ask(host, top, true);
         }
         if let Some(t) = copy {
-            self.actions.push(crate::app::Action::Copy(t));
+            self.win.actions.push(crate::app::Action::Copy(t));
         }
         if let Some((spec, preview)) = show {
             self.open_diff(host, top, spec, preview);
@@ -574,13 +574,13 @@ impl App {
             self.git_command(host, top, &what, args);
         }
         if naming.is_some() {
-            self.git.naming = naming;
+            self.win.git.naming = naming;
         }
     }
 
     /// The window naming a new branch or tag at a commit.
     pub fn ui_git_naming(&mut self, ctx: &egui::Context) {
-        let Some(mut n) = self.git.naming.take() else { return };
+        let Some(mut n) = self.win.git.naming.take() else { return };
         // Another command of ours still at it there: not two at once (git's
         // locks).
         let busy = self.git_busy(&n.host, &n.top);
@@ -627,7 +627,7 @@ impl App {
             return;
         }
         if open && !cancel {
-            self.git.naming = Some(n);
+            self.win.git.naming = Some(n);
         }
     }
 }

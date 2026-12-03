@@ -47,7 +47,7 @@ pub struct AfterSave {
 impl App {
     /// The file would lose changes when closed (memos save themselves,
     /// scratch buffers are not files).
-    fn unsaved(&self, f: &EditorFile) -> bool {
+    fn unsaved(&self, f: &Document) -> bool {
         f.dirty && !f.scratch && !self.is_memo(f)
     }
 
@@ -55,7 +55,7 @@ impl App {
     /// shell marked as started and not finished, or a full-screen program.
     /// (Without shell integration only the latter can be told.)
     pub fn running_in(&self, id: usize) -> Option<String> {
-        let p = self.panes.get(&id)?;
+        let p = self.model.panes.get(&id)?;
         if p.exited || p.pty.is_none() {
             return None;
         }
@@ -76,43 +76,43 @@ impl App {
     }
 
     fn unsaved_among(&self, at: usize, which: CloseWhich) -> Vec<(String, String)> {
-        let mut found: Vec<(String, String)> = tabs_to_close(self.editor.files.len(), at, which).into_iter().map(|i| &self.editor.files[i]).filter(|f| self.unsaved(f)).map(|f| (f.host.clone(), f.path.clone())).collect();
+        let mut found: Vec<(String, String)> = tabs_to_close(self.win.editor.tabs.len(), at, which).into_iter().map(|i| self.tab_doc(i).unwrap()).filter(|f| self.unsaved(f)).map(|f| (f.host.clone(), f.path.clone())).collect();
         found.reverse();
         found
     }
 
     /// Close editor tabs, asking first when changes would be lost.
     pub fn ask_close_files(&mut self, at: usize, which: CloseWhich) {
-        let unsaved = if self.settings.confirm_unsaved { self.unsaved_among(at, which) } else { Vec::new() };
-        let Some(f) = self.editor.files.get(at) else { return };
+        let unsaved = if self.model.settings.confirm_unsaved { self.unsaved_among(at, which) } else { Vec::new() };
+        let Some(f) = self.tab_doc(at) else { return };
         if unsaved.is_empty() {
             self.close_files(at, which);
         } else {
-            self.confirm = Some(Confirm::new(Ask::Files { target: (f.host.clone(), f.path.clone()), which }, unsaved, Vec::new()));
-            self.focus_term = false;
+            self.win.confirm = Some(Confirm::new(Ask::Files { target: (f.host.clone(), f.path.clone()), which }, unsaved, Vec::new()));
+            self.win.focus_term = false;
         }
     }
 
     /// Close terminal panes, asking first when a command is still running.
     pub fn ask_close_panes(&mut self, ids: Vec<usize>) {
-        let running: Vec<String> = if self.settings.confirm_running { ids.iter().filter_map(|id| self.running_in(*id)).collect() } else { Vec::new() };
+        let running: Vec<String> = if self.model.settings.confirm_running { ids.iter().filter_map(|id| self.running_in(*id)).collect() } else { Vec::new() };
         if running.is_empty() {
             for id in ids {
                 self.close_pane(id);
             }
         } else {
-            self.confirm = Some(Confirm::new(Ask::Panes(ids), Vec::new(), running));
-            self.focus_term = false;
+            self.win.confirm = Some(Confirm::new(Ask::Panes(ids), Vec::new(), running));
+            self.win.focus_term = false;
         }
     }
 
     /// Close the terminal tabs around tab `at`, asking as above.
     pub fn ask_close_tabs(&mut self, at: usize, which: CloseWhich) {
         let mut ids = Vec::new();
-        for ti in tabs_to_close(self.tabs.len(), at, which) {
-            self.tabs[ti].root.leaves(&mut ids);
+        for ti in tabs_to_close(self.win.tabs.len(), at, which) {
+            self.win.tabs[ti].root.leaves(&mut ids);
         }
-        if self.settings.confirm_running && ids.iter().any(|id| self.running_in(*id).is_some()) {
+        if self.model.settings.confirm_running && ids.iter().any(|id| self.running_in(*id).is_some()) {
             self.ask_close_panes(ids);
         } else {
             self.close_tabs(at, which);
@@ -121,28 +121,45 @@ impl App {
 
     /// May weft close (or restart) now? When something would be lost it
     /// asks instead, and the answer closes it.
+    /// The files closing asks about: this window's, and with the main one
+    /// (or a restart, from any window) every window's: they all close.
+    fn quit_files(&self, restart: bool) -> impl Iterator<Item = &Document> {
+        let all = self.quits_all(restart);
+        let elsewhere = |id: crate::model::DocId| self.others.iter().any(|w| w.editor.tabs.iter().any(|t| t.doc == id));
+        self.model.docs.iter().filter(move |(id, _)| all || self.win.editor.tabs.iter().any(|t| t.doc == *id) && !elsewhere(*id)).map(|(_, d)| d)
+    }
+
+    /// Does closing here close all of weft? The main window's close does,
+    /// and so does a restart, whichever window it was chosen in.
+    fn quits_all(&self, restart: bool) -> bool {
+        restart || self.win.win_no == 0
+    }
+
     pub fn may_quit(&mut self, restart: bool) -> bool {
-        if self.quit_confirmed {
+        if self.model.quit_confirmed {
             return true;
         }
+        // The main window closes weft and every window with it; another,
+        // only itself: the files and sessions asked about are those.
+        let all = self.quits_all(restart);
         // A save still on its way is waited for: closing now would leave
         // the file as it was before Ctrl+S.
-        let saving: Vec<(String, String)> = self.editor.files.iter().filter(|f| f.saving).map(|f| (f.host.clone(), f.path.clone())).collect();
+        let saving: Vec<(String, String)> = self.quit_files(restart).filter(|f| f.saving).map(|f| (f.host.clone(), f.path.clone())).collect();
         if !saving.is_empty() {
-            if self.after_save.is_none() {
-                self.after_save = Some(AfterSave { ask: Ask::Quit { restart }, files: saving, asked: false });
+            if self.win.after_save.is_none() {
+                self.win.after_save = Some(AfterSave { ask: Ask::Quit { restart }, files: saving, asked: false });
             }
             return false;
         }
-        let unsaved: Vec<(String, String)> = if self.settings.confirm_unsaved { self.editor.files.iter().filter(|f| self.unsaved(f)).map(|f| (f.host.clone(), f.path.clone())).collect() } else { Vec::new() };
-        let mut ids: Vec<usize> = self.panes.keys().copied().collect();
+        let unsaved: Vec<(String, String)> = if self.model.settings.confirm_unsaved { self.quit_files(restart).filter(|f| self.unsaved(f)).map(|f| (f.host.clone(), f.path.clone())).collect() } else { Vec::new() };
+        let mut ids: Vec<usize> = if all { self.model.panes.keys().copied().collect() } else { self.window_panes() };
         ids.sort();
-        let running: Vec<String> = if self.settings.confirm_running { ids.iter().filter_map(|id| self.running_in(*id)).collect() } else { Vec::new() };
+        let running: Vec<String> = if self.model.settings.confirm_running { ids.iter().filter_map(|id| self.running_in(*id)).collect() } else { Vec::new() };
         if unsaved.is_empty() && running.is_empty() {
             return true;
         }
-        self.confirm = Some(Confirm::new(Ask::Quit { restart }, unsaved, running));
-        self.focus_term = false;
+        self.win.confirm = Some(Confirm::new(Ask::Quit { restart }, unsaved, running));
+        self.win.focus_term = false;
         false
     }
 
@@ -150,23 +167,24 @@ impl App {
     fn carry_out(&mut self, ask: Ask) {
         match ask {
             Ask::Files { target, which } => {
-                if let Some(at) = self.editor.files.iter().position(|f| f.host == target.0 && f.path == target.1) {
+                if let Some(at) = self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).position(|f| f.host == target.0 && f.path == target.1) {
                     self.close_files(at, which);
                 }
             }
             Ask::Panes(ids) => {
                 for id in ids {
-                    if self.panes.contains_key(&id) {
+                    if self.model.panes.contains_key(&id) {
                         self.close_pane(id);
                     }
                 }
             }
+            Ask::Quit { restart } if !self.quits_all(restart) => self.win.window_closed = true,
             Ask::Quit { restart } => {
-                self.quit_confirmed = true;
+                self.model.quit_confirmed = true;
                 if restart {
                     self.restart();
                 } else {
-                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.model.ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                 }
             }
         }
@@ -175,13 +193,13 @@ impl App {
     /// "Save" was chosen: once every file is saved, go on; if one can't be
     /// (it changed on disk, the host is gone), stay, with the file as it is.
     fn after_save(&mut self) {
-        let Some(wait) = self.after_save.as_ref() else { return };
-        let files: Vec<&EditorFile> = wait.files.iter().filter_map(|k| self.editor.files.iter().find(|f| f.host == k.0 && f.path == k.1)).collect();
+        let Some(wait) = self.win.after_save.as_ref() else { return };
+        let files: Vec<&Document> = wait.files.iter().filter_map(|k| self.model.docs.find(&k.0, |p| p == k.1).map(|id| &self.model.docs[id])).collect();
         if files.iter().any(|f| f.saving) {
             return;
         }
         let failed = files.iter().find(|f| f.dirty).map(|f| f.path.rsplit('/').next().unwrap_or(&f.path).to_string());
-        let Some(wait) = self.after_save.take() else { return };
+        let Some(wait) = self.win.after_save.take() else { return };
         if let Some(name) = failed {
             self.toast(format!("{name} could not be saved: nothing was closed"), ToastKind::Error);
             return;
@@ -201,23 +219,23 @@ impl App {
         if unsaved.is_empty() {
             self.carry_out(wait.ask);
         } else {
-            self.confirm = Some(Confirm::new(wait.ask, unsaved, Vec::new()));
-            self.focus_term = false;
+            self.win.confirm = Some(Confirm::new(wait.ask, unsaved, Vec::new()));
+            self.win.focus_term = false;
         }
     }
 
     /// The files with unsaved changes that this would close, now.
     fn unsaved_for(&self, ask: &Ask) -> Vec<(String, String)> {
-        if !self.settings.confirm_unsaved {
+        if !self.model.settings.confirm_unsaved {
             return Vec::new();
         }
         match ask {
-            Ask::Files { target, which } => match self.editor.files.iter().position(|f| f.host == target.0 && f.path == target.1) {
+            Ask::Files { target, which } => match self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).position(|f| f.host == target.0 && f.path == target.1) {
                 Some(at) => self.unsaved_among(at, *which),
                 None => Vec::new(),
             },
             Ask::Panes(_) => Vec::new(),
-            Ask::Quit { .. } => self.editor.files.iter().filter(|f| self.unsaved(f)).map(|f| (f.host.clone(), f.path.clone())).collect(),
+            Ask::Quit { restart } => self.quit_files(*restart).filter(|f| self.unsaved(f)).map(|f| (f.host.clone(), f.path.clone())).collect(),
         }
     }
 
@@ -226,10 +244,10 @@ impl App {
     /// password to: "Trust and connect" trusts the key (ssh keeps it in
     /// known_hosts); "Don't connect" or closing it does not.
     pub fn ui_host_key(&mut self, ctx: &egui::Context) {
-        if self.answers_host_keys {
-            self.host_keys.extend(weft_core::secret::host_key_questions());
+        if self.model.answers_host_keys {
+            self.model.host_keys.extend(weft_core::secret::host_key_questions());
         }
-        let Some(q) = self.host_keys.first() else { return };
+        let Some(q) = self.model.host_keys.first() else { return };
         let mut answer = None;
         let mut open = true;
         crate::widgets::dialog(ctx, "Trust this host's key?", vec2(520.0, 220.0)).open(&mut open).resizable(true).show(ctx, |ui| {
@@ -252,8 +270,8 @@ impl App {
             answer = Some(false);
         }
         if let Some(yes) = answer {
-            let q = self.host_keys.remove(0);
-            self.data.log(&format!("host key question answered {}", if yes { "yes" } else { "no" }));
+            let q = self.model.host_keys.remove(0);
+            self.model.data.log(&format!("host key question answered {}", if yes { "yes" } else { "no" }));
             q.answer(yes);
         }
     }
@@ -261,10 +279,10 @@ impl App {
     /// Before the terminal sees the keys: while asked, Enter is the first
     /// button (Save and close / Close anyway), Esc is Cancel.
     pub fn confirm_keys(&mut self, ctx: &egui::Context) {
-        if self.clip_read.is_some() || self.paste_ask.is_some() {
+        if self.win.clip_read.is_some() || self.win.paste_ask.is_some() {
             return;
         }
-        if let Some(c) = self.confirm.as_mut() {
+        if let Some(c) = self.win.confirm.as_mut() {
             if let Some(s) = c.quiet.keys(ctx) {
                 c.said = Some(s);
             }
@@ -274,10 +292,10 @@ impl App {
     pub fn ui_confirm(&mut self, ctx: &egui::Context) {
         self.after_save();
         // One question in view at a time: this one waits.
-        if self.clip_read.is_some() || self.paste_ask.is_some() {
+        if self.win.clip_read.is_some() || self.win.paste_ask.is_some() {
             return;
         }
-        let Some(mut c) = self.confirm.take() else { return };
+        let Some(mut c) = self.win.confirm.take() else { return };
         c.quiet.shown();
         #[derive(PartialEq)]
         enum Answer {
@@ -290,10 +308,11 @@ impl App {
         let (title, verb) = match &c.ask {
             Ask::Files { .. } => ("Unsaved changes", "Close"),
             Ask::Panes(_) => ("Still running", "Close"),
+            Ask::Quit { restart: false } if self.win.win_no != 0 => ("Close this window?", "Close"),
             Ask::Quit { restart: false } => ("Close weft?", "Close"),
             Ask::Quit { restart: true } => ("Restart weft?", "Restart"),
         };
-        let (mut ask_unsaved, mut ask_running) = (self.settings.confirm_unsaved, self.settings.confirm_running);
+        let (mut ask_unsaved, mut ask_running) = (self.model.settings.confirm_unsaved, self.model.settings.confirm_running);
         crate::widgets::dialog(ctx, title, vec2(440.0, 200.0)).open(&mut open).resizable(false).show(ctx, |ui| {
             let small = |s: &str| RichText::new(s.to_owned()).size(11.5).color(theme::text_faint());
             let list = |ui: &mut egui::Ui, items: &[String]| {
@@ -340,9 +359,9 @@ impl App {
                 ui.checkbox(&mut ask_running, RichText::new("Ask before ending running commands").size(12.0));
             }
         });
-        if (ask_unsaved, ask_running) != (self.settings.confirm_unsaved, self.settings.confirm_running) {
-            self.settings.confirm_unsaved = ask_unsaved;
-            self.settings.confirm_running = ask_running;
+        if (ask_unsaved, ask_running) != (self.model.settings.confirm_unsaved, self.model.settings.confirm_running) {
+            self.model.settings.confirm_unsaved = ask_unsaved;
+            self.model.settings.confirm_running = ask_running;
             self.save_settings();
         }
         // Keys (held back while asked): Enter is the first button, Esc
@@ -356,21 +375,25 @@ impl App {
             answer = Some(Answer::Cancel);
         }
         match answer {
-            None => self.confirm = Some(c),
+            None => self.win.confirm = Some(c),
             Some(Answer::Cancel) => {
                 // Also what was waiting for files to be saved: nothing is
                 // closed behind a Cancel.
-                self.after_save = None;
-                self.focus_term = true;
+                self.win.after_save = None;
+                self.win.focus_term = true;
             }
             Some(Answer::Go) => self.carry_out(c.ask),
             Some(Answer::Save) => {
+                // A file may be shown only in another window (all of weft
+                // closing): saved by its tab there.
                 for (host, path) in &c.unsaved {
-                    if let Some(i) = self.editor.files.iter().position(|f| &f.host == host && &f.path == path) {
-                        self.save_file(i, false);
+                    let at = |w: &crate::window::WindowView| w.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).position(|f| &f.host == host && &f.path == path);
+                    let shown = at(&self.win).map(|i| (self.win.win_no, i)).or_else(|| self.others.iter().find_map(|w| at(w).map(|i| (w.win_no, i))));
+                    if let Some((no, i)) = shown {
+                        self.in_window(no, |a| a.save_file(i, false));
                     }
                 }
-                self.after_save = Some(AfterSave { ask: c.ask, files: c.unsaved, asked: true });
+                self.win.after_save = Some(AfterSave { ask: c.ask, files: c.unsaved, asked: true });
             }
         }
     }

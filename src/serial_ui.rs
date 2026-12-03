@@ -15,7 +15,7 @@ use crate::host::{HostKind, Profile, BAUDS};
 use crate::theme;
 use egui::{vec2, FontId, RichText, ScrollArea, TextEdit};
 use weft_core::serial_log::{self, Chunk, Dir, Line, Show};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PortInfo {
@@ -192,7 +192,7 @@ impl App {
     /// On the host of the pane that has the keyboard: the session's own
     /// UARTs (a serial tab's: the host its port is on).
     pub fn open_serial_dialog(&mut self) {
-        let host = self.active_pane_id().and_then(|id| self.panes.get(&id)).map(|p| p.host.clone());
+        let host = self.active_pane_id().and_then(|id| self.model.panes.get(&id)).map(|p| p.host.clone());
         self.open_serial_dialog_on(host.as_deref());
     }
 
@@ -205,16 +205,16 @@ impl App {
                 _ => "local".into(),
             };
         }
-        self.serial_dialog = Some(d);
+        self.win.serial_dialog = Some(d);
         self.ask_serial_ports();
     }
 
     fn ask_serial_ports(&mut self) {
-        let Some(d) = self.serial_dialog.as_mut() else { return };
+        let Some(d) = self.win.serial_dialog.as_mut() else { return };
         if d.host == "local" {
             d.ports = None;
             let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = self.ctx.clone();
+            let ctx = self.model.ctx.clone();
             std::thread::spawn(move || {
                 let _ = tx.send(local_ports());
                 ctx.request_repaint();
@@ -224,7 +224,7 @@ impl App {
             d.local = None;
             d.ports = None;
             let host = d.host.clone();
-            self.request(&host, json!({"op": "serial_ports"}), Pending::SerialPorts { host: host.clone() });
+            self.request(&host, weft_core::agent::Op::SerialPorts, Pending::SerialPorts { host: host.clone() });
         }
     }
 
@@ -237,14 +237,14 @@ impl App {
         // Open in a tab at another speed (a remote port opened again,
         // anyway): a name of its own, the open tab's speed not changed under
         // it (its status line, and Enter after it ended, would use the new).
-        let other_speed = |a: &Self, n: &str| a.panes.values().any(|p| p.host == n && !p.exited) && a.settings.profiles.iter().any(|p| p.name == n && !matches!(p.kind, HostKind::Serial { baud: b, .. } if b == baud));
+        let other_speed = |a: &Self, n: &str| a.model.panes.values().any(|p| p.host == n && !p.exited) && a.model.settings.profiles.iter().any(|p| p.name == n && !matches!(p.kind, HostKind::Serial { baud: b, .. } if b == baud));
         if other_speed(self, &name) {
             name = format!("{name} @{baud}");
         }
         let kind = HostKind::Serial { via: via.into(), port: port.into(), baud };
-        match self.settings.profiles.iter_mut().find(|p| p.name == name) {
+        match self.model.settings.profiles.iter_mut().find(|p| p.name == name) {
             Some(p) => p.kind = kind,
-            None => self.settings.profiles.push(Profile { name: name.clone(), kind }),
+            None => self.model.settings.profiles.push(Profile { name: name.clone(), kind }),
         }
         self.save_settings();
         self.new_tab(&name, None);
@@ -252,19 +252,19 @@ impl App {
 
     /// Tabs of this weft that have `port` on `via` open.
     fn serial_tab(&self, via: &str, port: &str) -> Option<String> {
-        self.serial_tab_id(via, port).map(|id| self.panes[&id].title())
+        self.serial_tab_id(via, port).map(|id| self.model.panes[&id].title())
     }
 
     fn serial_tab_id(&self, via: &str, port: &str) -> Option<usize> {
         let port = port_name(port);
-        self.panes.iter().find_map(|(id, p)| match self.profile(&p.host).kind {
+        self.model.panes.iter().find_map(|(id, p)| match self.profile(&p.host).kind {
             HostKind::Serial { via: v, port: q, .. } if v == via && port_name(&q) == port && !p.exited => Some(*id),
             _ => None,
         })
     }
 
     pub fn ui_serial_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut d) = self.serial_dialog.take() else { return };
+        let Some(mut d) = self.win.serial_dialog.take() else { return };
         let mut go_to: Option<usize> = None;
         if let Some(ports) = d.local.as_ref().and_then(|rx| rx.try_recv().ok()) {
             d.ports = Some(ports);
@@ -274,7 +274,7 @@ impl App {
         let mut ask = false;
         let mut go: Option<(String, String, u32)> = None;
         let hosts: Vec<String> = std::iter::once("local".to_string())
-            .chain(self.settings.profiles.iter().filter(|p| matches!(p.kind, HostKind::Ssh { .. } | HostKind::Custom { .. })).map(|p| p.name.clone()))
+            .chain(self.model.settings.profiles.iter().filter(|p| matches!(p.kind, HostKind::Ssh { .. } | HostKind::Custom { .. })).map(|p| p.name.clone()))
             .collect();
         crate::widgets::dialog(ctx, "Serial console", vec2(520.0, 460.0)).open(&mut open).resizable(true).show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -358,14 +358,14 @@ impl App {
                     // the tab that has it): that tab, not a second.
                     Some(id) if d.host == "local" => {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(format!("{p} is open in this weft already, in the tab \"{}\" (a port of this PC opens once).", self.panes[&id].title())).color(theme::warn()));
+                            ui.label(RichText::new(format!("{p} is open in this weft already, in the tab \"{}\" (a port of this PC opens once).", self.model.panes[&id].title())).color(theme::warn()));
                             if ui.button("Go to that tab").clicked() {
                                 go_to = Some(id);
                             }
                         });
                     }
                     Some(id) => {
-                        ui.label(RichText::new(format!("{p} is open in this weft already, in the tab \"{}\". Two readers split the data and both see garbage: press Open again to open it anyway.", self.panes[&id].title())).color(theme::warn()));
+                        ui.label(RichText::new(format!("{p} is open in this weft already, in the tab \"{}\". Two readers split the data and both see garbage: press Open again to open it anyway.", self.model.panes[&id].title())).color(theme::warn()));
                     }
                     None => {
                         ui.label(RichText::new(format!("{p} is open in another program (above). Two readers split the data and both see garbage: press Open again to open it anyway.")).color(theme::warn()));
@@ -378,7 +378,7 @@ impl App {
                     .color(theme::text_faint()),
             );
         });
-        self.serial_dialog = Some(d);
+        self.win.serial_dialog = Some(d);
         if ask {
             self.ask_serial_ports();
         }
@@ -386,14 +386,14 @@ impl App {
         // Open again to join it (another program's on a remote host: the
         // bridge asks).
         if let Some(id) = go_to {
-            self.serial_dialog = None;
+            self.win.serial_dialog = None;
             self.focus_pane(id);
             return;
         }
         let ours: Option<usize> = go.as_ref().and_then(|(via, port, _)| self.serial_tab_id(via, port));
         let busy = |d: &SerialDialog, port: &str| ours.is_some() || (d.host == "local" && matches!(&d.ports, Some(Ok(v)) if v.iter().any(|p| p.port == port && !p.holders.is_empty())));
         if let Some((via, port, baud)) = go.take_if(|(via, port, _)| {
-            let d = self.serial_dialog.as_mut().unwrap();
+            let d = self.win.serial_dialog.as_mut().unwrap();
             // A port of this PC a tab has: never a second (it can't open).
             let again_ok = !(ours.is_some() && via == "local");
             if busy(d, port) && (d.anyway.as_deref() != Some(port.as_str()) || !again_ok) {
@@ -403,10 +403,10 @@ impl App {
             }
             true
         }) {
-            self.serial_dialog = None;
+            self.win.serial_dialog = None;
             self.open_serial(&via, &port, baud);
         } else if !open {
-            self.serial_dialog = None;
+            self.win.serial_dialog = None;
         }
     }
 }
@@ -585,12 +585,12 @@ impl SerialLogView {
 impl App {
     /// The serial log viewer, on `pane_host`'s log of today when given.
     pub fn open_serial_log(&mut self, pane_host: Option<&str>) {
-        let logs = self.data.path("logs");
-        self.serial_log = Some(SerialLogView::new(&logs, pane_host.map(String::from)));
+        let logs = self.model.data.path("logs");
+        self.win.serial_log = Some(SerialLogView::new(&logs, pane_host.map(String::from)));
     }
 
     pub fn ui_serial_log(&mut self, ctx: &egui::Context) {
-        let Some(mut v) = self.serial_log.take() else { return };
+        let Some(mut v) = self.win.serial_log.take() else { return };
         let mut open = true;
         let mut reread = false;
         let mut pick: Option<std::path::PathBuf> = None;
@@ -602,7 +602,7 @@ impl App {
         if v.checked.elapsed() >= std::time::Duration::from_millis(700) {
             v.checked = std::time::Instant::now();
             if let Some(h) = v.follow.clone() {
-                let today = self.data.path("logs").join(serial_log::file_name(&h, &crate::records::today()));
+                let today = self.model.data.path("logs").join(serial_log::file_name(&h, &crate::records::today()));
                 if v.file.as_ref() != Some(&today) && today.is_file() {
                     pick = Some(today);
                 }
@@ -613,7 +613,7 @@ impl App {
             }
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(700));
-        let modes = &mut self.settings.search;
+        let modes = &mut self.model.settings.search;
         let before = *modes;
         crate::widgets::dialog(ctx, "Serial console log", vec2(760.0, 560.0)).open(&mut open).resizable(true).show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -632,7 +632,7 @@ impl App {
                     }
                 });
                 if crate::icons::button(ui, crate::icons::Icon::Refresh, "list the logs and read this one again").clicked() {
-                    v.files = serial_log::files(&self.data.path("logs"));
+                    v.files = serial_log::files(&self.model.data.path("logs"));
                     // A port followed with no log today yet: still that one
                     // (taken up when its file comes), not another's.
                     pick = if v.file.is_none() && v.follow.is_some() { None } else { v.file.clone().or_else(|| v.files.first().cloned()) };
@@ -672,7 +672,7 @@ impl App {
             ui.horizontal(|ui| {
                 let note = if v.bad_query { "the query can't be read".to_string() } else { format!("{} of {} lines", v.hits.len(), v.lines.len()) };
                 ui.label(RichText::new(note).size(11.0).color(if v.bad_query { theme::error() } else { theme::text_faint() }));
-                if !self.settings.records.serial_log.on {
+                if !self.model.settings.records.serial_log.on {
                     ui.label(RichText::new("· serial logs are off (Privacy…)").size(11.0).color(theme::warn()));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -730,7 +730,7 @@ impl App {
             self.save_settings();
         }
         if let Some(f) = pick {
-            v.files = serial_log::files(&self.data.path("logs"));
+            v.files = serial_log::files(&self.model.data.path("logs"));
             v.missing = false;
             v.file = Some(f);
             reread = true;
@@ -741,13 +741,13 @@ impl App {
             v.read_more();
         }
         if let Some((title, text)) = to_editor {
-            self.actions.push(crate::app::Action::OpenScratch(title, text));
+            self.win.actions.push(crate::app::Action::OpenScratch(title, text));
         }
         if let Some(s) = copy {
-            self.actions.push(crate::app::Action::Copy(s));
+            self.win.actions.push(crate::app::Action::Copy(s));
         }
         if open {
-            self.serial_log = Some(v);
+            self.win.serial_log = Some(v);
         }
     }
 }

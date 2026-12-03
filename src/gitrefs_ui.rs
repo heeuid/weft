@@ -10,7 +10,7 @@ use crate::app::{App, Pending};
 use crate::diffview::DiffSpec;
 use crate::theme;
 use egui::{RichText, TextEdit, Ui};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::time::{Duration, Instant};
 use weft_core::gitlog;
 use weft_core::gitrefs::{self, Act, Ref, RefKind, Stash};
@@ -18,8 +18,10 @@ use weft_core::gitrefs::{self, Act, Ref, RefKind, Stash};
 /// A delete or a drop pressed once goes when pressed again within this.
 const ARMED: Duration = Duration::from_secs(5);
 
+/// A work tree's branches, tags and stashes as last read: the same for
+/// every window (`model.git.refs`).
 #[derive(Default)]
-pub struct RefsView {
+pub struct RefsData {
     pub refs: Vec<Ref>,
     pub stashes: Vec<Stash>,
     asking: u64,
@@ -30,6 +32,11 @@ pub struct RefsView {
     stash_error: Option<String>,
     /// An answer cut short (too many to show all).
     cut: (bool, bool),
+}
+
+/// A window's Branches section of a work tree (`win.git.refs`).
+#[derive(Default)]
+pub struct RefsView {
     pub query: String,
     pub stash_message: String,
     /// What a click showed last (a ref's full name, a stash's hash).
@@ -79,18 +86,18 @@ fn commit_of(r: &Ref) -> String {
 impl App {
     /// The refs and stashes asked for.
     pub fn refs_ask(&mut self, host: &str, top: &str) {
-        let v = self.git.refs.entry((host.to_string(), top.to_string())).or_default();
+        let v = self.model.git.refs.entry((host.to_string(), top.to_string())).or_default();
         v.asking += 1;
         v.waiting = 2;
         let asking = v.asking;
-        self.request(host, json!({"op": "git", "dir": top, "args": gitrefs::REF_ARGS}), Pending::GitRefList { top: top.to_string(), asking });
-        self.request(host, json!({"op": "git", "dir": top, "args": gitrefs::STASH_ARGS}), Pending::GitStashList { top: top.to_string(), asking });
+        self.request(host, weft_core::agent::Op::Git { dir: top.into(), args: weft_core::agent::strings(gitrefs::REF_ARGS), input: None }, Pending::GitRefList { top: top.to_string(), asking });
+        self.request(host, weft_core::agent::Op::Git { dir: top.into(), args: weft_core::agent::strings(gitrefs::STASH_ARGS), input: None }, Pending::GitStashList { top: top.to_string(), asking });
     }
 
     /// Something changed there (a command of ours, HEAD moved): asked
     /// again if they were.
     pub fn refs_changed(&mut self, host: &str, top: &str) {
-        if self.git.refs.contains_key(&(host.to_string(), top.to_string())) {
+        if self.model.git.refs.contains_key(&(host.to_string(), top.to_string())) {
             self.refs_ask(host, top);
         }
     }
@@ -98,7 +105,7 @@ impl App {
     /// The refs or the stashes came.
     #[allow(clippy::too_many_arguments)]
     pub fn on_git_ref_list(&mut self, host: &str, top: String, asking: u64, stashes: bool, ok: bool, r: &Value, err: String) {
-        let Some(v) = self.git.refs.get_mut(&(host.to_string(), top)) else { return };
+        let Some(v) = self.model.git.refs.get_mut(&(host.to_string(), top)) else { return };
         if v.asking != asking {
             return;
         }
@@ -140,7 +147,7 @@ impl App {
     /// A pop or drop: the stashes read again first (busy meanwhile).
     fn stash_then(&mut self, host: &str, top: &str, hash: String, pop: bool) {
         self.git_set_busy(host, top, Some(if pop { "pop stash" } else { "drop stash" }));
-        self.request(host, json!({"op": "git", "dir": top, "args": gitrefs::STASH_ARGS}), Pending::GitStashThen { top: top.to_string(), hash, pop });
+        self.request(host, weft_core::agent::Op::Git { dir: top.into(), args: weft_core::agent::strings(gitrefs::STASH_ARGS), input: None }, Pending::GitStashThen { top: top.to_string(), hash, pop });
     }
 
     fn refs_act(&mut self, host: &str, top: &str, act: Act) {
@@ -153,7 +160,7 @@ impl App {
     /// The Branches section of the Git tab. `clean`: nothing to stash.
     pub fn ui_git_refs(&mut self, ui: &mut Ui, host: &str, top: &str, clean: bool) {
         let key = (host.to_string(), top.to_string());
-        if !self.git.refs.contains_key(&key) {
+        if !self.model.git.refs.contains_key(&key) {
             self.refs_ask(host, top);
         }
         let busy = self.git_busy(host, top);
@@ -167,7 +174,8 @@ impl App {
         let mut stash_then: Option<(String, bool)> = None;
         let mut ask = false;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        let Some(v) = self.git.refs.get_mut(&key) else { return };
+        let Some(d) = self.model.git.refs.get(&key) else { return };
+        let v = self.win.git.refs.entry(key.clone()).or_default();
         if v.armed.as_ref().is_some_and(|(_, t)| t.elapsed() >= ARMED) {
             v.armed = None;
         }
@@ -179,24 +187,24 @@ impl App {
             if crate::icons::button(ui, crate::icons::Icon::Refresh, "read them again").clicked() {
                 ask = true;
             }
-            if v.waiting > 0 {
+            if d.waiting > 0 {
                 ui.spinner();
             }
         });
-        for e in [&v.error, &v.stash_error].into_iter().flatten() {
+        for e in [&d.error, &d.stash_error].into_iter().flatten() {
             ui.colored_label(theme::error(), e);
         }
-        if v.cut.0 || v.cut.1 {
+        if d.cut.0 || d.cut.1 {
             ui.label(RichText::new("too many to show all: the first ones only").size(11.5).color(theme::warn()));
         }
-        if !v.refs.is_empty() && !v.refs.iter().any(|r| r.head) {
+        if !d.refs.is_empty() && !d.refs.iter().any(|r| r.head) {
             ui.label(RichText::new("no branch checked out (HEAD detached: a commit of its own)").size(11.5).color(theme::text_faint()));
         }
         let tf = crate::find::TextFilter::new(&v.query);
         v.drawn = 0;
         egui::ScrollArea::vertical().id_salt(("git-refs", host, top)).auto_shrink([false, false]).show(ui, |ui| {
             for (kind, title) in [(RefKind::Branch, "Branches"), (RefKind::Remote, "Remote branches"), (RefKind::Tag, "Tags")] {
-                let rows: Vec<usize> = (0..v.refs.len()).filter(|&i| v.refs[i].kind == kind && (tf.hit(v.refs[i].name()) || tf.hit(&v.refs[i].subject))).collect();
+                let rows: Vec<usize> = (0..d.refs.len()).filter(|&i| d.refs[i].kind == kind && (tf.hit(d.refs[i].name()) || tf.hit(&d.refs[i].subject))).collect();
                 if rows.is_empty() && kind != RefKind::Branch {
                     continue;
                 }
@@ -205,12 +213,12 @@ impl App {
                         ui.label(RichText::new(if v.query.is_empty() { "none yet" } else { "none found" }).size(12.0).color(theme::text_faint()));
                     }
                     for i in rows {
-                        let renamed = kind == RefKind::Branch && v.renaming.as_ref().is_some_and(|(f, _, _)| f == v.refs[i].name());
+                        let renamed = kind == RefKind::Branch && v.renaming.as_ref().is_some_and(|(f, _, _)| f == d.refs[i].name());
                         if v.row_h > 0.0 && !renamed && !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), v.row_h))) {
                             ui.allocate_space(egui::vec2(1.0, v.row_h));
                             continue;
                         }
-                        let r = v.refs[i].clone();
+                        let r = d.refs[i].clone();
                         v.drawn += 1;
                         // (Each row's ids its own: a menu open stays on its
                         // ref when one above comes or goes.)
@@ -277,7 +285,7 @@ impl App {
                                     RefKind::Tag => "Check out (its commit, no branch)",
                                 };
                                 if ui.add_enabled(idle && !r.head, egui::Button::new(checkout)).clicked() {
-                                    match self::checkout(&v.refs, &r) {
+                                    match self::checkout(&d.refs, &r) {
                                         Ok(a) => act = Some(a),
                                         Err(e) => said = Some(e),
                                     }
@@ -345,7 +353,7 @@ impl App {
                 });
             }
             // Stashes: the changes put away, and each one put away before.
-            let stashes: Vec<Stash> = v.stashes.iter().filter(|s| tf.hit(&s.subject) || tf.hit(&s.name)).cloned().collect();
+            let stashes: Vec<Stash> = d.stashes.iter().filter(|s| tf.hit(&s.subject) || tf.hit(&s.name)).cloned().collect();
             egui::CollapsingHeader::new(RichText::new(format!("Stashes \u{00b7} {}", stashes.len())).size(12.0)).id_salt("git-refs-stashes").default_open(true).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(TextEdit::singleline(&mut v.stash_message).hint_text("what it is (optional)").desired_width((ui.available_width() - 110.0).max(80.0)));
@@ -424,18 +432,18 @@ impl App {
             self.open_diff(host, top, spec, preview);
         }
         if let Some(n) = naming {
-            self.git.naming = Some(n);
+            self.win.git.naming = Some(n);
         }
         if let Some(text) = copy {
             ui.ctx().copy_text(text);
         }
         if let Some(full) = in_log {
-            let h = self.git.history.entry(key.clone()).or_default();
+            let h = self.win.git.history.entry(key.clone()).or_default();
             h.all = false;
             h.refs = vec![full];
             // Its commits, not a search's left in the field.
             h.query.clear();
-            self.git.section = crate::gitlog_ui::Section::History;
+            self.win.git.section = crate::gitlog_ui::Section::History;
             self.history_ask(host, top, false);
         }
     }

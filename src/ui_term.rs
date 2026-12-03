@@ -893,12 +893,12 @@ pub fn split_junctions(splits: &[SplitHandle]) -> Vec<crate::app::Junction> {
 impl App {
     pub fn ui_panes(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
-        let Some(tab) = self.tabs.get(self.active_tab) else { return };
+        let Some(tab) = self.win.tabs.get(self.win.active_tab) else { return };
         let mut panes = Vec::new();
         let mut splits = Vec::new();
         let active = tab.active;
         let zoomed = tab_layout(tab, rect, &mut panes, &mut splits);
-        self.pane_rects = panes.clone();
+        self.win.pane_rects = panes.clone();
         let multi = panes.len() > 1 || zoomed;
         // Over a junction the splitters under it stand aside (see the panel
         // borders): right on the point the thin splitter used to win.
@@ -907,7 +907,7 @@ impl App {
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let near = |i: usize| pointer.is_some_and(|p| junctions.iter().any(|j| (j.0.contains(&i) || j.1.contains(&i)) && Rect::from_center_size(j.2, vec2(JUNCTION, JUNCTION)).contains(p)));
         for (i, (path, handle, vertical, parent)) in splits.iter().cloned().enumerate() {
-            let id = Id::new(("split", self.active_tab, path.clone()));
+            let id = Id::new(("split", self.win.active_tab, path.clone()));
             if near(i) && !ui.ctx().is_being_dragged(id) {
                 ui.painter().rect_filled(handle, CornerRadius::ZERO, theme::bg_base());
                 continue;
@@ -925,7 +925,7 @@ impl App {
                     } else {
                         (pos.y - parent.top()) / parent.height()
                     };
-                    if let Some(ratio) = self.tabs[self.active_tab].root.ratio_at(&path) {
+                    if let Some(ratio) = self.win.tabs[self.win.active_tab].root.ratio_at(&path) {
                         *ratio = r.clamp(0.1, 0.9);
                     }
                 }
@@ -936,7 +936,7 @@ impl App {
         for (vs, hs, at) in junctions {
             let paths: Vec<Vec<bool>> = vs.iter().chain(&hs).map(|&i| splits[i].0.clone()).collect();
             let zone = Rect::from_center_size(at, vec2(JUNCTION, JUNCTION));
-            let resp = ui.interact(zone, Id::new(("junction", self.active_tab, paths)), Sense::drag());
+            let resp = ui.interact(zone, Id::new(("junction", self.win.active_tab, paths)), Sense::drag());
             let hot = resp.hovered() || resp.dragged();
             if hot {
                 ui.ctx().set_cursor_icon(CursorIcon::Move);
@@ -945,7 +945,7 @@ impl App {
             if resp.dragged() {
                 if let Some(pos) = resp.interact_pointer_pos() {
                     // Every splitter there: verticals follow x, horizontals y.
-                    let root = &mut self.tabs[self.active_tab].root;
+                    let root = &mut self.win.tabs[self.win.active_tab].root;
                     for &i in &vs {
                         let (path, _, _, parent) = &splits[i];
                         if let Some(r) = root.ratio_at(path) {
@@ -962,7 +962,7 @@ impl App {
             }
         }
         for (id, r) in panes {
-            if self.panes.contains_key(&id) {
+            if self.model.panes.contains_key(&id) {
                 self.ui_pane(ui, id, r, id == active, multi);
             }
         }
@@ -972,12 +972,12 @@ impl App {
             let label = "ZOOM · click to restore";
             let g = ui.painter().layout_no_wrap(label.into(), FontId::proportional(11.0), theme::accent());
             let pill = Rect::from_min_size(pos2(rect.right() - 90.0 - g.size().x - 16.0, rect.top() + 4.0), vec2(g.size().x + 16.0, 16.0));
-            let resp = ui.interact(pill, Id::new(("zoom-badge", self.active_tab)), Sense::click());
+            let resp = ui.interact(pill, Id::new(("zoom-badge", self.win.active_tab)), Sense::click());
             let alpha = if resp.hovered() { 70 } else { 40 };
             ui.painter().rect_filled(pill, CornerRadius::same(8), theme::tint(theme::accent(), alpha));
             ui.painter().galley(pos2(pill.left() + 8.0, pill.center().y - g.size().y / 2.0), g, theme::accent());
             if resp.on_hover_text("restore split layout (Ctrl+Shift+Z)").clicked() {
-                self.actions.push(Action::ToggleZoom);
+                self.win.actions.push(Action::ToggleZoom);
             }
         }
     }
@@ -986,10 +986,10 @@ impl App {
     /// half of the pane under the pointer (split there) or its middle (swap)
     /// — and move it there on release.
     fn pane_drop(&mut self, ui: &mut Ui) {
-        let Some(src) = self.pane_drag else { return };
+        let Some(src) = self.win.pane_drag else { return };
         let (pos, released) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.any_released() || !i.pointer.primary_down()));
-        let target = pos.and_then(|p| self.pane_rects.iter().find(|(id, r)| *id != src && r.contains(p)).map(|&(id, r)| (id, r, p)));
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("pane-drop")));
+        let target = pos.and_then(|p| self.win.pane_rects.iter().find(|(id, r)| *id != src && r.contains(p)).map(|&(id, r)| (id, r, p)));
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, self.win.id("pane-drop")));
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         let drop = target.map(|(id, r, p)| {
             let (fx, fy) = ((p.x - r.left()) / r.width(), (p.y - r.top()) / r.height());
@@ -1024,8 +1024,8 @@ impl App {
             }
         }
         if released {
-            self.pane_drag = None;
-            if let (Some((target, side, _)), Some(tab)) = (drop, self.tabs.get_mut(self.active_tab)) {
+            self.win.pane_drag = None;
+            if let (Some((target, side, _)), Some(tab)) = (drop, self.win.tabs.get_mut(self.win.active_tab)) {
                 let root = std::mem::replace(&mut tab.root, crate::app::Node::Leaf(src));
                 tab.root = root.moved(src, target, side);
                 tab.active = src;
@@ -1035,7 +1035,7 @@ impl App {
     }
 
     fn ui_pane(&mut self, ui: &mut Ui, id: usize, rect: Rect, active: bool, multi: bool) {
-        let font = theme::term_font(self.settings.font_size);
+        let font = theme::term_font(self.model.settings.font_size);
         let (cw, ch) = ui.fonts(|f| (theme::cell_width(f, &font), f.row_height(&font).ceil()));
         let header_h = if multi { 24.0 } else { 0.0 };
         let gutter = 14.0;
@@ -1053,7 +1053,7 @@ impl App {
             // Apply a new size only once it has been stable for a moment: while a
             // splitter is dragged, every intermediate width would reflow the
             // buffer and send the shell a SIGWINCH (each redraws the prompt).
-            let p = self.panes.get_mut(&id).unwrap();
+            let p = self.model.panes.get_mut(&id).unwrap();
             let want = (cols, rows);
             if (p.term.cols, p.term.rows) != want {
                 let settle = Duration::from_millis(120);
@@ -1093,7 +1093,7 @@ impl App {
 
         // 2. visual rows / window
         let (all, top, window) = {
-            let t = &self.panes[&id].term;
+            let t = &self.model.panes[&id].term;
             if t.alt_active {
                 let w: Vec<VRow> = (0..t.rows).map(VRow::Screen).collect();
                 (Vec::new(), 0, w)
@@ -1107,7 +1107,7 @@ impl App {
                 // (issue #4).
                 // (Never the row copy mode's cursor is on: it stays in sight,
                 // and its scroll below counts on it.)
-                let copy_row = self.panes[&id].copy.map(|c| c.cur.0);
+                let copy_row = self.model.panes[&id].copy.map(|c| c.cur.0);
                 let spare = if t.rows > rows {
                     let cursor = t.cursor_abs();
                     let blank_below = all
@@ -1120,7 +1120,7 @@ impl App {
                     0
                 };
                 let n = all.len() - spare;
-                let p = self.panes.get_mut(&id).unwrap();
+                let p = self.model.panes.get_mut(&id).unwrap();
                 p.scroll = p.scroll.min(n.saturating_sub(rows));
                 // Copy mode: scroll so its cursor stays on screen.
                 if let Some(cm) = p.copy {
@@ -1148,8 +1148,8 @@ impl App {
         // the cursor's (it counted the blank rows below, so three lines at
         // the top were raised too); and by whole rows (the top one was left
         // cut in two, under the tab bar).
-        let lift = if self.panes[&id].exited {
-            let t = &self.panes[&id].term;
+        let lift = if self.model.panes[&id].exited {
+            let t = &self.model.panes[&id].term;
             let cursor = t.cursor_abs();
             let reach = window.iter().rposition(|v| match v {
                 VRow::Fold(..) => true,
@@ -1174,9 +1174,9 @@ impl App {
                 acts.push(Action::Focus(id));
             }
         }
-        if active && self.focus_term && self.panes[&id].composer.is_none() && self.panes[&id].search.as_ref().map(|s| !s.focus).unwrap_or(true) {
+        if active && self.win.focus_term && self.model.panes[&id].composer.is_none() && self.model.panes[&id].search.as_ref().map(|s| !s.focus).unwrap_or(true) {
             resp.request_focus();
-            self.focus_term = false;
+            self.win.focus_term = false;
         }
         let focused = ui.memory(|m| m.has_focus(term_id));
         if focused {
@@ -1184,8 +1184,8 @@ impl App {
                 m.set_focus_lock_filter(term_id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
             });
         }
-        let host = self.panes[&id].host.clone();
-        let home = self.conns.get(&host).and_then(|c| c.home());
+        let host = self.model.panes[&id].host.clone();
+        let home = self.model.conns.get(&host).and_then(|c| c.home());
         let mods = ui.input(|i| i.modifiers);
         let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| inner.contains(*p) && resp.hovered());
         let hit = |t: &Term, pos: egui::Pos2| -> Option<(u64, usize)> {
@@ -1194,13 +1194,13 @@ impl App {
             window.get(i).and_then(|v| v.abs(t)).map(|a| (a, col))
         };
 
-        let key_pass = self.key_pass.clone();
+        let key_pass = self.model.key_pass.clone();
         // Copy's and paste's keys: done here, with this terminal's
         // selection and the text pasted.
-        let clip: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)> = self.keymap.iter().filter(|(c, _)| matches!(c, crate::ui_panels::Cmd::Copy | crate::ui_panels::Cmd::Paste)).cloned().collect();
+        let clip: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)> = self.model.keymap.iter().filter(|(c, _)| matches!(c, crate::ui_panels::Cmd::Copy | crate::ui_panels::Cmd::Paste)).cloned().collect();
         let mut ask_paste = false;
         {
-            let p = self.panes.get_mut(&id).unwrap();
+            let p = self.model.panes.get_mut(&id).unwrap();
             let t_alt = p.term.alt_active;
             // Settings "keys" give this key press to the program.
             let to_app = |k: Key, m: Modifiers| crate::ui_panels::key_to_app(&key_pass, k, m, t_alt);
@@ -1540,7 +1540,7 @@ impl App {
         // off rather than drawn over the pane's header.)
         let whole = painter.clone();
         let painter = if lift > 0.0 { painter.with_clip_rect(painter.clip_rect().intersect(inner.expand2(vec2(2.0, 0.0)))) } else { painter };
-        let p = &self.panes[&id];
+        let p = &self.model.panes[&id];
         let t = &p.term;
         for (i, vr) in window.iter().enumerate() {
             let y = row_y(i);
@@ -1827,7 +1827,7 @@ impl App {
             if let (Some((r, under)), true) = (cursor_now, p.composer.is_none()) {
                 drawn = Some(r);
                 if focused {
-                    match self.settings.cursor_style {
+                    match self.model.settings.cursor_style {
                         // Thin bar / underline: the character stays fully visible.
                         CursorStyle::Bar => {
                             let bar = Rect::from_min_size(pos2(r.left(), r.top() + 1.0), vec2(2.0, ch - 2.0));
@@ -1899,11 +1899,11 @@ impl App {
             let title_clip = Rect::from_min_max(hr.min, pos2(zx - 6.0, hr.bottom()));
             // The header moves the pane: drag it onto another pane of the tab.
             let grab = ui.interact(title_clip, Id::new(("pane-grab", id)), Sense::click_and_drag());
-            if grab.hovered() && self.pane_drag.is_none() {
+            if grab.hovered() && self.win.pane_drag.is_none() {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
             if grab.drag_started() {
-                self.pane_drag = Some(id);
+                self.win.pane_drag = Some(id);
             }
             if grab.clicked() && !active {
                 acts.push(Action::Focus(id));
@@ -1913,7 +1913,7 @@ impl App {
             if icons::overlay_button_styled(ui, Rect::from_min_size(pos2(bx, hr.top() + 2.0), vec2(20.0, 20.0)), Id::new(("close", id)), Icon::Cross, "close pane (Ctrl+Shift+W)", true).clicked() {
                 acts.push(Action::ClosePane(id));
             }
-            let zoomed = self.tabs.get(self.active_tab).map(|t| t.zoomed).unwrap_or(false);
+            let zoomed = self.win.tabs.get(self.win.active_tab).map(|t| t.zoomed).unwrap_or(false);
             let (zi, ztip) = if zoomed { (Icon::Restore, "restore split layout (Ctrl+Shift+Z)") } else { (Icon::Maximize, "zoom this pane (Ctrl+Shift+Z)") };
             if icons::overlay_button(ui, Rect::from_min_size(pos2(zx, hr.top() + 2.0), vec2(20.0, 20.0)), Id::new(("zoom", id)), zi, ztip).clicked() {
                 acts.push(Action::Focus(id));
@@ -1940,7 +1940,7 @@ impl App {
         let menu_open = ui.data(|d| d.get_temp::<bool>(menu_id).unwrap_or(false));
         // Copy / paste by the right button (Windows Terminal's way): the
         // menu only with Shift.
-        let quick = self.settings.right_click == crate::app::RightClick::Paste && !app_mouse && !mods.shift && !menu_open;
+        let quick = self.model.settings.right_click == crate::app::RightClick::Paste && !app_mouse && !mods.shift && !menu_open;
         let right_clicked = quick && resp.secondary_clicked();
         let ours = (!app_mouse || mods.shift || menu_open) && !quick;
         let mut paste = false;
@@ -2016,7 +2016,7 @@ impl App {
         // composed ("돼" typed as "ㄷ" + "ㅙ"). While composing, the position stays
         // put even if the app redraws and moves the cursor around.
         {
-            let pm = self.panes.get_mut(&id).unwrap();
+            let pm = self.model.panes.get_mut(&id).unwrap();
             // A right click copies what is selected (and lets it go), or
             // pastes; the menu's Paste the same. The clipboard's text is
             // asked for and goes as any paste (asked before when it would
@@ -2051,7 +2051,7 @@ impl App {
             }
         }
         if focused {
-            let pm = self.panes.get_mut(&id).unwrap();
+            let pm = self.model.panes.get_mut(&id).unwrap();
             let fallback = Rect::from_min_size(inner.min, vec2(cw, ch));
             let r = ime_anchor(!pm.preedit.is_empty(), pm.ime_rect, cursor_rect, fallback);
             pm.ime_rect = Some(r);
@@ -2064,8 +2064,8 @@ impl App {
             if clip.height() <= 0.0 {
                 continue;
             }
-            let at_prompt = self.panes[&id].term.at_prompt();
-            let p = self.panes.get_mut(&id).unwrap();
+            let at_prompt = self.model.panes[&id].term.at_prompt();
+            let p = self.model.panes.get_mut(&id).unwrap();
             let w = &mut p.widgets[wi];
             let mut child = ui.new_child(UiBuilder::new().max_rect(r).id_salt(("widget", id, wi)));
             child.set_clip_rect(clip);
@@ -2073,15 +2073,15 @@ impl App {
         }
         self.ui_composer(ui, id, inner, cursor_rect, ch, &font, &mut acts);
         self.ui_search(ui, id, inner, &all, rows);
-        self.actions.extend(acts);
+        self.win.actions.extend(acts);
     }
 
     // The pane's layout as the caller has just worked it out.
     #[allow(clippy::too_many_arguments)]
     fn ui_composer(&mut self, ui: &mut Ui, id: usize, inner: Rect, cursor: Option<Rect>, ch: f32, font: &FontId, acts: &mut Vec<Action>) {
-        let p = self.panes.get_mut(&id).unwrap();
+        let p = self.model.panes.get_mut(&id).unwrap();
         let Some(c) = p.composer.as_mut() else { return };
-        let hist = self.history.get(&p.host);
+        let hist = self.model.history.get(&p.host);
         let cid = Id::new(("composer", id));
         let lines = (c.text.matches('\n').count() + 1).clamp(1, 10);
         let cand_rows = if c.cands.len() > 1 { 1 } else { 0 };
@@ -2218,17 +2218,17 @@ impl App {
                 acts.push(Action::Type(id, text));
                 acts.push(Action::Send(id, b"\r".to_vec()));
             }
-            self.focus_term = true;
+            self.win.focus_term = true;
         } else if close {
             p.composer = None;
-            self.focus_term = true;
+            self.win.focus_term = true;
         }
     }
 
     fn ui_search(&mut self, ui: &mut Ui, id: usize, inner: Rect, all: &[VRow], rows: usize) {
         // Aa as set here is how the next find starts (kept in settings).
         let mut remember_icase: Option<bool> = None;
-        let p = self.panes.get_mut(&id).unwrap();
+        let p = self.model.panes.get_mut(&id).unwrap();
         let Some(s) = p.search.as_mut() else { return };
         if s.seen_generation != p.term.generation {
             s.hits = p.term.search(&s.query, s.icase);
@@ -2296,17 +2296,17 @@ impl App {
         }
         if close {
             p.search = None;
-            self.focus_term = true;
+            self.win.focus_term = true;
         }
         if let Some(icase) = remember_icase {
-            self.settings.search.terminal_icase = icase;
+            self.model.settings.search.terminal_icase = icase;
         }
     }
 
     /// Scroll the active pane to the previous/next command block.
     pub fn jump_block(&mut self, dir: i32) {
         let Some(id) = self.active_pane_id() else { return };
-        let p = self.panes.get_mut(&id).unwrap();
+        let p = self.model.panes.get_mut(&id).unwrap();
         if p.term.alt_active {
             return;
         }
@@ -2354,9 +2354,9 @@ mod tests {
         frame(&mut app, vec![]);
         frame(&mut app, vec![]);
         let mut ids = Vec::new();
-        app.tabs[0].root.leaves(&mut ids);
+        app.win.tabs[0].root.leaves(&mut ids);
         let [first, _, third] = ids[..] else { panic!("{ids:?}") };
-        let rect = |app: &App, id| app.pane_rects.iter().find(|p| p.0 == id).unwrap().1;
+        let rect = |app: &App, id| app.win.pane_rects.iter().find(|p| p.0 == id).unwrap().1;
         let (from, to) = (rect(&app, third).left_top() + vec2(60.0, 12.0), rect(&app, first).left_center() + vec2(30.0, 0.0));
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         frame(&mut app, vec![egui::Event::PointerMoved(from)]);
@@ -2364,15 +2364,15 @@ mod tests {
         for k in 1..=10 {
             frame(&mut app, vec![egui::Event::PointerMoved(from + (to - from) * k as f32 / 10.0)]);
         }
-        assert_eq!(app.pane_drag, Some(third), "the header drag started");
+        assert_eq!(app.win.pane_drag, Some(third), "the header drag started");
         frame(&mut app, vec![button(to, false)]);
         frame(&mut app, vec![]);
-        assert_eq!(app.pane_drag, None);
+        assert_eq!(app.win.pane_drag, None);
         // The third pane is now left of the first, at the same height.
         let (a, b) = (rect(&app, third), rect(&app, first));
         assert!(a.right() <= b.left() + 1.0 && (a.top() - b.top()).abs() < 1.0, "third {a:?} first {b:?}");
         // A second editor, dragged by its grip to the left of the terminals.
-        app.editor.visible = true;
+        app.win.editor.visible = true;
         let first_editor = PanelId::first(Region::Editor);
         app.split_panel(first_editor, crate::app::Dock::Bottom);
         let second = PanelId { region: Region::Editor, n: 1 };
@@ -2385,7 +2385,7 @@ mod tests {
         };
         layout_frame(&mut app, vec![]);
         layout_frame(&mut app, vec![]);
-        let panel = |app: &App, p: PanelId| app.panel_rects[&p];
+        let panel = |app: &App, p: PanelId| app.win.panel_rects[&p];
         assert!(panel(&app, second).top() > panel(&app, first_editor).top(), "the new editor is below the first");
         // Its grip: the first thing in the panel, after the frame's margin.
         let grip = panel(&app, second).left_top() + vec2(8.0 + 7.0, 6.0 + 10.0);
@@ -2395,12 +2395,12 @@ mod tests {
         for k in 1..=10 {
             layout_frame(&mut app, vec![egui::Event::PointerMoved(grip + (to - grip) * k as f32 / 10.0)]);
         }
-        assert_eq!(app.dock_drag, Some(second), "the grip drag started");
+        assert_eq!(app.win.dock_drag, Some(second), "the grip drag started");
         layout_frame(&mut app, vec![button(to, false)]);
         layout_frame(&mut app, vec![]);
         let (ed, terms) = (panel(&app, second), panel(&app, PanelId::TERMS));
         assert!(ed.right() <= terms.left() + 1.0, "second editor {ed:?} left of the terminals {terms:?}");
-        assert!(app.settings.layout.contains(first_editor), "the first editor stays");
+        assert!(app.win.state.layout.contains(first_editor), "the first editor stays");
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }

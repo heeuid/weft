@@ -3,6 +3,7 @@
 //! the agent), searching, the command records, and passwords in memory.
 //! Nothing here draws; the app (the root package) and weft-draw do.
 
+pub mod agent;
 pub mod conflict;
 pub mod editfind;
 pub mod find;

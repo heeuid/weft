@@ -18,19 +18,19 @@ fn tab_keys() {
     let mut h = Harness::new(json!({}));
     h.command("new_tab");
     h.command("new_tab");
-    assert_eq!((h.app.tabs.len(), h.app.active_tab), (3, 2));
+    assert_eq!((h.app.win.tabs.len(), h.app.win.active_tab), (3, 2));
     h.key(Key::Num1, ALT);
-    assert_eq!(h.app.active_tab, 0, "Alt+1");
+    assert_eq!(h.app.win.active_tab, 0, "Alt+1");
     h.key(Key::Num9, ALT);
-    assert_eq!(h.app.active_tab, 2, "Alt+9: the last");
+    assert_eq!(h.app.win.active_tab, 2, "Alt+9: the last");
     h.key(Key::Num2, ALT);
-    assert_eq!(h.app.active_tab, 1, "Alt+2");
+    assert_eq!(h.app.win.active_tab, 1, "Alt+2");
     h.key(Key::Tab, CTRL_SHIFT);
-    assert_eq!(h.app.active_tab, 0, "Ctrl+Shift+Tab");
+    assert_eq!(h.app.win.active_tab, 0, "Ctrl+Shift+Tab");
     h.key(Key::Tab, CTRL_SHIFT);
-    assert_eq!(h.app.active_tab, 2, "wraps to the last");
+    assert_eq!(h.app.win.active_tab, 2, "wraps to the last");
     h.key(Key::Tab, CTRL);
-    assert_eq!(h.app.active_tab, 0, "Ctrl+Tab wraps to the first");
+    assert_eq!(h.app.win.active_tab, 0, "Ctrl+Tab wraps to the first");
 }
 
 /// Ctrl+Shift+X arrives as a Cut event (no key event): it still opens copy mode.
@@ -43,7 +43,7 @@ fn copy_mode_key_arrives_as_cut() {
     let app = &mut h.app;
     let _ = h.ctx.run(input, |ctx| app.frame(ctx));
     h.frames(1);
-    assert!(h.app.panes[&pane].copy.is_some(), "copy mode is on");
+    assert!(h.app.model.panes[&pane].copy.is_some(), "copy mode is on");
 }
 
 /// The palette after a short result list ("theme"), closed and opened again:
@@ -76,7 +76,7 @@ fn keys_window_rows_hold_still() {
     let cross = h.texts.iter().filter(|(t, r)| t == "\u{00d7}" && (r.center().y - row_y).abs() < 10.0).map(|(_, r)| r.center()).next().expect("a key chip with ×");
     h.click(cross);
     h.frames(2);
-    assert!(h.app.settings.keys.get("new_tab").is_some_and(|k| k.keys().is_empty()), "the key was removed");
+    assert!(h.app.model.settings.keys.get("new_tab").is_some_and(|k| k.keys().is_empty()), "the key was removed");
     assert!(h.shows("no key"));
     assert_eq!(h.at("Connect to host…").y, next_before, "the next row did not move");
 }
@@ -95,10 +95,10 @@ fn dialogs_fit_a_small_window() {
         assert!(widest <= 900.0 + 1.0, "{title}: nothing drawn past the right edge ({widest})");
         h.key(Key::Escape, Modifiers::NONE);
         // Windows close with their own button; a fresh harness per dialog is overkill.
-        h.app.help = None;
-        h.app.keys_window = None;
-        h.app.records_window = None;
-        h.app.serial_dialog = None;
+        h.app.win.help = None;
+        h.app.win.keys_window = None;
+        h.app.model.records_window = None;
+        h.app.win.serial_dialog = None;
         h.frames(2);
     }
 }
@@ -109,11 +109,11 @@ fn a_newer_weft_offers_a_restart() {
     let mut h = Harness::new(json!({}));
     let built = h.dir.join("weft-new.exe");
     std::fs::write(&built, b"new").unwrap();
-    h.app.newer_weft_at = Some(built);
-    h.app.started_at = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-    h.app.update_checked = std::time::Instant::now() - std::time::Duration::from_secs(60);
+    h.app.model.newer_weft_at = Some(built);
+    h.app.model.started_at = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    h.app.model.update_checked = std::time::Instant::now() - std::time::Duration::from_secs(60);
     h.frames(2);
-    assert!(h.app.update_ready);
+    assert!(h.app.model.update_ready);
     assert!(h.shows("new weft"), "the status bar button");
 }
 
@@ -126,18 +126,18 @@ fn editor_marks_buttons_and_read_mode() {
     std::fs::write(&file, "# Title\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nsome *text*\n").unwrap();
     let path = file.display().to_string().replace('\\', "/");
     h.app.open_file("local", &path, 1);
-    assert!(h.wait_for(20.0, |h| h.shows("Rich") && h.app.editor.files.iter().all(|f| !f.loading)), "opened and read");
+    assert!(h.wait_for(20.0, |h| h.shows("Rich") && h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading)), "opened and read");
     h.frames(2);
-    let i = h.app.editor.files.iter().position(|f| f.path == path).unwrap();
+    let i = h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).position(|f| f.path == path).unwrap();
     // One view button.
     assert!(h.shows("Rich \u{21c4}") && !h.shows("Source \u{21c4}"));
     h.click_text("Rich \u{21c4}");
-    assert!(h.shows("Source \u{21c4}") && !h.app.editor.files[i].rich);
+    assert!(h.shows("Source \u{21c4}") && !h.app.win.editor.tabs[i].rich);
     h.click_text("Source \u{21c4}");
-    assert!(h.app.editor.files[i].rich);
+    assert!(h.app.win.editor.tabs[i].rich);
     // Unsaved, saved, typing again.
-    h.app.editor.files[i].text.push_str("more\n");
-    h.app.editor.files[i].dirty = true;
+    h.app.model.docs[h.app.win.editor.tabs[i].doc].text.push_str("more\n");
+    h.app.model.docs[h.app.win.editor.tabs[i].doc].dirty = true;
     h.frames(2);
     assert!(h.shows("\u{25cf} unsaved"));
     h.click_text("Save");
@@ -150,15 +150,15 @@ fn editor_marks_buttons_and_read_mode() {
     // drawn one by one; with the cursor on it, it would show its source).
     let cell = |h: &Harness| h.texts.iter().find(|(t, _)| t == "2").map(|(_, r)| r.center());
     h.click_text("Read");
-    assert!(h.app.editor.files[i].read);
+    assert!(h.app.win.editor.tabs[i].read);
     let at = cell(&h).unwrap_or_else(|| panic!("the table is rendered, a cell of its own: {:?}", h.texts));
     h.click(at);
     h.frames(2);
     assert!(cell(&h).is_some(), "the table stays rendered");
     // And nothing typed changes the file.
-    let before = h.app.editor.files[i].text.clone();
+    let before = h.app.model.docs[h.app.win.editor.tabs[i].doc].text.clone();
     h.type_text("zzz");
-    assert_eq!(h.app.editor.files[i].text, before, "read mode takes no typing");
+    assert_eq!(h.app.model.docs[h.app.win.editor.tabs[i].doc].text, before, "read mode takes no typing");
 }
 
 /// A serial port that isn't there: the tab says so, in weft's words on
@@ -171,10 +171,10 @@ fn serial_tab_explains_a_missing_port() {
     h.app.open_serial("local", port, 115_200);
     h.frames(3);
     let id = h.app.active_pane_id().unwrap();
-    let err = h.app.panes[&id].spawn_error.clone().unwrap_or_default();
+    let err = h.app.model.panes[&id].spawn_error.clone().unwrap_or_default();
     assert_eq!(err, format!("{port}: no such port"));
     assert!(h.shows(&format!("serial {port}")), "the status bar");
-    assert!(h.app.settings.profiles.iter().any(|p| p.name == port), "kept as a host, for the session");
+    assert!(h.app.model.settings.profiles.iter().any(|p| p.name == port), "kept as a host, for the session");
 }
 
 /// A port of this PC its user may not open (Linux, macOS: not in its
@@ -195,10 +195,10 @@ fn a_port_you_may_not_open_asks_for_sudo() {
     let port = port.display().to_string();
     h.app.open_serial("local", &port, 115_200);
     let id = h.app.active_pane_id().unwrap();
-    let screen = |h: &Harness| h.app.panes.get(&id).map(|p| p.term.lines_text(p.term.first_line(), p.term.end_line())).unwrap_or_default();
-    assert!(h.wait_for(30.0, |h| screen(h).contains("Open it with sudo now?")), "asked: {:?} {}", h.app.panes[&id].spawn_error, screen(&h));
+    let screen = |h: &Harness| h.app.model.panes.get(&id).map(|p| p.term.lines_text(p.term.first_line(), p.term.end_line())).unwrap_or_default();
+    assert!(h.wait_for(30.0, |h| screen(h).contains("Open it with sudo now?")), "asked: {:?} {}", h.app.model.panes[&id].spawn_error, screen(&h));
     assert!(screen(&h).contains("cannot open"), "said why");
-    assert!(h.app.panes[&id].spawn_error.is_none(), "not an error: the bridge runs");
+    assert!(h.app.model.panes[&id].spawn_error.is_none(), "not an error: the bridge runs");
 }
 
 /// An image in a tab behind another gives its texture back.
@@ -211,10 +211,10 @@ fn hidden_images_leave_the_gpu() {
     std::fs::write(&txt, "hello").unwrap();
     let (png, txt) = (png.display().to_string().replace('\\', "/"), txt.display().to_string().replace('\\', "/"));
     h.app.open_file("local", &png, 1);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().any(|f| f.path == png && f.image.has_texture())), "shown: on the GPU");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path == png && t.image.has_texture())), "shown: on the GPU");
     h.app.open_file("local", &txt, 1);
     h.frames(3);
-    let img = h.app.editor.files.iter().find(|f| f.path == png).unwrap();
+    let img = h.app.win.editor.tabs.iter().find(|t| h.app.model.docs[t.doc].path == png).unwrap();
     assert!(!img.image.has_texture(), "behind another tab: unloaded");
 }
 
@@ -227,27 +227,27 @@ fn escape_closes_composer_search_and_find() {
     let pane = h.app.active_pane_id().unwrap();
     h.command("composer");
     h.type_text("ls");
-    assert_eq!(h.app.panes[&pane].composer.as_ref().map(|c| c.text.as_str()), Some("ls"), "typed into the composer");
+    assert_eq!(h.app.model.panes[&pane].composer.as_ref().map(|c| c.text.as_str()), Some("ls"), "typed into the composer");
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.panes[&pane].composer.is_none(), "the composer closed");
+    assert!(h.app.model.panes[&pane].composer.is_none(), "the composer closed");
 
     h.command("find");
     h.type_text("x");
-    assert_eq!(h.app.panes[&pane].search.as_ref().map(|s| s.query.as_str()), Some("x"), "typed into the search");
+    assert_eq!(h.app.model.panes[&pane].search.as_ref().map(|s| s.query.as_str()), Some("x"), "typed into the search");
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.panes[&pane].search.is_none(), "the search closed");
+    assert!(h.app.model.panes[&pane].search.is_none(), "the search closed");
 
     let file = h.dir.join("a.txt");
     std::fs::write(&file, "one two\n").unwrap();
     let path = file.display().to_string().replace('\\', "/");
     h.app.open_file("local", &path, 1);
-    assert!(h.wait_for(20.0, |h| h.shows("Find") && h.app.editor.files.iter().all(|f| !f.loading)), "opened and read");
+    assert!(h.wait_for(20.0, |h| h.shows("Find") && h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading)), "opened and read");
     h.frames(2);
     h.click_text("Find");
     h.type_text("two");
-    assert_eq!(h.app.editor.find.as_ref().map(|f| f.query.as_str()), Some("two"), "typed into find");
+    assert_eq!(h.app.win.editor.find.as_ref().map(|f| f.query.as_str()), Some("two"), "typed into find");
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.editor.find.is_none(), "the find bar closed");
+    assert!(h.app.win.editor.find.is_none(), "the find bar closed");
 }
 
 /// A rendered table in read mode is selected like a spreadsheet: a drag
@@ -260,7 +260,7 @@ fn table_cells_select_and_copy() {
     std::fs::write(&file, "| name | size |\n|---|---|\n| weft.exe | 12 MB |\n| notes.md | 3 KB |\n\nend\n").unwrap();
     let path = file.display().to_string().replace('\\', "/");
     h.app.open_file("local", &path, 1);
-    assert!(h.wait_for(20.0, |h| h.shows("Read") && h.app.editor.files.iter().all(|f| !f.loading)), "opened and read");
+    assert!(h.wait_for(20.0, |h| h.shows("Read") && h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading)), "opened and read");
     h.frames(2);
     h.click_text("Read");
     let cell = |h: &Harness, t: &str| h.texts.iter().find(|(s, _)| s == t).map(|(_, r)| *r).unwrap_or_else(|| panic!("cell {t:?} is drawn"));
@@ -321,7 +321,7 @@ fn files_new_folder_rename_delete() {
     let row = h.at("a.txt");
     h.right_click(row);
     h.click_text("Rename\u{2026}");
-    assert_eq!(h.app.file_op.as_ref().map(|o| o.name.as_str()), Some("a.txt"));
+    assert_eq!(h.app.win.file_op.as_ref().map(|o| o.name.as_str()), Some("a.txt"));
     h.key(Key::A, Modifiers::COMMAND);
     h.type_text("b.txt");
     h.key(Key::Enter, Modifiers::NONE);
@@ -344,7 +344,7 @@ fn files_new_folder_rename_delete() {
     assert!(h.shows("This cannot be undone."));
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(5);
-    assert!(h.app.file_op.is_none() && root.join("b.txt").exists(), "Esc keeps the file");
+    assert!(h.app.win.file_op.is_none() && root.join("b.txt").exists(), "Esc keeps the file");
 
     // Delete, for real.
     let row = h.at("b.txt");
@@ -361,20 +361,20 @@ fn files_new_folder_rename_delete() {
 fn the_palette_is_fuzzy_and_its_mode_is_kept() {
     use crate::editfind::MatchMode;
     let mut h = Harness::new(json!({}));
-    assert_eq!(h.app.settings.palette_mode, MatchMode::Fuzzy);
+    assert_eq!(h.app.model.settings.palette_mode, MatchMode::Fuzzy);
     h.command("palette");
     h.type_text("spldn");
     h.frames(2);
     assert!(h.shows("Split down"), "found by its letters");
-    assert_eq!(h.app.pane_rects.len(), 1);
+    assert_eq!(h.app.win.pane_rects.len(), 1);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(3);
-    assert_eq!(h.app.pane_rects.len(), 2, "Enter ran the best match: the pane was split");
+    assert_eq!(h.app.win.pane_rects.len(), 2, "Enter ran the best match: the pane was split");
     // As typed: the same letters find nothing.
     h.command("palette");
     h.click_text("fuzzy");
-    assert_eq!(h.app.settings.palette_mode, MatchMode::Text);
-    assert!(h.app.palette.is_some(), "the palette stays open");
+    assert_eq!(h.app.model.settings.palette_mode, MatchMode::Text);
+    assert!(h.app.win.palette.is_some(), "the palette stays open");
     h.type_text("spldn");
     h.frames(2);
     assert!(!h.shows("Split down"));
@@ -390,33 +390,33 @@ fn the_palette_is_fuzzy_and_its_mode_is_kept() {
 #[test]
 fn a_restart_brings_back_what_was_open() {
     let mut h = Harness::new(json!({}));
-    assert!(h.app.editor.files.is_empty() && !h.app.editor.visible, "old settings: nothing to restore");
+    assert!(h.app.win.editor.tabs.is_empty() && !h.app.win.editor.visible, "old settings: nothing to restore");
     let (md, txt) = (h.dir.join("note.md"), h.dir.join("b.txt"));
     std::fs::write(&md, "# Title\n\ntext\n").unwrap();
     std::fs::write(&txt, "plain\n").unwrap();
     let p = |f: &std::path::Path| f.display().to_string().replace('\\', "/");
     h.app.open_file("local", &p(&md), 1);
     h.app.open_file("local", &p(&txt), 1);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().all(|f| !f.loading)), "both loaded");
-    h.app.editor.files[0].read = true;
-    h.app.editor.files[0].rich = false;
-    h.app.editor.active = 0;
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading)), "both loaded");
+    h.app.win.editor.tabs[0].read = true;
+    h.app.win.editor.tabs[0].rich = false;
+    h.app.win.editor.active = 0;
     let dir = p(&h.dir);
-    h.app.side.expanded.insert(("local".into(), format!("{dir}/sub")));
+    h.app.win.side.expanded.insert(("local".into(), format!("{dir}/sub")));
 
     h.restart();
-    let files: Vec<(String, bool, bool)> = h.app.editor.files.iter().map(|f| (f.path.clone(), f.rich, f.read)).collect();
+    let files: Vec<(String, bool, bool)> = h.app.win.editor.tabs.iter().map(|t| (h.app.model.docs[t.doc].path.clone(), t.rich, t.read)).collect();
     assert_eq!(files, [(p(&md), false, true), (p(&txt), false, false)]);
-    assert_eq!(h.app.editor.active, 0, "the one in front");
-    assert!(h.app.editor.visible);
-    assert!(h.app.side.expanded.contains(&("local".to_string(), format!("{dir}/sub"))));
-    assert!(h.wait_for(20.0, |h| h.app.editor.files[0].text.starts_with("# Title") && h.app.editor.files[1].text == "plain\n"), "their text is read again");
+    assert_eq!(h.app.win.editor.active, 0, "the one in front");
+    assert!(h.app.win.editor.visible);
+    assert!(h.app.win.side.expanded.contains(&("local".to_string(), format!("{dir}/sub"))));
+    assert!(h.wait_for(20.0, |h| h.app.model.docs[h.app.win.editor.tabs[0].doc].text.starts_with("# Title") && h.app.model.docs[h.app.win.editor.tabs[1].doc].text == "plain\n"), "their text is read again");
 
     // A file that is gone meanwhile: its tab says so, the rest is there.
     std::fs::remove_file(&txt).unwrap();
     h.restart();
-    assert_eq!(h.app.editor.files.len(), 2);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files[1].error.is_some() && h.app.editor.files[0].text.starts_with("# Title")), "the missing one explains itself");
+    assert_eq!(h.app.win.editor.tabs.len(), 2);
+    assert!(h.wait_for(20.0, |h| h.app.model.docs[h.app.win.editor.tabs[1].doc].error.is_some() && h.app.model.docs[h.app.win.editor.tabs[0].doc].text.starts_with("# Title")), "the missing one explains itself");
 }
 
 fn dirty_file(h: &mut Harness, name: &str) -> (std::path::PathBuf, usize) {
@@ -424,10 +424,10 @@ fn dirty_file(h: &mut Harness, name: &str) -> (std::path::PathBuf, usize) {
     std::fs::write(&file, "old\n").unwrap();
     let path = file.display().to_string().replace('\\', "/");
     h.app.open_file("local", &path, 1);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().any(|f| f.path == path && !f.loading)), "opened");
-    let i = h.app.editor.files.iter().position(|f| f.path == path).unwrap();
-    h.app.editor.files[i].text = "new\n".into();
-    h.app.editor.files[i].dirty = true;
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.path == path && !f.loading)), "opened");
+    let i = h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).position(|f| f.path == path).unwrap();
+    h.app.model.docs[h.app.win.editor.tabs[i].doc].text = "new\n".into();
+    h.app.model.docs[h.app.win.editor.tabs[i].doc].dirty = true;
     h.frames(2);
     (file, i)
 }
@@ -443,44 +443,44 @@ fn closing_an_unsaved_file_asks() {
     h.app.ask_close_files(i, CloseWhich::This);
     h.frames(2);
     assert!(h.shows("Unsaved changes") && h.shows("a.txt"), "asked, naming the file");
-    assert_eq!(h.app.editor.files.len(), 1, "nothing closed yet");
+    assert_eq!(h.app.win.editor.tabs.len(), 1, "nothing closed yet");
     // Esc: as Cancel.
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.confirm.is_none() && h.app.editor.files.len() == 1 && h.app.editor.files[0].dirty);
+    assert!(h.app.win.confirm.is_none() && h.app.win.editor.tabs.len() == 1 && h.app.model.docs[h.app.win.editor.tabs[0].doc].dirty);
     // Enter as it comes up is no answer (and goes nowhere else); once seen
     // a moment it is the first button: Save and close.
     h.app.ask_close_files(i, CloseWhich::This);
     h.frames(2);
     h.key(Key::Enter, Modifiers::NONE);
-    assert!(h.app.confirm.is_some() && h.app.editor.files.len() == 1, "an Enter at once: no answer");
-    h.app.confirm.as_mut().unwrap().quiet.since = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    assert!(h.app.win.confirm.is_some() && h.app.win.editor.tabs.len() == 1, "an Enter at once: no answer");
+    h.app.win.confirm.as_mut().unwrap().quiet.since = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
     h.key(Key::Enter, Modifiers::NONE);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.is_empty()), "Enter: saved and closed");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.is_empty()), "Enter: saved and closed");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
     let (file, i) = dirty_file(&mut h, "a.txt");
     // Save and close.
     h.app.ask_close_files(i, CloseWhich::This);
     h.frames(2);
     h.click_text("Save and close");
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.is_empty()), "closed once saved");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.is_empty()), "closed once saved");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
     // Without saving.
     let (file, i) = dirty_file(&mut h, "b.txt");
     h.app.ask_close_files(i, CloseWhich::This);
     h.frames(2);
     h.click_text("Close without saving");
-    assert!(h.app.editor.files.is_empty());
+    assert!(h.app.win.editor.tabs.is_empty());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "old\n", "the changes were dropped");
     // A saved file never asks; nor does anything with the setting off.
     let (_, i) = dirty_file(&mut h, "c.txt");
-    h.app.editor.files[i].dirty = false;
+    h.app.model.docs[h.app.win.editor.tabs[i].doc].dirty = false;
     h.app.ask_close_files(i, CloseWhich::This);
-    assert!(h.app.confirm.is_none() && h.app.editor.files.is_empty());
+    assert!(h.app.win.confirm.is_none() && h.app.win.editor.tabs.is_empty());
     let (_, i) = dirty_file(&mut h, "d.txt");
     h.command("confirm_unsaved");
-    assert!(!h.app.settings.confirm_unsaved);
+    assert!(!h.app.model.settings.confirm_unsaved);
     h.app.ask_close_files(i, CloseWhich::This);
-    assert!(h.app.confirm.is_none() && h.app.editor.files.is_empty(), "off: closes at once");
+    assert!(h.app.win.confirm.is_none() && h.app.win.editor.tabs.is_empty(), "off: closes at once");
 }
 
 /// Closing the window with unsaved changes is held back and asked about;
@@ -490,26 +490,108 @@ fn closing_weft_with_unsaved_files_asks() {
     let cancels = |h: &Harness| h.window.iter().any(|c| matches!(c, egui::ViewportCommand::CancelClose));
     let mut h = Harness::new(json!({}));
     h.close_window();
-    assert!(!cancels(&h) && h.app.confirm.is_none(), "nothing to lose: it just closes");
+    assert!(!cancels(&h) && h.app.win.confirm.is_none(), "nothing to lose: it just closes");
     let (file, _) = dirty_file(&mut h, "a.txt");
     h.close_window();
     assert!(cancels(&h), "the close is held back");
     h.frames(2);
     assert!(h.shows("Close weft?") && h.shows("a.txt"));
     h.click_text("Cancel");
-    assert!(h.app.confirm.is_none() && !h.app.quit_confirmed);
+    assert!(h.app.win.confirm.is_none() && !h.app.model.quit_confirmed);
     // Asked again the next time; saving closes it.
     h.close_window();
     h.frames(2);
     // (The save can be done within the click's own frames.)
     h.window_log.clear();
     h.click_text("Save and close");
-    assert!(h.wait_for(20.0, |h| h.app.quit_confirmed), "saved");
+    assert!(h.wait_for(20.0, |h| h.app.model.quit_confirmed), "saved");
     h.frames(2);
     assert!(h.window_log.iter().any(|c| matches!(c, egui::ViewportCommand::Close)), "weft asks its window to close once saved");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
     h.close_window();
     assert!(!cancels(&h), "and the close goes through");
+}
+
+/// A file changed only in another window: that window losing its last
+/// tab asks first (it keeps a terminal meanwhile, and after Cancel);
+/// closing all of weft from the main window saves it with "Save and close".
+#[test]
+fn another_windows_unsaved_file_is_asked_about_and_saved() {
+    let mut h = Harness::new(json!({}));
+    h.app.open_window();
+    h.frames(2);
+    let no = h.app.others[0].win_no;
+    let file = h.dir.join("a.txt");
+    std::fs::write(&file, "old\n").unwrap();
+    let path = file.display().to_string().replace('\\', "/");
+    h.app.in_window(no, |a| a.open_file("local", &path, 1));
+    assert!(h.wait_for(20.0, |h| h.app.others[0].editor.tabs.first().is_some_and(|t| !h.app.model.docs[t.doc].loading)), "opened there");
+    let doc = h.app.others[0].editor.tabs[0].doc;
+    (h.app.model.docs[doc].text, h.app.model.docs[doc].dirty) = ("new\n".into(), true);
+    // Its last tab closed: asked, not dropped.
+    let pane = h.app.others[0].tabs[0].active;
+    h.app.in_window(no, |a| a.close_pane(pane));
+    h.shown = Some(no);
+    h.frames(2);
+    assert_eq!(h.app.others.len(), 1, "not closed over a.txt");
+    assert!(h.shows("Close this window?") && h.shows("a.txt"), "asked about it there");
+    assert_eq!(h.app.others[0].tabs.len(), 1, "a terminal kept meanwhile");
+    h.click_text("Cancel");
+    h.frames(2);
+    h.shown = None;
+    assert!(h.app.others.len() == 1 && h.app.model.docs[doc].dirty, "Cancel: kept, unsaved");
+    // weft closed from the main window: asked there, saved by its tab in
+    // the other window.
+    h.close_window();
+    h.frames(2);
+    assert!(h.shows("Close weft?") && h.shows("a.txt"));
+    h.click_text("Save and close");
+    assert!(h.wait_for(20.0, |h| h.app.model.quit_confirmed), "saved, then closed");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
+}
+
+/// A memo typed in another window just before it closes is written (memos
+/// save themselves a moment after typing; the window's close comes first).
+#[test]
+fn a_memo_in_a_closing_window_is_written() {
+    let mut h = Harness::new(json!({}));
+    h.app.open_window();
+    h.frames(2);
+    let no = h.app.others[0].win_no;
+    h.app.in_window(no, |a| a.new_memo());
+    h.frames(2);
+    let doc = h.app.others[0].editor.tabs.last().expect("a memo there").doc;
+    let path = h.app.model.docs[doc].path.clone();
+    (h.app.model.docs[doc].text, h.app.model.docs[doc].dirty) = ("last words".into(), true);
+    h.shown = Some(no);
+    h.close_window();
+    h.frames(1);
+    h.shown = None;
+    h.frames(1);
+    assert!(h.app.others.is_empty(), "closed");
+    assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("last words"));
+}
+
+/// A restart closes all of weft, whichever window it is chosen in: from
+/// another window it asks about the main window's unsaved file too (closing
+/// that window alone does not), in the window it was chosen in.
+#[test]
+fn a_restart_from_another_window_asks_about_every_window() {
+    let mut h = Harness::new(json!({}));
+    let _ = dirty_file(&mut h, "a.txt");
+    h.app.open_window();
+    h.frames(2);
+    let no = h.app.others[0].win_no;
+    assert_eq!(h.app.in_window(no, |a| a.may_quit(false)), Some(true), "closing that window alone loses nothing");
+    assert_eq!(h.app.in_window(no, |a| a.may_quit(true)), Some(false), "a restart is held back");
+    assert!(h.app.win.confirm.is_none() && h.app.others[0].confirm.is_some(), "asked in the window it was chosen in");
+    h.shown = Some(no);
+    h.frames(2);
+    assert!(h.shows("Restart weft?") && h.shows("a.txt"), "about the main window's file");
+    h.click_text("Cancel");
+    h.frames(2);
+    h.shown = None;
+    assert!(h.app.others[0].confirm.is_none() && !h.app.model.quit_confirmed && h.app.others.len() == 1, "Cancel closes nothing");
 }
 
 /// Closing a terminal where a command is still running asks; an idle one
@@ -518,31 +600,31 @@ fn closing_weft_with_unsaved_files_asks() {
 fn closing_a_busy_terminal_asks() {
     let mut h = Harness::new(json!({}));
     h.command("split_right");
-    assert_eq!(h.app.panes.len(), 2);
+    assert_eq!(h.app.model.panes.len(), 2);
     let id = h.app.active_pane_id().unwrap();
     assert_eq!(h.app.running_in(id), None, "nothing known to run");
     // The shell says a command started (OSC 133 C after a prompt and input).
     let osc = "\x1b]133;A\x07$ \x1b]133;B\x07make -j8\r\n\x1b]133;C\x07building\r\n";
     {
-        let p = h.app.panes.get_mut(&id).unwrap();
+        let p = h.app.model.panes.get_mut(&id).unwrap();
         for b in osc.bytes() {
             p.parser.advance(&mut p.term, &[b]);
         }
     }
     assert!(h.app.running_in(id).is_some(), "a command is running");
     h.command("close_pane");
-    assert_eq!(h.app.panes.len(), 2, "not closed yet");
+    assert_eq!(h.app.model.panes.len(), 2, "not closed yet");
     assert!(h.shows("Still running"));
     h.click_text("Cancel");
-    assert_eq!(h.app.panes.len(), 2);
+    assert_eq!(h.app.model.panes.len(), 2);
     h.command("close_pane");
     h.click_text("Close anyway");
-    assert_eq!(h.app.panes.len(), 1, "closed on the answer");
+    assert_eq!(h.app.model.panes.len(), 1, "closed on the answer");
     // The other one is idle: no question.
     h.command("split_right");
     h.command("close_pane");
-    assert!(h.app.confirm.is_none());
-    assert_eq!(h.app.panes.len(), 1);
+    assert!(h.app.win.confirm.is_none());
+    assert_eq!(h.app.model.panes.len(), 1);
 }
 
 /// weft says which version it is: in Help, and from the palette's About.
@@ -554,13 +636,13 @@ fn the_version_is_shown() {
     h.command("help");
     h.frames(2);
     assert!(h.shows(&line), "Help shows {line:?}");
-    h.app.help = None;
+    h.app.win.help = None;
     h.command("about");
     assert!(h.shows(&line), "About says it");
     // And on Windows which console host the terminals run on: Windows'
     // own, with nothing set and none beside the test binary.
     if cfg!(windows) {
-        assert_eq!(h.app.console_host.what, "Windows' own (conhost.exe)");
+        assert_eq!(h.app.model.console_host.what, "Windows' own (conhost.exe)");
         assert!(h.shows("console host: Windows' own"), "About names the console host");
         h.command("display_test");
         h.frames(2);
@@ -580,19 +662,19 @@ fn saving_then_closing_asks_about_what_changed_meanwhile() {
     let key = |f: &std::path::Path| ("local".to_string(), f.display().to_string().replace('\\', "/"));
     // As after "Save and close" with only a.txt unsaved: a.txt is saved by
     // now, b.txt was changed since.
-    h.app.editor.files[0].dirty = false;
-    h.app.after_save = Some(AfterSave { ask: Ask::Quit { restart: false }, files: vec![key(&a)], asked: true });
+    h.app.model.docs[h.app.win.editor.tabs[0].doc].dirty = false;
+    h.app.win.after_save = Some(AfterSave { ask: Ask::Quit { restart: false }, files: vec![key(&a)], asked: true });
     h.window_log.clear();
     h.frames(3);
     assert!(!h.window_log.iter().any(|c| matches!(c, egui::ViewportCommand::Close)), "not closed over b.txt");
     assert!(h.shows("Close weft?") && h.shows("b.txt"), "asked about b.txt");
-    assert!(!h.app.quit_confirmed);
+    assert!(!h.app.model.quit_confirmed);
     h.click_text("Cancel");
     h.frames(5);
-    assert!(h.app.after_save.is_none() && h.app.confirm.is_none() && !h.app.quit_confirmed, "Cancel: nothing waits to close");
+    assert!(h.app.win.after_save.is_none() && h.app.win.confirm.is_none() && !h.app.model.quit_confirmed, "Cancel: nothing waits to close");
     assert!(!h.window_log.iter().any(|c| matches!(c, egui::ViewportCommand::Close)));
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "old\n");
-    assert_eq!(h.app.editor.files.len(), 2);
+    assert_eq!(h.app.win.editor.tabs.len(), 2);
 }
 
 /// Esc closes whatever is open on top: every dialog, menu and picker.
@@ -601,16 +683,16 @@ fn every_dialog_closes_on_escape() {
     use crate::app::App;
     type IsOpen = fn(&App) -> bool;
     let dialogs: [(&str, IsOpen); 10] = [
-        ("help", |a| a.help.is_some()),
-        ("keys", |a| a.keys_window.is_some()),
-        ("privacy", |a| a.records_window.is_some()),
-        ("serial", |a| a.serial_dialog.is_some()),
-        ("palette", |a| a.palette.is_some()),
-        ("connect", |a| a.connect.is_some()),
-        ("open_memo", |a| a.memo_picker),
-        ("fonts", |a| a.font_menu.is_some()),
-        ("theme", |a| a.theme_menu.is_some()),
-        ("display_test", |a| a.display_test.is_some()),
+        ("help", |a| a.win.help.is_some()),
+        ("keys", |a| a.win.keys_window.is_some()),
+        ("privacy", |a| a.model.records_window.is_some()),
+        ("serial", |a| a.win.serial_dialog.is_some()),
+        ("palette", |a| a.win.palette.is_some()),
+        ("connect", |a| a.win.connect.is_some()),
+        ("open_memo", |a| a.win.memo_picker),
+        ("fonts", |a| a.win.font_menu.is_some()),
+        ("theme", |a| a.win.theme_menu.is_some()),
+        ("display_test", |a| a.win.display_test.is_some()),
     ];
     let mut stayed = Vec::new();
     for (cmd, open) in dialogs {
@@ -649,7 +731,7 @@ fn dragging_a_file_onto_a_folder_copies_it() {
     assert!(h.wait_for(20.0, |_| root.join("sub/a.txt").is_file()), "copied into the folder");
     assert_eq!(std::fs::read_to_string(root.join("sub/a.txt")).unwrap(), "a.txt text");
     assert!(root.join("a.txt").is_file(), "the original stays");
-    assert!(h.app.file_drag.is_none());
+    assert!(h.app.win.file_drag.is_none());
 }
 
 /// The eye menu in Files shows and hides hidden files, and is kept.
@@ -660,7 +742,7 @@ fn files_show_hidden_from_the_eye_menu() {
     assert!(h.has("seen.txt") && !h.has(".secret"), "hidden files are not listed at first");
     h.click_text("\u{f06e}");
     h.click_text("Hidden files");
-    assert!(h.app.settings.show_hidden);
+    assert!(h.app.model.settings.show_hidden);
     assert!(h.wait_for(20.0, |h| h.has(".secret")), "now listed");
     h.click_text("Hidden files");
     assert!(h.wait_for(20.0, |h| !h.has(".secret") && h.has("seen.txt")), "and hidden again");
@@ -677,11 +759,11 @@ fn files_search_follows_hidden_files() {
     std::fs::create_dir_all(root.join(".claude").join("worktrees")).unwrap();
     std::fs::write(root.join("sub").join("worktree-notes.txt"), "x").unwrap();
     h.command("hidden_files");
-    assert!(h.app.settings.show_hidden);
-    h.app.side.filter = "worktr".into();
+    assert!(h.app.model.settings.show_hidden);
+    h.app.win.side.filter = "worktr".into();
     assert!(h.wait_for(20.0, |h| h.shows("worktrees") && h.shows("worktree-notes.txt")), "with hidden files: both found");
     h.command("hidden_files");
-    assert!(!h.app.settings.show_hidden);
+    assert!(!h.app.model.settings.show_hidden);
     assert!(h.wait_for(20.0, |h| !h.shows("worktrees") && h.shows("worktree-notes.txt")), "without: the hidden folder is not found");
     // What git ignores: found only while git-ignored files are shown.
     if !std::process::Command::new("git").arg("-C").arg(&root).args(["init", "-q"]).output().is_ok_and(|o| o.status.success()) {
@@ -689,10 +771,10 @@ fn files_search_follows_hidden_files() {
     }
     std::fs::write(root.join(".gitignore"), "worktree-build/\n").unwrap();
     std::fs::create_dir_all(root.join("worktree-build")).unwrap();
-    h.app.settings.show_ignored = true;
-    h.app.find_index.clear();
+    h.app.model.settings.show_ignored = true;
+    h.app.model.find_index.clear();
     assert!(h.wait_for(20.0, |h| h.shows("worktree-build")), "git-ignored shown: found");
-    h.app.settings.show_ignored = false;
+    h.app.model.settings.show_ignored = false;
     assert!(h.wait_for(20.0, |h| !h.shows("worktree-build") && h.shows("worktree-notes.txt")), "not shown: not found");
 }
 
@@ -702,10 +784,10 @@ fn a_memo_is_typed_and_saved() {
     let mut h = Harness::new(json!({}));
     h.command("new_memo");
     h.frames(3);
-    let path = h.app.editor.files.last().expect("a memo is open").path.clone();
+    let path = h.app.model.docs[h.app.win.editor.tabs.last().expect("a memo is open").doc].path.clone();
     h.type_text("remember this");
     h.frames(2);
-    assert_eq!(h.app.editor.files.last().unwrap().text, "remember this", "typed into the memo");
+    assert_eq!(h.app.model.docs[h.app.win.editor.tabs.last().unwrap().doc].text, "remember this", "typed into the memo");
     h.click_text("Save");
     assert!(h.wait_for(20.0, |_| std::fs::read_to_string(&path).is_ok_and(|t| t == "remember this")), "on disk");
 }
@@ -719,17 +801,17 @@ fn copy_mode_and_scrollback_are_said_in_the_status_bar() {
     // The pane's program says what it says first (ConPTY clears the screen
     // as it starts): then the lines, so they stay to be scrolled back over.
     let mut quiet = 0;
-    let mut seen = h.app.panes[&id].term.generation;
+    let mut seen = h.app.model.panes[&id].term.generation;
     let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while quiet < 5 && std::time::Instant::now() < until {
         h.frames(1);
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let now = h.app.panes[&id].term.generation;
+        let now = h.app.model.panes[&id].term.generation;
         quiet = if now == seen { quiet + 1 } else { 0 };
         seen = now;
     }
     {
-        let p = h.app.panes.get_mut(&id).unwrap();
+        let p = h.app.model.panes.get_mut(&id).unwrap();
         let mut parser = vte::Parser::new();
         let lines: String = (0..200).map(|i| format!("line {i}\r\n")).collect();
         p.term.feed(&mut parser, lines.as_bytes());
@@ -741,7 +823,7 @@ fn copy_mode_and_scrollback_are_said_in_the_status_bar() {
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(2);
     assert!(!h.texts.iter().any(|t| t.0.trim().starts_with("COPY ·")), "and no more");
-    h.app.panes.get_mut(&id).unwrap().scroll = 5;
+    h.app.model.panes.get_mut(&id).unwrap().scroll = 5;
     h.frames(2);
     assert!(h.texts.iter().any(|t| t.0.trim() == "5 lines below — scroll or type to return"), "scrolled back said");
 }
@@ -757,13 +839,13 @@ fn a_running_commands_time_shows_when_its_badge_cannot() {
     std::fs::write(&script, "import sys,time\nE=chr(27)\nfor r in range(1, 11):\n    sys.stdout.write(E+'['+str(r)+';1H'+E+'[2K'+'\u{d55c}\u{ae00} '*33)\nsys.stdout.write(E+'[12;1H')\nsys.stdout.flush()\ntime.sleep(30)\n").unwrap();
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "session": [{"t": "Pane", "host": "local", "cwd": null}], "sidebar": false}));
     let id = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(90.0, |h| h.app.panes[&id].term.integrated && h.app.panes[&id].term.at_prompt()), "at the prompt");
+    assert!(h.wait_for(90.0, |h| h.app.model.panes[&id].term.integrated && h.app.model.panes[&id].term.at_prompt()), "at the prompt");
     h.frames(5);
     h.type_text(&format!("{} -u \"{}\"", crate::testkit::py(), script.display().to_string().replace('\\', "/")));
     // (Typed in full before Enter: a busy machine's shell takes a moment.)
     assert!(h.wait_for(20.0, |h| h.texts.iter().any(|t| t.0.contains("weft-fullrow"))), "typed");
     h.key(Key::Enter, Modifiers::NONE);
-    assert!(h.wait_for(30.0, |h| h.app.panes[&id].running_hidden.is_some()), "the badge had no room");
+    assert!(h.wait_for(30.0, |h| h.app.model.panes[&id].running_hidden.is_some()), "the badge had no room");
     assert!(h.wait_for(5.0, |h| h.texts.iter().any(|t| t.0.trim().starts_with("\u{25cf} running"))), "its time in the status bar");
     h.key(Key::C, Modifiers::CTRL);
     let _ = std::fs::remove_file(&script);
@@ -794,11 +876,11 @@ fn the_editor_buttons_stay_put() {
     let file = h.dir.join("f.txt");
     std::fs::write(&file, "a").unwrap();
     h.app.open_file("local", &file.display().to_string().replace('\\', "/"), 1);
-    assert!(h.wait_for(10.0, |h| h.app.editor.files.get(h.app.editor.active).is_some_and(|f| f.text == "a" && !f.loading) && h.has("Reload")), "opened");
+    assert!(h.wait_for(10.0, |h| h.app.tab_doc(h.app.win.editor.active).is_some_and(|f| f.text == "a" && !f.loading) && h.has("Reload")), "opened");
     let clean = at(&h, "Reload");
-    let i = h.app.editor.active;
-    h.app.editor.files[i].text.push('b');
-    h.app.editor.files[i].dirty = true;
+    let i = h.app.win.editor.active;
+    h.app.model.docs[h.app.win.editor.tabs[i].doc].text.push('b');
+    h.app.model.docs[h.app.win.editor.tabs[i].doc].dirty = true;
     h.frames(2);
     assert!(h.has("\u{25cf} unsaved"));
     assert_eq!(at(&h, "Reload"), clean, "unsaved: Reload stays");
@@ -812,16 +894,16 @@ fn the_composer_sends_on_enter() {
     let mut h = Harness::new(json!({}));
     let pane = h.app.active_pane_id().unwrap();
     h.frames(3);
-    h.app.panes.get_mut(&pane).unwrap().term.bracketed_paste = false;
-    h.app.panes.get_mut(&pane).unwrap().sent_log.clear();
+    h.app.model.panes.get_mut(&pane).unwrap().term.bracketed_paste = false;
+    h.app.model.panes.get_mut(&pane).unwrap().sent_log.clear();
     h.command("composer");
     h.type_text("echo hi");
-    h.app.panes.get_mut(&pane).unwrap().composer.as_mut().unwrap().text.push_str("\necho two");
+    h.app.model.panes.get_mut(&pane).unwrap().composer.as_mut().unwrap().text.push_str("\necho two");
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    assert!(h.app.panes[&pane].composer.is_none(), "closed after sending");
-    assert!(h.app.paste_ask.is_none(), "not asked");
-    assert!(String::from_utf8_lossy(&h.app.panes[&pane].sent_log).ends_with("echo hi\recho two\r"), "its text, then its Enter");
+    assert!(h.app.model.panes[&pane].composer.is_none(), "closed after sending");
+    assert!(h.app.win.paste_ask.is_none(), "not asked");
+    assert!(String::from_utf8_lossy(&h.app.model.panes[&pane].sent_log).ends_with("echo hi\recho two\r"), "its text, then its Enter");
 }
 
 /// Side panels and editors can be split into more, each a panel of its own.
@@ -833,13 +915,13 @@ fn panels_split() {
     std::fs::write(&file, "x").unwrap();
     h.app.open_file("local", &file.display().to_string().replace('\\', "/"), 1);
     h.frames(3);
-    let count = |h: &Harness, region: Region| h.app.panel_rects.keys().filter(|p| p.region == region).count();
+    let count = |h: &Harness, region: Region| h.app.win.panel_rects.keys().filter(|p| p.region == region).count();
     assert_eq!((count(&h, Region::Side), count(&h, Region::Editor)), (1, 1));
     h.command("split_side_down");
     h.command("split_editor_right");
     h.frames(2);
     assert_eq!((count(&h, Region::Side), count(&h, Region::Editor)), (2, 2));
-    let rects: Vec<egui::Rect> = h.app.panel_rects.values().copied().collect();
+    let rects: Vec<egui::Rect> = h.app.win.panel_rects.values().copied().collect();
     for (i, a) in rects.iter().enumerate() {
         assert!(a.width() > 40.0 && a.height() > 40.0, "every panel has room: {a:?}");
         for b in &rects[i + 1..] {
@@ -853,12 +935,12 @@ fn panels_split() {
 fn procs_lists_this_pc() {
     use crate::app::SideTab;
     let mut h = Harness::new(json!({"sidebar": true, "session": [{"t": "Pane", "host": "local", "cwd": null}]}));
-    h.app.side.tab = SideTab::Procs;
-    h.app.settings.side_tabs.insert(0, SideTab::Procs);
-    assert!(h.wait_for(90.0, |h| h.shows("PID") && h.app.side.procs.as_ref().is_some_and(|p| p.as_ref().is_ok_and(|rows| rows.len() > 5))), "the list arrived: {:?}", h.app.side.procs.as_ref().map(|p| p.as_ref().map(|r| r.len())));
+    h.app.win.side.tab = SideTab::Procs;
+    h.app.win.state.side_tabs.insert(0, SideTab::Procs);
+    assert!(h.wait_for(90.0, |h| h.shows("PID") && h.app.win.side.procs.as_ref().is_some_and(|p| p.as_ref().is_ok_and(|rows| rows.len() > 5))), "the list arrived: {:?}", h.app.win.side.procs.as_ref().map(|p| p.as_ref().map(|r| r.len())));
     assert!(!h.shows("remote agent"), "no \"connect to an ssh host\" note");
     let me = std::process::id().to_string();
-    h.app.side.procs_filter = me.clone();
+    h.app.win.side.procs_filter = me.clone();
     h.frames(3);
     assert!(h.has(&me), "this very process is in the list, by its pid");
 }
@@ -872,9 +954,9 @@ fn send_to_the_other_files_panel() {
     let (root, dir) = files_on(&mut h, &["a.txt"]);
     let other = format!("{dir}/sub");
     h.command("split_side_down");
-    let n = *h.app.side_views.keys().max().expect("the new panel has a view of its own");
-    h.app.settings.side_tabs.insert(n, SideTab::Files);
-    h.app.side_views.get_mut(&n).unwrap().root = Some(("local".into(), other.clone()));
+    let n = *h.app.win.side_views.keys().max().expect("the new panel has a view of its own");
+    h.app.win.state.side_tabs.insert(n, SideTab::Files);
+    h.app.win.side_views.get_mut(&n).unwrap().root = Some(("local".into(), other.clone()));
     h.frames(4);
     let row = h.at_exact("a.txt");
     h.right_click(row);
@@ -905,7 +987,7 @@ fn frame_times() {
     // A long scrollback.
     let pane = h.app.active_pane_id().unwrap();
     {
-        let pn = h.app.panes.get_mut(&pane).unwrap();
+        let pn = h.app.model.panes.get_mut(&pane).unwrap();
         let mut text = String::new();
         for i in 0..50_000 {
             text.push_str(&format!("line {i} of output, some words to fill the row and wrap now and then\r\n"));
@@ -922,11 +1004,11 @@ fn frame_times() {
     let src = h.dir.join("big.rs");
     std::fs::write(&src, (0..8000).map(|i| format!("fn f{i}(a: u32) -> u32 {{ a + {i} }} // comment {i}\n")).collect::<String>()).unwrap();
     h.app.open_file("local", &p(&src), 1);
-    assert!(h.wait_for(30.0, |h| h.app.editor.files.iter().all(|f| !f.loading)));
+    assert!(h.wait_for(30.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading)));
     println!("8 000-line source file         {:7.2} ms/frame", per_frame(&mut h, 30));
     {
         // Where that goes: the parts of laying the file out, one by one.
-        let text = h.app.editor.files[0].text.clone();
+        let text = h.app.model.docs[h.app.win.editor.tabs[0].doc].text.clone();
         let font = egui::FontId::monospace(14.0);
         let state = Default::default();
         let job = std::sync::Arc::new(crate::highlight::layout(&text, "rs", font.clone(), &[], None, &state, &h.ctx));
@@ -965,7 +1047,7 @@ fn frame_times() {
     }
     std::fs::write(&md, text).unwrap();
     h.app.open_file("local", &p(&md), 1);
-    assert!(h.wait_for(30.0, |h| h.app.editor.files.iter().all(|f| !f.loading)));
+    assert!(h.wait_for(30.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading)));
     println!("markdown, 300 tables           {:7.2} ms/frame", per_frame(&mut h, 30));
 
     // Files: a folder of 3 000 entries; then the other side tabs.
@@ -974,28 +1056,28 @@ fn frame_times() {
     for i in 0..3000 {
         std::fs::write(big.join(format!("file-{i:04}.txt")), "needle\n").unwrap();
     }
-    h.app.settings.sidebar = true;
-    h.app.side.follow = false;
+    h.app.win.state.sidebar = true;
+    h.app.win.side.follow = false;
     h.app.set_root("local", &p(&big));
     assert!(h.wait_for(30.0, |h| h.has("file-0000.txt")));
     println!("Files, 3 000 entries           {:7.2} ms/frame", per_frame(&mut h, 30));
-    h.app.side.tab = crate::app::SideTab::History;
-    h.app.settings.side_tabs.insert(0, crate::app::SideTab::History);
+    h.app.win.side.tab = crate::app::SideTab::History;
+    h.app.win.state.side_tabs.insert(0, crate::app::SideTab::History);
     println!("History tab                    {:7.2} ms/frame", per_frame(&mut h, 30));
-    h.app.side.tab = crate::app::SideTab::Procs;
-    h.app.settings.side_tabs.insert(0, crate::app::SideTab::Procs);
+    h.app.win.side.tab = crate::app::SideTab::Procs;
+    h.app.win.state.side_tabs.insert(0, crate::app::SideTab::Procs);
     println!("Procs tab (no agent)           {:7.2} ms/frame", per_frame(&mut h, 30));
-    println!("    procs: {:?}; toasts {}; texts on screen {}", h.app.side.procs.as_ref().map(|p| p.as_ref().map(|r| r.len()).map_err(|e| e.clone())), h.app.toasts.len(), h.texts.len());
-    h.app.editor.visible = false;
+    println!("    procs: {:?}; toasts {}; texts on screen {}", h.app.win.side.procs.as_ref().map(|p| p.as_ref().map(|r| r.len()).map_err(|e| e.clone())), h.app.win.toasts.len(), h.texts.len());
+    h.app.win.editor.visible = false;
     println!("    the same, editor hidden    {:7.2} ms/frame", per_frame(&mut h, 30));
-    h.app.settings.sidebar = false;
+    h.app.win.state.sidebar = false;
     println!("    and the side panel hidden  {:7.2} ms/frame", per_frame(&mut h, 30));
     drop(h);
     let mut h = Harness::new(json!({"sidebar": true, "session": [{"t": "Pane", "host": "local", "cwd": null}]}));
-    h.app.side.tab = crate::app::SideTab::Procs;
-    h.app.settings.side_tabs.insert(0, crate::app::SideTab::Procs);
-    assert!(h.wait_for(30.0, |h| h.app.side.procs.as_ref().is_some_and(|p| p.is_ok())));
-    println!("Procs tab, this PC ({} rows)  {:7.2} ms/frame", h.app.side.procs.as_ref().unwrap().as_ref().unwrap().len(), per_frame(&mut h, 60));
+    h.app.win.side.tab = crate::app::SideTab::Procs;
+    h.app.win.state.side_tabs.insert(0, crate::app::SideTab::Procs);
+    assert!(h.wait_for(30.0, |h| h.app.win.side.procs.as_ref().is_some_and(|p| p.is_ok())));
+    println!("Procs tab, this PC ({} rows)  {:7.2} ms/frame", h.app.win.side.procs.as_ref().unwrap().as_ref().unwrap().len(), per_frame(&mut h, 60));
 }
 
 /// A file in the editor is laid out when it changes, not once a frame (a
@@ -1010,7 +1092,7 @@ fn the_editor_lays_a_file_out_once() {
         std::fs::write(&file, text).unwrap();
         let path = file.display().to_string().replace('\\', "/");
         h.app.open_file("local", &path, 1);
-        assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().all(|f| !f.loading)), "opened");
+        assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading)), "opened");
         // Let the highlighting and the table widths settle.
         // (The colours arrive from a thread all tests share: wait until a
         // stretch of frames passes without them changing anything.)
@@ -1026,8 +1108,8 @@ fn the_editor_lays_a_file_out_once() {
         }
         assert_eq!(editor_layouts(), settled, "{name}: 30 frames with nothing changed lay nothing out");
         // A change is laid out, and shows.
-        let i = h.app.editor.files.iter().position(|f| f.path == path).unwrap();
-        h.app.editor.files[i].text.insert_str(0, "changed_here ");
+        let i = h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).position(|f| f.path == path).unwrap();
+        h.app.model.docs[h.app.win.editor.tabs[i].doc].text.insert_str(0, "changed_here ");
         h.frames(3);
         let edited = editor_layouts();
         assert!(edited > settled, "{name}: an edit is laid out");
@@ -1058,10 +1140,10 @@ fn the_settings_window_changes_settings() {
     let on_disk = |k: &str| -> serde_json::Value { serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&file).unwrap()).unwrap()[k].clone() };
     h.command("settings");
     h.frames(3);
-    assert!(!h.app.settings.show_hidden);
+    assert!(!h.app.model.settings.show_hidden);
     h.click_text("Show hidden files");
     h.frames(2);
-    assert!(h.app.settings.show_hidden, "applied");
+    assert!(h.app.model.settings.show_hidden, "applied");
     assert_eq!(on_disk("show_hidden"), json!(true), "and saved");
     // Hosts: Forget, then Forget again.
     h.click_text("Hosts");
@@ -1070,17 +1152,17 @@ fn the_settings_window_changes_settings() {
     let forget = |h: &Harness| h.texts.iter().filter(|(t, _)| t.starts_with("Forget")).map(|(_, r)| r.center()).min_by(|a, b| (a.y - row.center().y).abs().total_cmp(&(b.y - row.center().y).abs())).unwrap();
     h.click(forget(&h));
     h.frames(2);
-    assert_eq!(h.app.settings.profiles.len(), 2, "once: asked again");
+    assert_eq!(h.app.model.settings.profiles.len(), 2, "once: asked again");
     assert!(h.has("Forget? again"));
     h.click(forget(&h));
     h.frames(2);
-    assert_eq!(h.app.settings.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["me@box"], "forgotten");
+    assert_eq!(h.app.model.settings.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["me@box"], "forgotten");
     assert_eq!(on_disk("profiles").as_array().map(|a| a.len()), Some(1), "and saved");
     // Advanced: settings.json's text, applied.
     h.click_text("Advanced (settings.json)");
     h.frames(2);
-    let set = |h: &mut Harness, text: String| h.app.settings_window.as_mut().unwrap().text = text;
-    let text = h.app.settings_window.as_ref().unwrap().text.clone();
+    let set = |h: &mut Harness, text: String| h.app.model.settings_window.as_mut().unwrap().text = text;
+    let text = h.app.model.settings_window.as_ref().unwrap().text.clone();
     assert!(!text.contains("\"session\""), "the session is not shown");
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["font_size"] = json!(20.0);
@@ -1088,21 +1170,21 @@ fn the_settings_window_changes_settings() {
     h.frames(1);
     h.click(h.at_exact("Apply"));
     h.frames(2);
-    assert_eq!(h.app.settings.font_size, 20.0, "applied");
+    assert_eq!(h.app.model.settings.font_size, 20.0, "applied");
     assert_eq!(on_disk("font_size"), json!(20.0), "and saved");
     assert!(on_disk("session").is_null(), "the tabs are state.json's");
     set(&mut h, "{ \"font_size\": ".into());
     h.frames(1);
     h.click(h.at_exact("Apply"));
     h.frames(2);
-    assert!(h.app.settings_window.as_ref().unwrap().error.as_deref().is_some_and(|e| e.contains("line")), "where it is not valid");
-    assert_eq!(h.app.settings.font_size, 20.0, "nothing applied");
+    assert!(h.app.model.settings_window.as_ref().unwrap().error.as_deref().is_some_and(|e| e.contains("line")), "where it is not valid");
+    assert_eq!(h.app.model.settings.font_size, 20.0, "nothing applied");
     set(&mut h, "{ \"font_size\": 16, \"fnot_size\": 3 }".into());
     h.frames(1);
     h.click(h.at_exact("Apply"));
     h.frames(2);
-    assert_eq!(h.app.settings.font_size, 16.0);
-    assert!(h.app.settings_window.as_ref().unwrap().notes.iter().any(|n| n.contains("fnot_size")), "an unknown name said");
+    assert_eq!(h.app.model.settings.font_size, 16.0);
+    assert!(h.app.model.settings_window.as_ref().unwrap().notes.iter().any(|n| n.contains("fnot_size")), "an unknown name said");
 }
 
 /// settings.json changed outside weft (another editor) is read within a
@@ -1121,7 +1203,7 @@ fn settings_json_changed_outside_is_taken() {
     let edited = serde_json::to_string_pretty(&v).unwrap();
     std::fs::write(&file, &edited).unwrap();
     h.app.poll_prefs_now();
-    assert_eq!((h.app.settings.font_size, h.app.settings.show_hidden), (18.0, true), "taken");
+    assert_eq!((h.app.model.settings.font_size, h.app.model.settings.show_hidden), (18.0, true), "taken");
     h.command("new_tab");
     h.app.autosave_settings();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), edited, "not written over (a new tab is state.json's)");
@@ -1129,28 +1211,28 @@ fn settings_json_changed_outside_is_taken() {
     // Being edited: not valid for a while.
     std::fs::write(&file, "{ \"font_size\": ").unwrap();
     h.app.poll_prefs_now();
-    assert!(h.app.settings_bad.is_none(), "once: maybe an editor saving it");
+    assert!(h.app.model.settings_bad.is_none(), "once: maybe an editor saving it");
     std::thread::sleep(std::time::Duration::from_millis(1100));
     h.app.poll_prefs_now();
-    assert!(h.app.settings_bad.is_some(), "the same a second later: known");
+    assert!(h.app.model.settings_bad.is_some(), "the same a second later: known");
     // Undone back to what weft had: valid again.
     std::fs::write(&file, &edited).unwrap();
     h.app.poll_prefs_now();
-    assert!(h.app.settings_bad.is_none(), "undone: valid again");
+    assert!(h.app.model.settings_bad.is_none(), "undone: valid again");
     std::fs::write(&file, "{ \"font_size\": ").unwrap();
     h.app.poll_prefs_now();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     h.app.poll_prefs_now();
-    assert!(h.app.settings_bad.is_some());
-    assert_eq!(h.app.settings.font_size, 18.0, "the settings kept");
-    h.app.settings.ui_scale = 1.5;
+    assert!(h.app.model.settings_bad.is_some());
+    assert_eq!(h.app.model.settings.font_size, 18.0, "the settings kept");
+    h.app.model.settings.ui_scale = 1.5;
     h.app.save_settings();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"font_size\": ", "nothing written to it");
     // Valid again.
     std::fs::write(&file, "{ \"font_size\": 13 }").unwrap();
     h.app.poll_prefs_now();
-    assert!(h.app.settings_bad.is_none());
-    assert_eq!(h.app.settings.font_size, 13.0, "taken");
+    assert!(h.app.model.settings_bad.is_none());
+    assert_eq!(h.app.model.settings.font_size, 13.0, "taken");
 }
 
 /// A setting set back to empty (the login shell again) leaves the file
@@ -1162,38 +1244,38 @@ fn settings_json_edge_cases() {
     let mut h = Harness::new(json!({}));
     let file = h.dir.join("settings.json");
     let on_disk = |f: &std::path::Path| -> serde_json::Value { serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap() };
-    h.app.settings.unix_shell = "zsh".into();
+    h.app.model.settings.unix_shell = "zsh".into();
     h.app.save_settings();
     assert_eq!(on_disk(&file)["unix_shell"], json!("zsh"));
-    h.app.settings.unix_shell.clear();
+    h.app.model.settings.unix_shell.clear();
     h.app.save_settings();
     assert!(on_disk(&file).get("unix_shell").is_none(), "gone from the file too");
     // An editor saving: empty for a moment.
-    h.app.settings.font_size = 17.0;
+    h.app.model.settings.font_size = 17.0;
     h.app.save_settings();
     std::fs::write(&file, "").unwrap();
     h.app.poll_prefs_now();
-    assert_eq!(h.app.settings.font_size, 17.0, "not the defaults");
+    assert_eq!(h.app.model.settings.font_size, 17.0, "not the defaults");
     let v = json!({"font_size": 22.0});
     std::fs::write(&file, v.to_string()).unwrap();
     h.app.poll_prefs_now();
-    assert_eq!(h.app.settings.font_size, 22.0, "then what it saved");
+    assert_eq!(h.app.model.settings.font_size, 22.0, "then what it saved");
     // A value not of its kind: said, not applied, nothing written over it.
     std::fs::write(&file, "{ \"font_size\": \"big\" }").unwrap();
     h.app.poll_prefs_now();
-    assert!(h.app.settings_bad.is_some(), "said");
-    assert_eq!(h.app.settings.font_size, 22.0, "not applied");
-    h.app.settings.ui_scale = 1.2;
+    assert!(h.app.model.settings_bad.is_some(), "said");
+    assert_eq!(h.app.model.settings.font_size, 22.0, "not applied");
+    h.app.model.settings.ui_scale = 1.2;
     h.app.save_settings();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"font_size\": \"big\" }", "nothing written over it");
     std::fs::write(&file, "{ \"font_size\": 23 }").unwrap();
     h.app.poll_prefs_now();
-    assert_eq!((h.app.settings_bad.is_none(), h.app.settings.font_size), (true, 23.0), "fixed: taken");
+    assert_eq!((h.app.model.settings_bad.is_none(), h.app.model.settings.font_size), (true, 23.0), "fixed: taken");
     // None: made to open.
     std::fs::remove_file(&file).unwrap();
     h.command("settings_file");
     assert!(file.exists(), "made");
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().any(|f| f.path.ends_with("settings.json") && !f.loading)), "opened");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.path.ends_with("settings.json") && !f.loading)), "opened");
 }
 
 /// A setting changed outside and another in weft before weft read the
@@ -1208,16 +1290,16 @@ fn settings_json_and_weft_both_changed_keep_both() {
     v["show_hidden"] = json!(true);
     std::fs::write(&file, format!("\u{feff}{}", serde_json::to_string(&v).unwrap())).unwrap();
     // weft's own change, the file not read yet.
-    h.app.settings.font_size = 21.0;
+    h.app.model.settings.font_size = 21.0;
     h.app.save_settings();
-    assert_eq!((h.app.settings.show_hidden, h.app.settings.font_size), (true, 21.0), "both");
+    assert_eq!((h.app.model.settings.show_hidden, h.app.model.settings.font_size), (true, 21.0), "both");
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!((saved["show_hidden"].clone(), saved["font_size"].clone()), (json!(true), json!(21.0)), "both saved");
     let written = std::fs::read_to_string(&file).unwrap();
     h.app.poll_prefs_now();
     h.app.autosave_settings();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), written, "quiet after");
-    assert_eq!(h.app.settings.font_size, 21.0);
+    assert_eq!(h.app.model.settings.font_size, 21.0);
 }
 
 /// settings.json changed outside to a number weft holds as f32 (1.3 for
@@ -1227,29 +1309,29 @@ fn settings_json_and_weft_both_changed_keep_both() {
 fn settings_merges_go_by_what_changed() {
     let mut h = Harness::new(json!({}));
     let file = h.dir.join("settings.json");
-    h.app.settings.ui_scale = 1.1;
+    h.app.model.settings.ui_scale = 1.1;
     h.app.save_settings();
     let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     v["ui_scale"] = json!(1.3);
     std::fs::write(&file, serde_json::to_string_pretty(&v).unwrap()).unwrap();
     h.app.poll_prefs_now();
     h.app.save_settings();
-    assert!((h.app.settings.ui_scale - 1.3).abs() < 1e-6, "taken: {}", h.app.settings.ui_scale);
+    assert!((h.app.model.settings.ui_scale - 1.3).abs() < 1e-6, "taken: {}", h.app.model.settings.ui_scale);
     // Advanced: the text edited; a host kept meanwhile.
     h.command("settings");
     h.frames(2);
     h.click_text("Advanced (settings.json)");
     h.frames(2);
-    let text = h.app.settings_window.as_ref().unwrap().text.clone();
+    let text = h.app.model.settings_window.as_ref().unwrap().text.clone();
     let mut t: serde_json::Value = serde_json::from_str(&text).unwrap();
     t["font_size"] = json!(19.0);
-    h.app.settings_window.as_mut().unwrap().text = serde_json::to_string_pretty(&t).unwrap();
-    h.app.settings.profiles.push(crate::host::Profile { name: "kept@meanwhile".into(), kind: crate::host::HostKind::Ssh { target: "kept@meanwhile".into(), args: Vec::new(), shell: Default::default(), plain: false, x11: false } });
+    h.app.model.settings_window.as_mut().unwrap().text = serde_json::to_string_pretty(&t).unwrap();
+    h.app.model.settings.profiles.push(crate::host::Profile { name: "kept@meanwhile".into(), kind: crate::host::HostKind::Ssh { target: "kept@meanwhile".into(), args: Vec::new(), shell: Default::default(), plain: false, x11: false } });
     h.frames(1);
     h.click(h.at_exact("Apply"));
     h.frames(2);
-    assert_eq!(h.app.settings.font_size, 19.0, "the edit");
-    assert!(h.app.settings.profiles.iter().any(|p| p.name == "kept@meanwhile"), "the host kept meanwhile stays");
+    assert_eq!(h.app.model.settings.font_size, 19.0, "the edit");
+    assert!(h.app.model.settings.profiles.iter().any(|p| p.name == "kept@meanwhile"), "the host kept meanwhile stays");
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(saved["font_size"], json!(19.0), "saved");
 }
@@ -1263,10 +1345,10 @@ fn the_settings_window_takes_effect() {
     h.frames(2);
     h.command("settings");
     h.frames(3);
-    let follow = h.app.side.follow;
+    let follow = h.app.win.side.follow;
     h.click_text("Files follows the terminal's folder");
     h.frames(2);
-    assert_eq!((h.app.settings.follow_cwd, h.app.side.follow), (!follow, !follow), "Files told");
+    assert_eq!((h.app.model.settings.follow_cwd, h.app.win.side.follow), (!follow, !follow), "Files told");
     h.click_text("Hosts");
     h.frames(2);
     let forget = h.texts.iter().find(|(t, _)| t == "Forget").map(|(_, r)| r.center()).expect("Forget");
@@ -1274,7 +1356,7 @@ fn the_settings_window_takes_effect() {
     h.frames(2);
     h.click(forget);
     h.frames(2);
-    assert!(h.app.settings.profiles.iter().any(|p| p.name == "t2"), "a tab uses it: kept");
+    assert!(h.app.model.settings.profiles.iter().any(|p| p.name == "t2"), "a tab uses it: kept");
 }
 
 /// How many tabs state.json keeps for its window (one window here).
@@ -1307,11 +1389,11 @@ fn each_weft_is_a_window() {
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap_or_default()).unwrap_or_default();
         v["windows"].as_object().cloned().unwrap_or_default()
     };
-    let end = |mut a: App| a.window_lock = None;
+    let end = |mut a: App| a.model.window_lock = None;
     // As the window's × does (frame.rs): saved, left, its lock let go.
     let close = |a: &mut App| {
         a.save_settings();
-        crate::instances::leave(&a.data, &a.window_id, a.handing_over, &mut a.window_lock);
+        crate::instances::leave(&a.model.data, &a.model.window_id, a.model.handing_over, &mut a.model.window_lock);
     };
 
     // Two at once: a window each; one closed while the other runs, gone.
@@ -1320,19 +1402,19 @@ fn each_weft_is_a_window() {
     a.new_tab("local", None);
     a.save_settings();
     let mut b = open(None);
-    assert_ne!(a.window_id, b.window_id, "a window each");
-    assert_eq!(b.tabs.len(), 1, "a new window, not a's");
+    assert_ne!(a.model.window_id, b.model.window_id, "a window each");
+    assert_eq!(b.win.tabs.len(), 1, "a new window, not a's");
     b.save_settings();
     assert_eq!(windows().len(), 2);
     close(&mut b);
     end(b);
     assert_eq!(windows().len(), 1, "closed while a runs: gone");
-    let a_id = a.window_id.clone();
+    let a_id = a.model.window_id.clone();
     close(&mut a);
     end(a);
     assert_eq!(windows().len(), 1, "the last one stays");
     let c = open(None);
-    assert_eq!((c.window_id.clone(), c.tabs.len()), (a_id, 2), "and comes back");
+    assert_eq!((c.model.window_id.clone(), c.win.tabs.len()), (a_id, 2), "and comes back");
     end(c);
 
     // Ended at once: all of them come back.
@@ -1343,19 +1425,19 @@ fn each_weft_is_a_window() {
     std::thread::sleep(std::time::Duration::from_millis(20));
     let mut b = open(None);
     b.save_settings();
-    let (a_id, b_id) = (a.window_id.clone(), b.window_id.clone());
+    let (a_id, b_id) = (a.model.window_id.clone(), b.model.window_id.clone());
     end(a);
     end(b);
     let c = open(None);
-    assert_eq!(c.window_id, b_id, "the most recent here");
-    assert_eq!(c.windows_to_open, vec![a_id.clone()], "the other for main to open");
+    assert_eq!(c.model.window_id, b_id, "the most recent here");
+    assert_eq!(c.model.windows_to_open, vec![a_id.clone()], "the other for main to open");
     // Left to the weft started for it: another starting now does not take it.
     let e = open(None);
-    assert!(e.window_id != a_id && e.windows_to_open.is_empty(), "not taken by another");
+    assert!(e.model.window_id != a_id && e.model.windows_to_open.is_empty(), "not taken by another");
     end(e);
     end(c);
     let d = open(Some(&a_id));
-    assert_eq!((d.window_id.clone(), d.tabs.len()), (a_id, 2), "opened as that window");
+    assert_eq!((d.model.window_id.clone(), d.win.tabs.len()), (a_id, 2), "opened as that window");
     end(d);
 
     // The last one only, or none.
@@ -1366,14 +1448,14 @@ fn each_weft_is_a_window() {
         std::thread::sleep(std::time::Duration::from_millis(20));
         let mut b = open(None);
         b.save_settings();
-        let b_id = b.window_id.clone();
+        let b_id = b.model.window_id.clone();
         end(a);
         end(b);
         let c = open(None);
-        assert!(c.windows_to_open.is_empty(), "{restore}: none to open besides");
+        assert!(c.model.windows_to_open.is_empty(), "{restore}: none to open besides");
         assert_eq!(windows().len(), left, "{restore}: the others gone");
         if restore == "last" {
-            assert_eq!(c.window_id, b_id);
+            assert_eq!(c.model.window_id, b_id);
         }
         end(c);
     }
@@ -1384,17 +1466,17 @@ fn each_weft_is_a_window() {
     let mut a = open(None);
     a.new_tab("local", None);
     let other = open(None);
-    a.handing_over = Some(std::process::id());
-    let a_id = a.window_id.clone();
+    a.model.handing_over = Some(std::process::id());
+    let a_id = a.model.window_id.clone();
     close(&mut a);
     end(a);
     assert!(windows().contains_key(&a_id), "kept for the new weft");
     // Another weft started meanwhile does not take it.
     let f = open(None);
-    assert_ne!(f.window_id, a_id, "left to the new weft");
+    assert_ne!(f.model.window_id, a_id, "left to the new weft");
     end(f);
     let n = open(Some(&a_id));
-    assert_eq!(n.tabs.len(), 2, "the new weft is that window");
+    assert_eq!(n.win.tabs.len(), 2, "the new weft is that window");
     end(n);
     end(other);
 
@@ -1408,12 +1490,12 @@ fn each_weft_is_a_window() {
         let _ = c.wait();
         id
     });
-    a.handing_over = gone.ok();
-    let a_id = a.window_id.clone();
+    a.model.handing_over = gone.ok();
+    let a_id = a.model.window_id.clone();
     close(&mut a);
     end(a);
     let f = open(None);
-    assert_eq!((f.window_id.clone(), f.tabs.len()), (a_id, 2), "taken: the one to take it over is gone");
+    assert_eq!((f.model.window_id.clone(), f.win.tabs.len()), (a_id, 2), "taken: the one to take it over is gone");
     end(f);
 
     // state.json of one window, from 0.12.2.
@@ -1421,7 +1503,7 @@ fn each_weft_is_a_window() {
     let here = dir.display().to_string().replace('\\', "/");
     std::fs::write(dir.join("state.json"), json!({"session": [{"t": "Pane", "host": "local", "cwd": here}, {"t": "Pane", "host": "local", "cwd": here}]}).to_string()).unwrap();
     let c = open(None);
-    assert_eq!(c.tabs.len(), 2, "its tabs");
+    assert_eq!(c.win.tabs.len(), 2, "its tabs");
     assert_eq!(windows().len(), 1, "written as one window at once (not a second one later)");
     let mut c = c;
     c.save_settings();
@@ -1432,7 +1514,7 @@ fn each_weft_is_a_window() {
     fresh("");
     std::fs::write(dir.join("state.json"), "{ not json").unwrap();
     let c = open(None);
-    assert_eq!(c.tabs.len(), 1, "a new window");
+    assert_eq!(c.win.tabs.len(), 1, "a new window");
     assert!(dir.join("state.json.bad").exists(), "the file kept");
     end(c);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1451,7 +1533,7 @@ fn the_tabs_live_in_state_json() {
     let old = json!({"font_size": 15.0, "session": [{"t": "Pane", "host": "local", "cwd": here}, {"t": "Pane", "host": "local", "cwd": here}]});
     std::fs::write(dir.join("settings.json"), serde_json::to_string_pretty(&old).unwrap()).unwrap();
     let app = crate::app::App::new_in(egui::Context::default(), crate::host::DataDir::at(dir.clone()));
-    assert_eq!((app.tabs.len(), app.settings.font_size), (2, 15.0), "as before");
+    assert_eq!((app.win.tabs.len(), app.model.settings.font_size), (2, 15.0), "as before");
     let prefs: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
     assert!(prefs.get("session").is_none() && prefs["font_size"] == json!(15.0), "settings.json: the settings");
     assert_eq!(tabs_in_state(&dir), Some(2), "state.json: the tabs");
@@ -1460,8 +1542,8 @@ fn the_tabs_live_in_state_json() {
     // settings.json broken: the tabs still come back.
     std::fs::write(dir.join("settings.json"), "{ \"font_size\": 20, }").unwrap();
     let mut app = crate::app::App::new_in(egui::Context::default(), crate::host::DataDir::at(dir.clone()));
-    assert!(app.settings_bad.is_some(), "known not valid");
-    assert_eq!(app.tabs.len(), 2, "the tabs from state.json");
+    assert!(app.model.settings_bad.is_some(), "known not valid");
+    assert_eq!(app.win.tabs.len(), 2, "the tabs from state.json");
     app.save_settings();
     assert_eq!(std::fs::read_to_string(dir.join("settings.json")).unwrap(), "{ \"font_size\": 20, }", "left as it is");
     drop(app);
@@ -1481,12 +1563,12 @@ fn a_settings_json_fixed_under_advanced_keeps_all_of_it() {
     let broken = json!({"font_size": "14", "theme": "nord", "profiles": [{"name": "me@box", "kind": "ssh", "target": "me@box"}]});
     std::fs::write(&file, serde_json::to_string_pretty(&broken).unwrap()).unwrap();
     let mut app = crate::app::App::new_in(egui::Context::default(), crate::host::DataDir::at(dir.clone()));
-    assert!(app.settings_bad.is_some(), "known");
+    assert!(app.model.settings_bad.is_some(), "known");
     app.poll_prefs_now();
-    assert!(app.settings_bad.is_some(), "not taken for valid by a look at it");
+    assert!(app.model.settings_bad.is_some(), "not taken for valid by a look at it");
     // Fixed under Advanced.
     app.open_settings_window(crate::settings_ui::Page::Advanced);
-    let text = app.settings_window.as_ref().unwrap().text.clone();
+    let text = app.model.settings_window.as_ref().unwrap().text.clone();
     assert!(text.contains("me@box"), "the file as it is shown");
     let fixed = text.replace("\"14\"", "14");
     let applied = app.apply_settings_text(&fixed);
@@ -1511,16 +1593,16 @@ fn a_host_kept_while_settings_json_was_broken_stays() {
     h.app.poll_prefs_now();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     h.app.poll_prefs_now();
-    assert!(h.app.settings_bad.is_some());
+    assert!(h.app.model.settings_bad.is_some());
     // Kept meanwhile, with a tab on it.
-    h.app.settings.profiles.push(crate::host::Profile { name: "t3".into(), kind: crate::host::HostKind::Custom { pty: vec![crate::testkit::py().into(), "-c".into(), "import time; time.sleep(60)".into()], agent: vec![crate::testkit::py().into(), "-c".into(), "0".into()], shell: Default::default(), plain: false } });
+    h.app.model.settings.profiles.push(crate::host::Profile { name: "t3".into(), kind: crate::host::HostKind::Custom { pty: vec![crate::testkit::py().into(), "-c".into(), "import time; time.sleep(60)".into()], agent: vec![crate::testkit::py().into(), "-c".into(), "0".into()], shell: Default::default(), plain: false } });
     h.app.new_tab("t3", None);
     h.frames(2);
     // Fixed outside, without it.
     std::fs::write(&file, "{ \"font_size\": 15 }").unwrap();
     h.app.poll_prefs_now();
-    assert_eq!(h.app.settings.font_size, 15.0, "the fix taken");
-    assert!(h.app.settings.profiles.iter().any(|p| p.name == "t3"), "the host a tab uses kept");
+    assert_eq!(h.app.model.settings.font_size, 15.0, "the fix taken");
+    assert!(h.app.model.settings.profiles.iter().any(|p| p.name == "t3"), "the host a tab uses kept");
     assert!(std::fs::read_to_string(&file).unwrap().contains("\"t3\""), "and saved");
 }
 
@@ -1530,7 +1612,7 @@ fn a_host_kept_while_settings_json_was_broken_stays() {
 fn the_later_change_of_a_setting_wins() {
     let mut h = Harness::new(json!({}));
     let file = h.dir.join("settings.json");
-    h.app.settings.font_size = 14.0;
+    h.app.model.settings.font_size = 14.0;
     h.app.save_settings();
     let write_font = |n: f64| {
         let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -1538,19 +1620,19 @@ fn the_later_change_of_a_setting_wins() {
         std::fs::write(&file, serde_json::to_string_pretty(&v).unwrap()).unwrap();
     };
     // Here first, then the file: the file's.
-    h.app.settings.font_size = 18.0;
+    h.app.model.settings.font_size = 18.0;
     h.app.poll_prefs_now();
     std::thread::sleep(std::time::Duration::from_millis(50));
     write_font(16.0);
     h.app.poll_prefs_now();
     h.app.save_settings();
-    assert_eq!(h.app.settings.font_size, 16.0, "the file's, later");
+    assert_eq!(h.app.model.settings.font_size, 16.0, "the file's, later");
     // The file first, then here: weft's.
     write_font(20.0);
     std::thread::sleep(std::time::Duration::from_millis(50));
-    h.app.settings.font_size = 22.0;
+    h.app.model.settings.font_size = 22.0;
     h.app.save_settings();
-    assert_eq!(h.app.settings.font_size, 22.0, "weft's, later");
+    assert_eq!(h.app.model.settings.font_size, 22.0, "weft's, later");
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(saved["font_size"], json!(22.0), "and saved");
 }
@@ -1567,7 +1649,7 @@ fn settings_json_held_open_is_saved_in_place() {
     h.app.save_settings();
     // FILE_SHARE_READ | FILE_SHARE_WRITE, not FILE_SHARE_DELETE.
     let held = std::fs::OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(&file).unwrap();
-    h.app.settings.font_size = 19.0;
+    h.app.model.settings.font_size = 19.0;
     h.app.save_settings();
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(saved["font_size"], json!(19.0), "saved where it is");
@@ -1589,17 +1671,17 @@ fn hosts_merge_one_by_one() {
     v["profiles"].as_array_mut().unwrap().push(host("x@outside"));
     std::fs::write(&file, serde_json::to_string_pretty(&v).unwrap()).unwrap();
     // This weft keeps another before it reads the file.
-    h.app.settings.profiles.push(serde_json::from_value(host("y@here")).unwrap());
+    h.app.model.settings.profiles.push(serde_json::from_value(host("y@here")).unwrap());
     h.app.save_settings();
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     let names: Vec<&str> = saved["profiles"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
     assert!(names.contains(&"x@outside") && names.contains(&"y@here"), "both: {names:?}");
-    assert!(h.app.settings.profiles.iter().any(|p| p.name == "x@outside"), "and taken here");
+    assert!(h.app.model.settings.profiles.iter().any(|p| p.name == "x@outside"), "and taken here");
     // Shells for hosts, none before: one set outside, one here, at once.
     let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     v["remote_shells"] = json!({"x@outside": "zsh"});
     std::fs::write(&file, serde_json::to_string_pretty(&v).unwrap()).unwrap();
-    h.app.settings.remote_shells.insert("y@here".into(), "fish".into());
+    h.app.model.settings.remote_shells.insert("y@here".into(), "fish".into());
     h.app.save_settings();
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(saved["remote_shells"], json!({"x@outside": "zsh", "y@here": "fish"}), "both shells");
@@ -1611,15 +1693,15 @@ fn hosts_merge_one_by_one() {
     let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     v["profiles"].as_array_mut().unwrap().push(host("z@meanwhile"));
     std::fs::write(&file, serde_json::to_string_pretty(&v).unwrap()).unwrap();
-    let text = h.app.settings_window.as_ref().unwrap().text.clone();
+    let text = h.app.model.settings_window.as_ref().unwrap().text.clone();
     let mut t: serde_json::Value = serde_json::from_str(&text).unwrap();
     t["font_size"] = json!(18.0);
-    h.app.settings_window.as_mut().unwrap().text = serde_json::to_string_pretty(&t).unwrap();
+    h.app.model.settings_window.as_mut().unwrap().text = serde_json::to_string_pretty(&t).unwrap();
     h.frames(1);
     h.click(h.at_exact("Apply"));
     h.frames(2);
-    assert_eq!(h.app.settings.font_size, 18.0, "the edit");
-    assert!(h.app.settings.profiles.iter().any(|p| p.name == "z@meanwhile"), "the host added outside kept");
+    assert_eq!(h.app.model.settings.font_size, 18.0, "the edit");
+    assert!(h.app.model.settings.profiles.iter().any(|p| p.name == "z@meanwhile"), "the host added outside kept");
     assert!(std::fs::read_to_string(&file).unwrap().contains("z@meanwhile"), "and in the file");
     drop(h);
     // From before state.json, a value not of its kind.
@@ -1630,8 +1712,8 @@ fn hosts_merge_one_by_one() {
     let old = json!({"font_size": "14", "session": [{"t": "Pane", "host": "local", "cwd": here}, {"t": "Pane", "host": "local", "cwd": here}]});
     std::fs::write(dir.join("settings.json"), serde_json::to_string_pretty(&old).unwrap()).unwrap();
     let app = crate::app::App::new_in(egui::Context::default(), crate::host::DataDir::at(dir.clone()));
-    assert!(app.settings_bad.is_some());
-    assert_eq!(app.tabs.len(), 2, "its tabs come back");
+    assert!(app.model.settings_bad.is_some());
+    assert_eq!(app.win.tabs.len(), 2, "its tabs come back");
     assert!(dir.join("settings.json.bak").exists(), "kept beside");
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1672,9 +1754,9 @@ fn tables_far_down_a_document_are_drawn_when_reached() {
     assert!(h.wait_for(20.0, |h| h.has("cell0a")), "the first table is drawn");
     assert!(!h.has("cell79a"), "the last one is far below");
     // To the end of the document.
-    let i = h.app.editor.files.iter().position(|f| f.path == path).unwrap();
-    let lines = h.app.editor.files[i].text.lines().count();
-    h.app.editor.files[i].goto = Some(lines);
+    let i = h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).position(|f| f.path == path).unwrap();
+    let lines = h.app.model.docs[h.app.win.editor.tabs[i].doc].text.lines().count();
+    h.app.win.editor.tabs[i].goto = Some(lines);
     assert!(h.wait_for(20.0, |h| h.has("cell79a") && h.has("cell79b")), "the last table, once scrolled to");
     assert!(!h.has("cell0a"), "and the first is out of view");
 }
@@ -1738,10 +1820,10 @@ fn test_fonts() -> Vec<(&'static str, String)> {
 fn the_logo_and_the_grid_look_right_in_every_font() {
     for (name, font) in test_fonts() {
         let h = logo_harness(&font);
-        assert_eq!(h.app.settings.term_font, font, "{name} is the font in use");
+        assert_eq!(h.app.model.settings.term_font, font, "{name} is the font in use");
         let img = h.shot();
         h.save_shot(&format!("logo-{name}"));
-        let (cw, ch) = h.ctx.fonts(|f| (crate::theme::cell_width(f, &crate::theme::term_font(h.app.settings.font_size)), f.row_height(&crate::theme::term_font(h.app.settings.font_size)).ceil()));
+        let (cw, ch) = h.ctx.fonts(|f| (crate::theme::cell_width(f, &crate::theme::term_font(h.app.model.settings.font_size)), f.row_height(&crate::theme::term_font(h.app.model.settings.font_size)).ceil()));
         // Black: the eyes' cells' background, and nothing else on screen.
         let black: Vec<(u32, u32)> = img.enumerate_pixels().filter(|(_, _, p)| p.0[0] < 12 && p.0[1] < 12 && p.0[2] < 12).map(|(x, y, _)| (x, y)).collect();
         let quarter = (cw / 2.0) * (ch / 2.0);
@@ -1778,13 +1860,13 @@ fn the_display_test_window_shows_its_pages() {
     h.frames(2);
     h.click_text("Display test\u{2026}");
     h.frames(3);
-    assert_eq!(h.app.display_test, Some(0), "opened from Help, on its first page");
-    h.app.help = None;
+    assert_eq!(h.app.win.display_test, Some(0), "opened from Help, on its first page");
+    h.app.win.help = None;
     h.frames(3);
     assert!(h.shows("only the two eyes may be black") && h.shows("font: "));
     let img = h.shot();
     h.save_shot("display-test-blocks");
-    let (cw, ch) = h.ctx.fonts(|f| (crate::theme::cell_width(f, &crate::theme::term_font(h.app.settings.font_size)), f.row_height(&crate::theme::term_font(h.app.settings.font_size)).ceil()));
+    let (cw, ch) = h.ctx.fonts(|f| (crate::theme::cell_width(f, &crate::theme::term_font(h.app.model.settings.font_size)), f.row_height(&crate::theme::term_font(h.app.model.settings.font_size)).ceil()));
     let black = img.pixels().filter(|p| p.0[0] < 12 && p.0[1] < 12 && p.0[2] < 12).count() as f32;
     let quarter = (cw / 2.0) * (ch / 2.0);
     assert!(black > quarter * 1.5 && black < quarter * 2.5, "two quarter cells of black: {black} px against {quarter} each");
@@ -1817,7 +1899,7 @@ fn box_drawing_lines_join() {
     h.frames(3);
     let img = h.shot();
     h.save_shot("display-test-boxes");
-    let (cw, ch) = h.ctx.fonts(|f| (crate::theme::cell_width(f, &crate::theme::term_font(h.app.settings.font_size)), f.row_height(&crate::theme::term_font(h.app.settings.font_size)).ceil()));
+    let (cw, ch) = h.ctx.fonts(|f| (crate::theme::cell_width(f, &crate::theme::term_font(h.app.model.settings.font_size)), f.row_height(&crate::theme::term_font(h.app.model.settings.font_size)).ceil()));
     // Where the test terminal starts: its first row's text is drawn at the
     // first cell's corner.
     let name = h.texts.iter().find(|(t, _)| t.contains("name")).expect("the table's first row").1;
@@ -1884,18 +1966,18 @@ fn escape_goes_to_what_has_the_keyboard() {
     h.frames(2);
     assert!(in_terminal(&h), "the terminal has it back");
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.help.is_some(), "Esc went to the shell: Help stays open");
+    assert!(h.app.win.help.is_some(), "Esc went to the shell: Help stays open");
     // A composer over it: Esc closes the composer, then Help is still there.
     h.command("composer");
     h.type_text("x");
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.panes[&pane].composer.is_none() && h.app.help.is_some(), "the composer closed, not Help");
+    assert!(h.app.model.panes[&pane].composer.is_none() && h.app.win.help.is_some(), "the composer closed, not Help");
     // The palette over it likewise.
     h.command("palette");
     h.frames(2);
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(2);
-    assert!(h.app.palette.is_none() && h.app.help.is_some(), "the palette closed, not Help");
+    assert!(h.app.win.palette.is_none() && h.app.win.help.is_some(), "the palette closed, not Help");
 }
 
 /// A selection in one table stays in that table when the table above it
@@ -1910,7 +1992,7 @@ fn a_table_selection_stays_with_its_table() {
     std::fs::write(&file, format!("| a1 | a2 |\n|---|---|\n| a3 | a4 |\n\n{gap}| b1 | b2 |\n|---|---|\n| b3 | b4 |\n\n{gap}| c1 | c2 |\n|---|---|\n| c3 | c4 |\n\n{gap}end\n")).unwrap();
     let path = file.display().to_string().replace('\\', "/");
     h.app.open_file("local", &path, 1);
-    assert!(h.wait_for(20.0, |h| h.shows("Read") && h.app.editor.files.iter().all(|f| !f.loading)), "opened");
+    assert!(h.wait_for(20.0, |h| h.shows("Read") && h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading)), "opened");
     h.click_text("Read");
     assert!(h.wait_for(20.0, |h| h.has("a3") && h.has("b3")), "the first two tables are on screen");
     let cell = h.at_exact("b3");
@@ -1919,9 +2001,9 @@ fn a_table_selection_stays_with_its_table() {
     assert_eq!(h.copied.take().as_deref(), Some("b3"));
     // A smaller window, scrolled so the first table is above it.
     h.size = egui::vec2(1200.0, 420.0);
-    let i = h.app.editor.files.iter().position(|f| f.path == path).unwrap();
-    let line = h.app.editor.files[i].text.lines().position(|l| l.contains("b1")).unwrap() + 3;
-    h.app.editor.files[i].goto = Some(line);
+    let i = h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).position(|f| f.path == path).unwrap();
+    let line = h.app.model.docs[h.app.win.editor.tabs[i].doc].text.lines().position(|l| l.contains("b1")).unwrap() + 3;
+    h.app.win.editor.tabs[i].goto = Some(line);
     assert!(h.wait_for(20.0, |h| h.has("b3") && !h.has("a3")), "the first table is out of view, the second still there");
     h.frame(vec![Event::Copy]);
     assert_eq!(h.copied.take().as_deref(), Some("b3"), "still the second table's cell");
@@ -1938,9 +2020,9 @@ fn a_drag_over_a_table_does_not_flicker() {
     std::fs::write(&file, "intro line here\n\n| a1 | a2 |\n|---|---|\n| a3 | a4 |\n| a5 | a6 |\n\nafter the table\n\nlast line\n").unwrap();
     let path = file.display().to_string().replace('\\', "/");
     h.app.open_file("local", &path, 1);
-    assert!(h.wait_for(20.0, |h| h.has("a3") && h.app.editor.files.iter().all(|f| !f.loading)), "opened");
-    let i = h.app.editor.files.iter().position(|f| f.path == path).unwrap();
-    assert!(!h.app.editor.files[i].read, "editing, not read mode");
+    assert!(h.wait_for(20.0, |h| h.has("a3") && h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading)), "opened");
+    let i = h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).position(|f| f.path == path).unwrap();
+    assert!(!h.app.win.editor.tabs[i].read, "editing, not read mode");
     let raw = |h: &Harness| !h.texts.iter().any(|(t, _)| t == "a3");
     // The document's text (one piece): its first line, and below the table.
     let doc = h.texts.iter().find(|(t, _)| t.starts_with("intro line")).map(|(_, r)| *r).unwrap();
@@ -1962,7 +2044,7 @@ fn a_drag_over_a_table_does_not_flicker() {
     assert!(seen.iter().all(|r| !r), "the table never opened while dragging: {seen:?}");
     h.frame(vec![h.button(to, egui::PointerButton::Primary, false)]);
     h.frames(2);
-    let sel = egui::TextEdit::load_state(&h.ctx, egui::Id::new(("editor", i, path.clone()))).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index)));
+    let sel = egui::TextEdit::load_state(&h.ctx, h.app.editor_id(i)).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index)));
     assert!(sel.is_some_and(|(a, b)| b > a + 20), "a selection made over it: {sel:?}");
 }
 
@@ -1976,11 +2058,11 @@ fn the_editor_says_when_its_file_changed_on_disk() {
     std::fs::write(&file, "one\n").unwrap();
     let path = file.display().to_string().replace('\\', "/");
     h.app.open_file("local", &path, 1);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().all(|f| !f.loading) && h.app.editor.files.iter().any(|f| f.text == "one
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading) && h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.text == "one
 ")), "opened");
-    let i = h.app.editor.files.iter().position(|f| f.path == path).unwrap();
+    let i = h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).position(|f| f.path == path).unwrap();
     h.frames(3);
-    assert!(h.app.editor.files[i].outdated.is_none() && !h.shows("Changed on disk"));
+    assert!(h.app.model.docs[h.app.win.editor.tabs[i].doc].outdated.is_none() && !h.shows("Changed on disk"));
     // Another program writes it (a later time on disk).
     std::fs::write(&file, "two\n").unwrap();
     let f = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
@@ -1988,12 +2070,12 @@ fn the_editor_says_when_its_file_changed_on_disk() {
     drop(f);
     assert!(h.wait_for(10.0, |h| h.shows("Changed on disk since it was opened.")), "said");
     h.click(h.at_exact("Reload"));
-    assert!(h.wait_for(10.0, |h| !h.shows("Changed on disk") && h.app.editor.files[i].text == "two\n"), "read again, the note gone");
+    assert!(h.wait_for(10.0, |h| !h.shows("Changed on disk") && h.app.model.docs[h.app.win.editor.tabs[i].doc].text == "two\n"), "read again, the note gone");
     // Saved here: no note.
-    h.app.editor.files[i].text = "three\n".into();
-    h.app.editor.files[i].dirty = true;
+    h.app.model.docs[h.app.win.editor.tabs[i].doc].text = "three\n".into();
+    h.app.model.docs[h.app.win.editor.tabs[i].doc].dirty = true;
     h.app.save_file(i, false);
-    assert!(h.wait_for(10.0, |h| !h.app.editor.files[i].dirty && !h.app.editor.files[i].saving), "saved");
+    assert!(h.wait_for(10.0, |h| !h.app.model.docs[h.app.win.editor.tabs[i].doc].dirty && !h.app.model.docs[h.app.win.editor.tabs[i].doc].saving), "saved");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while std::time::Instant::now() < end {
         h.frames(1);
@@ -2026,29 +2108,29 @@ fn ctrl_v_is_a_full_screen_programs_own() {
     let mut h = Harness::new(json!({}));
     h.frames(3);
     let id = h.app.active_pane_id().unwrap();
-    let p = h.app.panes.get_mut(&id).unwrap();
+    let p = h.app.model.panes.get_mut(&id).unwrap();
     p.term.feed(&mut p.parser, b"\x1b[?1049h");
     assert!(p.term.alt_active, "a full-screen program's screen");
     p.sent_log.clear();
     let paste = |s: &str| Event::Paste(s.into());
     h.frame_held(vec![paste("pasted")], Modifiers::CTRL);
     h.frames(1);
-    let sent = std::mem::take(&mut h.app.panes.get_mut(&id).unwrap().sent_log);
+    let sent = std::mem::take(&mut h.app.model.panes.get_mut(&id).unwrap().sent_log);
     assert!(sent.contains(&0x16) && !String::from_utf8_lossy(&sent).contains("pasted"), "Ctrl+V: ^V to it: {sent:?}");
     h.frame_held(vec![paste("pasted")], Modifiers::CTRL | Modifiers::SHIFT);
     h.frames(1);
-    let sent = std::mem::take(&mut h.app.panes.get_mut(&id).unwrap().sent_log);
+    let sent = std::mem::take(&mut h.app.model.panes.get_mut(&id).unwrap().sent_log);
     assert!(String::from_utf8_lossy(&sent).contains("pasted") && !sent.contains(&0x16), "Ctrl+Shift+V pastes: {sent:?}");
     h.frame_held(vec![paste("shift insert")], Modifiers::SHIFT);
     h.frames(1);
-    let sent = std::mem::take(&mut h.app.panes.get_mut(&id).unwrap().sent_log);
+    let sent = std::mem::take(&mut h.app.model.panes.get_mut(&id).unwrap().sent_log);
     assert!(String::from_utf8_lossy(&sent).contains("shift insert"), "Shift+Insert pastes");
     // Back at the prompt: Ctrl+V pastes.
-    let p = h.app.panes.get_mut(&id).unwrap();
+    let p = h.app.model.panes.get_mut(&id).unwrap();
     p.term.feed(&mut p.parser, b"\x1b[?1049l");
     h.frame_held(vec![paste("at the prompt")], Modifiers::CTRL);
     h.frames(1);
-    let sent = std::mem::take(&mut h.app.panes.get_mut(&id).unwrap().sent_log);
+    let sent = std::mem::take(&mut h.app.model.panes.get_mut(&id).unwrap().sent_log);
     assert!(String::from_utf8_lossy(&sent).contains("at the prompt") && !sent.contains(&0x16), "Ctrl+V pastes at a prompt: {sent:?}");
 }
 
@@ -2061,9 +2143,9 @@ fn ctrl_v_works_whatever_is_copied() {
     let mut h = Harness::new(json!({}));
     h.frames(3);
     let id = h.app.active_pane_id().unwrap();
-    let sent = |h: &mut Harness| std::mem::take(&mut h.app.panes.get_mut(&id).unwrap().sent_log);
+    let sent = |h: &mut Harness| std::mem::take(&mut h.app.model.panes.get_mut(&id).unwrap().sent_log);
     let release = |m: Modifiers| Event::Key { key: Key::V, physical_key: None, pressed: false, repeat: false, modifiers: m };
-    let p = h.app.panes.get_mut(&id).unwrap();
+    let p = h.app.model.panes.get_mut(&id).unwrap();
     p.term.feed(&mut p.parser, b"[?1049h");
     sent(&mut h);
     // In vim, the clipboard empty: ^V on the release.
@@ -2097,7 +2179,7 @@ fn ctrl_v_works_whatever_is_copied() {
     h.frames(1);
     assert_eq!(sent(&mut h), b"v", "a v");
     // At a prompt: weft's paste, and nothing to paste is said.
-    let p = h.app.panes.get_mut(&id).unwrap();
+    let p = h.app.model.panes.get_mut(&id).unwrap();
     p.term.feed(&mut p.parser, b"[?1049l");
     h.frame_held(vec![release(CTRL)], CTRL);
     h.frames(2);
@@ -2111,7 +2193,7 @@ fn ctrl_v_works_whatever_is_copied() {
     h.frames(1);
     h.frame_held(vec![release(CTRL)], CTRL);
     h.frames(1);
-    let p = &h.app.panes[&id];
+    let p = &h.app.model.panes[&id];
     assert!(p.copy.is_some() && p.sel.is_some_and(|s| s.mode == crate::app::SelMode::Block), "a block");
 }
 
@@ -2124,15 +2206,15 @@ fn a_paste_that_would_run_is_asked_first() {
     let mut h = Harness::new(json!({}));
     h.frames(3);
     let id = h.app.active_pane_id().unwrap();
-    let sent = |h: &mut Harness| String::from_utf8_lossy(&std::mem::take(&mut h.app.panes.get_mut(&id).unwrap().sent_log)).into_owned();
-    let seen = |h: &mut Harness| h.app.paste_ask.as_mut().unwrap().quiet.since = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
-    h.app.panes.get_mut(&id).unwrap().term.bracketed_paste = false;
+    let sent = |h: &mut Harness| String::from_utf8_lossy(&std::mem::take(&mut h.app.model.panes.get_mut(&id).unwrap().sent_log)).into_owned();
+    let seen = |h: &mut Harness| h.app.win.paste_ask.as_mut().unwrap().quiet.since = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    h.app.model.panes.get_mut(&id).unwrap().term.bracketed_paste = false;
     sent(&mut h);
     h.frame_held(vec![Event::Paste("echo one\necho two".into())], CTRL);
     h.frames(2);
     assert!(h.shows("Paste 2 lines?") && sent(&mut h).is_empty(), "asked, nothing typed");
     h.key(Key::Enter, Modifiers::NONE);
-    assert!(h.app.paste_ask.is_some() && sent(&mut h).is_empty(), "an Enter at once: no answer");
+    assert!(h.app.win.paste_ask.is_some() && sent(&mut h).is_empty(), "an Enter at once: no answer");
     seen(&mut h);
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(1);
@@ -2141,7 +2223,7 @@ fn a_paste_that_would_run_is_asked_first() {
     h.frame_held(vec![Event::Paste("one\ntwo".into())], CTRL);
     h.frames(1);
     h.app.paste_or_ask(id, "three\nfour".into());
-    assert!(h.app.toasts.iter().any(|t| t.text.contains("a paste is waiting")), "said");
+    assert!(h.app.win.toasts.iter().any(|t| t.text.contains("a paste is waiting")), "said");
     seen(&mut h);
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(1);
@@ -2151,18 +2233,18 @@ fn a_paste_that_would_run_is_asked_first() {
     seen(&mut h);
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(1);
-    assert!(h.app.paste_ask.is_none() && sent(&mut h).is_empty(), "Esc: nothing");
+    assert!(h.app.win.paste_ask.is_none() && sent(&mut h).is_empty(), "Esc: nothing");
     // Bracketed: the shell takes it as one, not run.
-    h.app.panes.get_mut(&id).unwrap().term.bracketed_paste = true;
+    h.app.model.panes.get_mut(&id).unwrap().term.bracketed_paste = true;
     h.frame_held(vec![Event::Paste("a\nb".into())], CTRL);
     h.frames(1);
-    assert!(h.app.paste_ask.is_none() && sent(&mut h).contains("a\rb"), "pasted at once");
+    assert!(h.app.win.paste_ask.is_none() && sent(&mut h).contains("a\rb"), "pasted at once");
     // Switched off: pasted as it is.
-    h.app.panes.get_mut(&id).unwrap().term.bracketed_paste = false;
-    h.app.settings.confirm_paste = false;
+    h.app.model.panes.get_mut(&id).unwrap().term.bracketed_paste = false;
+    h.app.model.settings.confirm_paste = false;
     h.frame_held(vec![Event::Paste("a\nb".into())], CTRL);
     h.frames(1);
-    assert!(h.app.paste_ask.is_none() && sent(&mut h) == "a\rb", "off: pasted");
+    assert!(h.app.win.paste_ask.is_none() && sent(&mut h) == "a\rb", "off: pasted");
 }
 
 /// Ctrl+V in a full-screen program with text copied is the program's
@@ -2172,13 +2254,13 @@ fn ctrl_v_given_to_a_full_screen_program_is_said_once() {
     let mut h = Harness::new(json!({}));
     h.frames(3);
     let id = h.app.active_pane_id().unwrap();
-    let p = h.app.panes.get_mut(&id).unwrap();
+    let p = h.app.model.panes.get_mut(&id).unwrap();
     p.term.feed(&mut p.parser, b"\x1b[?1049h");
-    let said = |h: &Harness| h.app.toasts.iter().filter(|t| t.text.contains("went to the full-screen program")).count();
+    let said = |h: &Harness| h.app.win.toasts.iter().filter(|t| t.text.contains("went to the full-screen program")).count();
     h.frame_held(vec![Event::Paste("x".into())], CTRL);
     h.frames(1);
-    assert_eq!(said(&h), 1, "said: {:?}", h.app.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
-    assert!(h.app.toasts.iter().any(|t| t.text.contains("To paste: Ctrl+Shift+V")), "where pasting is");
+    assert_eq!(said(&h), 1, "said: {:?}", h.app.win.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
+    assert!(h.app.win.toasts.iter().any(|t| t.text.contains("To paste: Ctrl+Shift+V")), "where pasting is");
     h.frame_held(vec![Event::Paste("x".into())], CTRL);
     h.frames(1);
     assert_eq!(said(&h), 1, "once");
@@ -2196,13 +2278,13 @@ fn the_keys_window_asks_before_it_removes() {
     h.frames(2);
     h.type_text("split right");
     h.frames(2);
-    assert_eq!(h.app.keys_window.as_ref().unwrap().query, "split right", "typing searches");
+    assert_eq!(h.app.win.keys_window.as_ref().unwrap().query, "split right", "typing searches");
     h.click(h.at_exact("D"));
     h.frames(2);
     assert!(h.shows("Remove this key") && h.app.bindings_of_pub("split_right").len() == 1, "a menu, nothing removed");
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(2);
-    assert!(!h.shows("Remove this key") && h.app.keys_window.is_some(), "Esc: the menu closes, not the window");
+    assert!(!h.shows("Remove this key") && h.app.win.keys_window.is_some(), "Esc: the menu closes, not the window");
     h.click(h.at_exact("D"));
     h.frames(2);
     h.click_text("the program: weft does nothing");
@@ -2214,7 +2296,7 @@ fn the_keys_window_asks_before_it_removes() {
     h.frames(2);
     assert!(h.app.bindings_of_pub("split_right").is_empty(), "removed");
     // A key that types: not taken.
-    h.app.keys_window.as_mut().unwrap().capture = Some("split_right");
+    h.app.win.keys_window.as_mut().unwrap().capture = Some("split_right");
     h.key(Key::A, Modifiers::SHIFT);
     h.frames(2);
     assert!(h.app.bindings_of_pub("split_right").is_empty() && h.shows("types: add Ctrl or Alt"), "said why");
@@ -2233,26 +2315,26 @@ fn toasts_stay_while_read() {
     h.app.toast("a note", ToastKind::Info);
     h.app.toast("an error", ToastKind::Error);
     h.frames(2);
-    for t in &mut h.app.toasts {
+    for t in &mut h.app.win.toasts {
         t.at -= std::time::Duration::from_secs(60);
     }
     h.frames(2);
     assert!(!h.shows("a note") && h.shows("an error"), "the error stays");
     h.click_text("an error");
     h.frames(2);
-    assert!(h.app.toasts.is_empty(), "clicked: closed");
+    assert!(h.app.win.toasts.is_empty(), "clicked: closed");
     h.app.toast("kept error", ToastKind::Error);
     for n in 0..6 {
         h.app.toast(format!("note {n}"), ToastKind::Info);
     }
-    assert!(h.app.toasts.iter().any(|t| t.text == "kept error"), "notes make room before an error");
-    h.app.toasts.clear();
+    assert!(h.app.win.toasts.iter().any(|t| t.text == "kept error"), "notes make room before an error");
+    h.app.win.toasts.clear();
     h.app.toast("read me", ToastKind::Info);
     h.frames(2);
-    h.app.toasts[0].at -= std::time::Duration::from_secs(3);
+    h.app.win.toasts[0].at -= std::time::Duration::from_secs(3);
     h.hover(h.at("read me"));
     h.frames(1);
-    assert!(h.app.toasts[0].at.elapsed() < std::time::Duration::from_secs(1), "its time starts again while hovered");
+    assert!(h.app.win.toasts[0].at.elapsed() < std::time::Duration::from_secs(1), "its time starts again while hovered");
 }
 
 /// Settings opens on Ctrl+, (⌘, on a Mac) as in other terminals and
@@ -2264,16 +2346,16 @@ fn settings_opens_on_ctrl_comma_and_closes_on_esc() {
     h.frames(3);
     h.key(Key::Comma, CTRL);
     h.frames(2);
-    assert!(h.app.settings_window.is_some(), "opened");
+    assert!(h.app.model.settings_window.is_some(), "opened");
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(1);
-    assert!(h.app.settings_window.is_none(), "closed");
+    assert!(h.app.model.settings_window.is_none(), "closed");
     h.key(Key::Comma, CTRL);
     h.frames(2);
-    h.app.settings_window.as_mut().unwrap().text.push(' ');
+    h.app.model.settings_window.as_mut().unwrap().text.push(' ');
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(1);
-    assert!(h.app.settings_window.is_some(), "an edit not applied stays");
+    assert!(h.app.model.settings_window.is_some(), "an edit not applied stays");
 }
 
 /// Each of weft's keys says who gets it in a terminal (settings "keys"):
@@ -2300,15 +2382,15 @@ fn each_key_says_who_gets_it_in_a_terminal() {
     let mut h = Harness::new(json!({"keys": {"paste": {"Ctrl+V": "program", "Ctrl+Shift+V": "weft", "Shift+Insert": "weft"}, "new_tab": {"Ctrl+Shift+T": "program"}}}));
     h.frames(3);
     let id = h.app.active_pane_id().unwrap();
-    let tabs = h.app.tabs.len();
+    let tabs = h.app.win.tabs.len();
     let cmd = Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE };
-    assert!(crate::ui_panels::key_to_app(&h.app.key_pass, Key::V, CTRL, false) && !crate::ui_panels::key_to_app(&h.app.key_pass, Key::V, cmd, true), "⌘V (macOS) is a paste still: a terminal has no ⌘");
-    let sent = |h: &mut Harness| std::mem::take(&mut h.app.panes.get_mut(&id).unwrap().sent_log);
+    assert!(crate::ui_panels::key_to_app(&h.app.model.key_pass, Key::V, CTRL, false) && !crate::ui_panels::key_to_app(&h.app.model.key_pass, Key::V, cmd, true), "⌘V (macOS) is a paste still: a terminal has no ⌘");
+    let sent = |h: &mut Harness| std::mem::take(&mut h.app.model.panes.get_mut(&id).unwrap().sent_log);
     sent(&mut h);
     h.key(Key::T, CTRL_SHIFT);
     h.frames(1);
     let out = sent(&mut h);
-    assert_eq!(h.app.tabs.len(), tabs, "no new tab");
+    assert_eq!(h.app.win.tabs.len(), tabs, "no new tab");
     assert!(out.contains(&0x14), "Ctrl+Shift+T reached the program: {out:?}");
     h.frame_held(vec![Event::Paste("pasted".into())], Modifiers::CTRL);
     h.frames(1);
@@ -2319,9 +2401,9 @@ fn each_key_says_who_gets_it_in_a_terminal() {
     let out = sent(&mut h);
     assert!(String::from_utf8_lossy(&out).contains("both"), "Ctrl+Shift+V still pastes: {out:?}");
     // Ctrl+V "weft": a paste in a full-screen program too.
-    h.app.settings.keys.insert("paste".into(), crate::app::KeyList::Keys(vec!["Ctrl+V".into(), "F5".into()]));
+    h.app.model.settings.keys.insert("paste".into(), crate::app::KeyList::Keys(vec!["Ctrl+V".into(), "F5".into()]));
     h.app.rebuild_keys();
-    let p = h.app.panes.get_mut(&id).unwrap();
+    let p = h.app.model.panes.get_mut(&id).unwrap();
     p.term.feed(&mut p.parser, b"\x1b[?1049h");
     h.frame_held(vec![Event::Paste("in vim".into())], Modifiers::CTRL);
     h.frames(1);
@@ -2335,30 +2417,30 @@ fn each_key_says_who_gets_it_in_a_terminal() {
     // F5 has no text: the clipboard is asked, and its text pasted.
     h.key(Key::F5, Modifiers::NONE);
     h.frames(1);
-    assert!(h.app.panes[&id].paste_asked.is_some() && !sent(&mut h).windows(4).any(|w| w == b"\x1b[15"), "F5 asks the clipboard, is not sent");
+    assert!(h.app.model.panes[&id].paste_asked.is_some() && !sent(&mut h).windows(4).any(|w| w == b"\x1b[15"), "F5 asks the clipboard, is not sent");
     h.frame_held(vec![Event::Paste("from the clipboard".into())], Modifiers::NONE);
     h.frames(1);
     assert!(String::from_utf8_lossy(&sent(&mut h)).contains("from the clipboard"));
     // F5 with no text on the clipboard: said, not left waiting.
     h.frame(vec![Event::Key { key: Key::F5, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
-    h.app.panes.get_mut(&id).unwrap().paste_asked = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
+    h.app.model.panes.get_mut(&id).unwrap().paste_asked = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
     // A second gone by in one stalled frame is no "nothing": the answer's
     // frames come first.
     h.frames(1);
-    assert!(h.app.panes[&id].paste_asked.is_some() && !h.app.toasts.iter().any(|t| t.text.starts_with("nothing to paste")), "not yet");
+    assert!(h.app.model.panes[&id].paste_asked.is_some() && !h.app.win.toasts.iter().any(|t| t.text.starts_with("nothing to paste")), "not yet");
     h.frames(3);
-    assert!(h.app.panes[&id].paste_asked.is_none() && h.app.toasts.iter().any(|t| t.text.starts_with("nothing to paste")), "nothing to paste, said");
+    assert!(h.app.model.panes[&id].paste_asked.is_none() && h.app.win.toasts.iter().any(|t| t.text.starts_with("nothing to paste")), "nothing to paste, said");
     // ⌘X (a Mac's cut): no key a terminal has, nothing sent (^X left nano).
     h.frame_held(vec![Event::Cut], cmd);
     h.frames(1);
     assert!(sent(&mut h).is_empty(), "⌘X sends nothing");
     // Not in a terminal (no focus there): the key is weft's again.
-    let p = h.app.panes.get_mut(&id).unwrap();
+    let p = h.app.model.panes.get_mut(&id).unwrap();
     p.term.feed(&mut p.parser, b"\x1b[?1049l");
     h.ctx.memory_mut(|m| m.surrender_focus(egui::Id::new(("pane", id))));
     h.key(Key::T, CTRL_SHIFT);
     h.frames(2);
-    assert_eq!(h.app.tabs.len(), tabs + 1, "Ctrl+Shift+T outside a terminal: a new tab");
+    assert_eq!(h.app.win.tabs.len(), tabs + 1, "Ctrl+Shift+T outside a terminal: a new tab");
 }
 
 /// A program asking for the clipboard (OSC 52 "?") is asked of the user:
@@ -2374,11 +2456,11 @@ fn a_clipboard_read_is_asked_first() {
     let mut h = Harness::new(json!({}));
     h.frames(3);
     let id = h.app.active_pane_id().unwrap();
-    let sent = |h: &mut Harness| std::mem::take(&mut h.app.panes.get_mut(&id).unwrap().sent_log);
+    let sent = |h: &mut Harness| std::mem::take(&mut h.app.model.panes.get_mut(&id).unwrap().sent_log);
     let ask = |h: &mut Harness, bell: bool| h.app.handle_term_event(id, TermEvent::ClipboardRead { target: "c".into(), bell });
     // In view a moment with nothing typed, as if waited for.
     let seen = |h: &mut Harness| {
-        if let Some(t) = h.app.clip_read.as_mut().and_then(|r| r.quiet.since.as_mut()) {
+        if let Some(t) = h.app.win.clip_read.as_mut().and_then(|r| r.quiet.since.as_mut()) {
             *t -= std::time::Duration::from_secs(1);
         }
     };
@@ -2395,12 +2477,12 @@ fn a_clipboard_read_is_asked_first() {
     seen(&mut h);
     h.key(Key::Enter, Modifiers::SHIFT);
     h.frames(1);
-    assert!(h.app.clip_read.is_some() && h.app.clip_reply.is_none(), "not given");
+    assert!(h.app.win.clip_read.is_some() && h.app.win.clip_reply.is_none(), "not given");
     assert!(sent(&mut h).is_empty(), "the keys were held back");
     // Allowed: the clipboard's text goes back.
     seen(&mut h);
     h.key(Key::Enter, Modifiers::NONE);
-    assert!(h.app.clip_read.is_none() && h.app.clip_reply.is_some(), "allowed, the clipboard asked for");
+    assert!(h.app.win.clip_read.is_none() && h.app.win.clip_reply.is_some(), "allowed, the clipboard asked for");
     h.frame_held(vec![Event::Paste("secret".into())], Modifiers::NONE);
     let out = sent(&mut h);
     assert_eq!(out, b"\x1b]52;c;c2VjcmV0\x07", "only the answer: no Enter, no paste");
@@ -2410,12 +2492,12 @@ fn a_clipboard_read_is_asked_first() {
     h.frames(2);
     seen(&mut h);
     h.key(Key::Enter, Modifiers::NONE);
-    h.app.panes.get_mut(&id).unwrap().paste_asked = Some(std::time::Instant::now());
+    h.app.model.panes.get_mut(&id).unwrap().paste_asked = Some(std::time::Instant::now());
     h.frame_held(vec![Event::Paste("shared".into())], Modifiers::NONE);
     h.frames(1);
     let out = String::from_utf8_lossy(&sent(&mut h)).into_owned();
-    assert!(out.contains("\x1b]52;c;c2hhcmVk") && out.contains("shared") && h.app.panes[&id].paste_asked.is_none(), "both: {out:?}");
-    assert!(h.app.clip_reply.is_none());
+    assert!(out.contains("\x1b]52;c;c2hhcmVk") && out.contains("shared") && h.app.model.panes[&id].paste_asked.is_none(), "both: {out:?}");
+    assert!(h.app.win.clip_reply.is_none());
     // Allowed, but the clipboard is empty (no text comes): the user's own
     // paste meanwhile is a paste; the program gets nothing after a while.
     ask(&mut h, true);
@@ -2426,10 +2508,10 @@ fn a_clipboard_read_is_asked_first() {
     h.frames(1);
     let out = String::from_utf8_lossy(&sent(&mut h)).into_owned();
     assert!(out.contains("my password") && !out.contains("\x1b]52"), "pasted, not given: {out:?}");
-    h.app.clip_reply.as_mut().unwrap().at -= std::time::Duration::from_secs(5);
+    h.app.win.clip_reply.as_mut().unwrap().at -= std::time::Duration::from_secs(5);
     h.frames(1);
     assert_eq!(sent(&mut h), b"\x1b]52;c;\x07");
-    assert!(h.app.clip_reply.is_none());
+    assert!(h.app.win.clip_reply.is_none());
     // Refused: an empty answer, ended with ST as asked.
     ask(&mut h, false);
     h.frames(2);
@@ -2440,13 +2522,13 @@ fn a_clipboard_read_is_asked_first() {
     assert!(!h.shows("asks for this PC's clipboard"));
     // Asked again soon after: refused unasked.
     ask(&mut h, true);
-    assert!(h.app.clip_read.is_none() && sent(&mut h) == b"\x1b]52;c;\x07", "no question again");
+    assert!(h.app.win.clip_read.is_none() && sent(&mut h) == b"\x1b]52;c;\x07", "no question again");
     // Two at once: the second gets nothing at once.
-    h.app.clip_refused = None;
+    h.app.model.clip_refused = None;
     ask(&mut h, true);
     ask(&mut h, true);
     assert_eq!(sent(&mut h), b"\x1b]52;c;\x07");
-    assert!(h.app.clip_read.is_some());
+    assert!(h.app.win.clip_read.is_some());
 }
 
 /// The editor keeps a few laid-out files, not every one ever opened.
@@ -2457,7 +2539,7 @@ fn laid_out_files_are_not_kept_for_ever() {
         let file = h.dir.join(format!("f{n}.rs"));
         std::fs::write(&file, format!("fn f{n}() {{}}\n")).unwrap();
         h.app.open_file("local", &file.display().to_string().replace('\\', "/"), 1);
-        assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().all(|f| !f.loading)), "opened");
+        assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading)), "opened");
         h.frames(3);
     }
     let kept = crate::ui_panels::kept_galleys(&h.ctx);
@@ -2488,9 +2570,9 @@ fn script_harness(body: &str, more: serde_json::Value) -> (Harness, std::path::P
     // … and all of it: the line's end can come a moment after its text,
     // and moves every row up by one.
     let pane = h.app.active_pane_id().unwrap();
-    let mut seen = (h.app.panes[&pane].term.generation, std::time::Instant::now());
+    let mut seen = (h.app.model.panes[&pane].term.generation, std::time::Instant::now());
     h.wait_for(10.0, |h| {
-        let now = h.app.panes[&pane].term.generation;
+        let now = h.app.model.panes[&pane].term.generation;
         if now != seen.0 {
             seen = (now, std::time::Instant::now());
         }
@@ -2530,7 +2612,7 @@ weft(t="notify", msg="hello from the shell")
     let (mut h, file) = script_harness(body, json!({}));
     let pane = h.app.active_pane_id().unwrap();
     let kinds = |h: &Harness| -> Vec<&'static str> {
-        h.app.panes[&pane].widgets.iter().map(|w| match w.kind {
+        h.app.model.panes[&pane].widgets.iter().map(|w| match w.kind {
             WidgetKind::Table { .. } => "table",
             WidgetKind::Progress { .. } => "progress",
             WidgetKind::Choose { .. } => "choose",
@@ -2539,9 +2621,9 @@ weft(t="notify", msg="hello from the shell")
     };
     assert_eq!(kinds(&h), ["table", "progress", "choose", "files"]);
     // Each where its own text was printed, one below the other.
-    let lines: Vec<(u64, usize)> = h.app.panes[&pane].widgets.iter().map(|w| (w.anchor, w.rows)).collect();
+    let lines: Vec<(u64, usize)> = h.app.model.panes[&pane].widgets.iter().map(|w| (w.anchor, w.rows)).collect();
     assert_eq!(lines, [(0, 3), (3, 1), (4, 3), (7, 3)], "the widgets' lines");
-    assert!(h.app.toasts.iter().any(|t| t.text.contains("hello from the shell")), "the note pops up");
+    assert!(h.app.win.toasts.iter().any(|t| t.text.contains("hello from the shell")), "the note pops up");
     assert!(h.shows("40%  copying"), "the progress bar says how far");
     // The table: a click on a column sorts by it.
     assert!(h.has("item") && h.has("count") && h.has("beta") && h.has("alpha"));
@@ -2550,12 +2632,12 @@ weft(t="notify", msg="hello from the shell")
     let col = h.at_exact("item");
     h.click(col);
     h.frames(2);
-    assert!(h.app.panes[&pane].widgets[0].sort.is_some_and(|s| s.0 == 0), "sorted by the first column");
+    assert!(h.app.model.panes[&pane].widgets[0].sort.is_some_and(|s| s.0 == 0), "sorted by the first column");
     assert!(h.at_exact("alpha").y < h.at_exact("beta").y, "alpha now comes first");
     // The choice: a click types its number, and the row is marked.
     let opt = h.at_exact("no-thanks");
     h.click(opt);
-    assert_eq!(h.app.panes[&pane].widgets[2].chosen, Some(1), "clicked at {opt:?}; texts there: {:?}", h.texts.iter().filter(|(_, r)| r.expand(4.0).contains(opt)).map(|t| &t.0).collect::<Vec<_>>());
+    assert_eq!(h.app.model.panes[&pane].widgets[2].chosen, Some(1), "clicked at {opt:?}; texts there: {:?}", h.texts.iter().filter(|(_, r)| r.expand(4.0).contains(opt)).map(|t| &t.0).collect::<Vec<_>>());
     assert!(h.wait_for(20.0, |_| received(&file).lines().any(|l| l.trim() == "2")), "the program was sent \"2\": {:?}", received(&file));
     assert!(h.shows("chosen"));
     // The file list: sizes are readable, a double click opens a file, the
@@ -2564,11 +2646,11 @@ weft(t="notify", msg="hello from the shell")
     let row = h.at_exact("notes.txt");
     h.double_click(row);
     h.frames(2);
-    assert!(h.app.editor.files.iter().any(|f| f.host == "t" && f.path == "/d/notes.txt"), "opened in the editor");
+    assert!(h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.host == "t" && f.path == "/d/notes.txt"), "opened in the editor");
     let row = h.at_exact("subdir");
     h.right_click(row);
     h.click_text("Show in Files panel");
-    assert_eq!(h.app.side.root, Some(("t".to_string(), "/d/subdir".to_string())));
+    assert_eq!(h.app.win.side.root, Some(("t".to_string(), "/d/subdir".to_string())));
     // The program answers by updating its progress bar: the same widget.
     assert!(h.wait_for(20.0, |h| h.shows("100%  done")), "updated in place");
     assert_eq!(kinds(&h).len(), 4, "not a fifth widget");
@@ -2613,18 +2695,18 @@ fn a_key_is_bound_by_pressing_it() {
     // + then Esc: nothing bound, and the window stays.
     let plus = icon_on_row(&h, "add a key", row);
     h.click(plus);
-    assert_eq!(h.app.keys_window.as_ref().and_then(|w| w.capture), Some("new_tab"));
+    assert_eq!(h.app.win.keys_window.as_ref().and_then(|w| w.capture), Some("new_tab"));
     assert!(h.shows("press keys"), "the row says it is waiting");
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.keys_window.as_ref().is_some_and(|w| w.capture.is_none()), "Esc ends the waiting, not the window");
-    assert!(!h.app.settings.keys.contains_key("new_tab"));
+    assert!(h.app.win.keys_window.as_ref().is_some_and(|w| w.capture.is_none()), "Esc ends the waiting, not the window");
+    assert!(!h.app.model.settings.keys.contains_key("new_tab"));
     // + then Ctrl+Alt+K: bound beside the default; nothing reached the terminal.
     let plus = icon_on_row(&h, "add a key", row);
     h.click(plus);
     h.key(Key::K, CTRL_ALT);
-    assert_eq!(h.app.settings.keys.get("new_tab"), Some(&crate::app::KeyList::Keys(vec!["Ctrl+Shift+T".to_string(), "Ctrl+Alt+K".to_string()])));
+    assert_eq!(h.app.model.settings.keys.get("new_tab"), Some(&crate::app::KeyList::Keys(vec!["Ctrl+Shift+T".to_string(), "Ctrl+Alt+K".to_string()])));
     assert!(h.shows("changed (1)"));
-    assert_eq!(h.app.tabs.len(), 1, "binding it did not run it");
+    assert_eq!(h.app.win.tabs.len(), 1, "binding it did not run it");
     // The filter: only the changed ones.
     h.click_text("changed (1)");
     assert!(h.shows(row) && !h.shows("Split right"), "only the changed command is listed");
@@ -2638,18 +2720,18 @@ fn a_key_is_bound_by_pressing_it() {
     // The new key works once the window is closed.
     h.key(Key::Escape, Modifiers::NONE);
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.keys_window.is_none(), "Esc closes the window");
+    assert!(h.app.win.keys_window.is_none(), "Esc closes the window");
     h.key(Key::K, CTRL_ALT);
-    assert_eq!(h.app.tabs.len(), 2, "Ctrl+Alt+K opens a tab");
+    assert_eq!(h.app.win.tabs.len(), 2, "Ctrl+Alt+K opens a tab");
     // ↺: back to the default; the key no longer does it.
     h.command("keys");
     h.frames(2);
     let back = icon_on_row(&h, "back to the default", row);
     h.click(back);
-    assert!(!h.app.settings.keys.contains_key("new_tab"));
+    assert!(!h.app.model.settings.keys.contains_key("new_tab"));
     h.key(Key::Escape, Modifiers::NONE);
     h.key(Key::K, CTRL_ALT);
-    assert_eq!(h.app.tabs.len(), 2, "the key is no longer bound");
+    assert_eq!(h.app.win.tabs.len(), 2, "the key is no longer bound");
     // A key two commands share is counted as a clash; Reset all clears it.
     h.command("keys");
     h.frames(2);
@@ -2658,12 +2740,12 @@ fn a_key_is_bound_by_pressing_it() {
     h.key(Key::D, CTRL_SHIFT);
     assert!(h.shows("clashes (2)"), "New tab and Split right share Ctrl+Shift+D");
     h.click_text("Reset all");
-    assert!(h.app.settings.keys.is_empty());
+    assert!(h.app.model.settings.keys.is_empty());
     assert!(h.shows("clashes (0)") && h.shows("changed (0)"));
 }
 
 fn tab_hosts(h: &Harness) -> Vec<String> {
-    h.app.tabs.iter().map(|t| h.app.panes[&t.active].host.clone()).collect()
+    h.app.win.tabs.iter().map(|t| h.app.model.panes[&t.active].host.clone()).collect()
 }
 
 /// Where the tab with this title is (the status bar names the host too).
@@ -2686,12 +2768,12 @@ fn the_tab_bar_switches_moves_and_closes() {
     // A click switches.
     let b = tab_at(&h, "bb");
     h.click(b);
-    assert_eq!(h.app.active_tab, 1);
+    assert_eq!(h.app.win.active_tab, 1);
     // A drag past the last tab moves it there; it stays the active one.
     let (a, c) = (tab_at(&h, "aa"), tab_at(&h, "cc"));
     h.drag(a, c + egui::vec2(70.0, 0.0));
     assert_eq!(tab_hosts(&h), ["bb", "cc", "aa"]);
-    assert_eq!(h.app.active_tab, 2, "the dragged tab is the active one");
+    assert_eq!(h.app.win.active_tab, 2, "the dragged tab is the active one");
     // … and back in front of the first.
     let (a, b) = (tab_at(&h, "aa"), tab_at(&h, "bb"));
     h.drag(a, b - egui::vec2(30.0, 0.0));
@@ -2699,23 +2781,23 @@ fn the_tab_bar_switches_moves_and_closes() {
     // + opens a tab on the active tab's host, and shows it.
     h.click_icon("new tab on the same host");
     assert_eq!(tab_hosts(&h), ["aa", "bb", "cc", "aa"]);
-    assert_eq!(h.app.active_tab, 3);
+    assert_eq!(h.app.win.active_tab, 3);
     // The active tab's ×.
     let last = h.texts.iter().filter(|(t, r)| t == "aa" && r.top() < 40.0).map(|(_, r)| *r).fold(None, |m: Option<egui::Rect>, r| Some(m.map_or(r, |m| if r.left() > m.left() { r } else { m }))).unwrap();
     h.click(egui::pos2(last.left() - 22.0 + 110.0 - 15.0, last.center().y));
     assert_eq!(tab_hosts(&h), ["aa", "bb", "cc"], "the × closed it");
     // A middle click closes a tab that is not the active one.
     let b = tab_at(&h, "bb");
-    let active_before = h.app.panes[&h.app.tabs[h.app.active_tab].active].host.clone();
+    let active_before = h.app.model.panes[&h.app.win.tabs[h.app.win.active_tab].active].host.clone();
     h.frame(vec![Event::PointerMoved(b)]);
     h.frame(vec![Event::PointerButton { pos: b, button: egui::PointerButton::Middle, pressed: true, modifiers: Modifiers::NONE }]);
     h.frame(vec![Event::PointerButton { pos: b, button: egui::PointerButton::Middle, pressed: false, modifiers: Modifiers::NONE }]);
     h.frames(2);
     assert_eq!(tab_hosts(&h), ["aa", "cc"]);
-    assert_eq!(h.app.panes[&h.app.tabs[h.app.active_tab].active].host, active_before, "the active tab is still the same one");
+    assert_eq!(h.app.model.panes[&h.app.win.tabs[h.app.win.active_tab].active].host, active_before, "the active tab is still the same one");
     // The menu: with two tabs, "Close to the left" of the first has nothing to close.
     h.command("new_tab");
-    let n = h.app.tabs.len();
+    let n = h.app.win.tabs.len();
     let c = tab_at(&h, "cc");
     h.right_click(c);
     assert!(h.shows("Close others") && h.shows("Close to the right") && h.shows("Close to the left") && h.shows("Close all"));
@@ -2728,44 +2810,44 @@ fn the_tab_bar_switches_moves_and_closes() {
 #[test]
 fn the_top_bar_buttons() {
     let mut h = Harness::new(json!({}));
-    assert!(!h.app.editor.visible && !h.app.settings.sidebar);
+    assert!(!h.app.win.editor.visible && !h.app.win.state.sidebar);
     h.click_icon("editor (");
-    assert!(h.app.editor.visible);
+    assert!(h.app.win.editor.visible);
     h.click_icon("editor (");
-    assert!(!h.app.editor.visible);
+    assert!(!h.app.win.editor.visible);
     h.click_icon("side panel (");
-    assert!(h.app.settings.sidebar);
+    assert!(h.app.win.state.sidebar);
     h.click_icon("side panel (");
-    assert!(!h.app.settings.sidebar);
+    assert!(!h.app.win.state.sidebar);
     h.click_icon("split right");
-    assert_eq!(h.app.panes.len(), 2);
+    assert_eq!(h.app.model.panes.len(), 2);
     h.click_icon("split down");
-    assert_eq!(h.app.panes.len(), 3);
+    assert_eq!(h.app.model.panes.len(), 3);
     h.click_icon("command palette");
-    assert!(h.app.palette.is_some());
+    assert!(h.app.win.palette.is_some());
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.palette.is_none());
+    assert!(h.app.win.palette.is_none());
     let help = h.at_exact("?");
     h.click(help);
-    assert!(h.app.help.is_some());
+    assert!(h.app.win.help.is_some());
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.help.is_none());
+    assert!(h.app.win.help.is_none());
     let fonts = h.at_exact("Aa");
     h.click(fonts);
-    assert!(h.app.font_menu.is_some());
+    assert!(h.app.win.font_menu.is_some());
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.font_menu.is_none());
+    assert!(h.app.win.font_menu.is_none());
     h.click_icon("theme");
-    assert!(h.app.theme_menu.is_some());
+    assert!(h.app.win.theme_menu.is_some());
     h.click_icon("theme");
-    assert!(h.app.theme_menu.is_none());
+    assert!(h.app.win.theme_menu.is_none());
     // The ☰ menu lists every command with its keys; a click runs it.
     let menu = h.at_exact("\u{2630}");
     h.click(menu);
     assert!(h.shows("New tab (same host)") && h.shows("Ctrl+Shift+T"), "commands and their keys");
     h.click_text("Zoom / restore pane");
     h.frames(2);
-    assert!(h.app.tabs[0].zoomed, "the menu ran the command");
+    assert!(h.app.win.tabs[0].zoomed, "the menu ran the command");
     assert!(!h.shows("New tab (same host)"), "and closed");
 }
 
@@ -2774,84 +2856,84 @@ fn the_top_bar_buttons() {
 fn commands_do_what_they_say() {
     use crate::app::CursorStyle;
     let mut h = Harness::new(json!({"sidebar": true}));
-    let toast = |h: &Harness, text: &str| h.app.toasts.iter().any(|t| t.text.contains(text));
+    let toast = |h: &Harness, text: &str| h.app.win.toasts.iter().any(|t| t.text.contains(text));
     // Focus mode hides the side panel and the editor, and brings them back.
     h.command("editor");
-    assert!(h.app.editor.visible && h.app.settings.sidebar);
+    assert!(h.app.win.editor.visible && h.app.win.state.sidebar);
     h.command("focus_mode");
-    assert!(!h.app.editor.visible && !h.app.settings.sidebar);
+    assert!(!h.app.win.editor.visible && !h.app.win.state.sidebar);
     h.command("focus_mode");
-    assert!(h.app.editor.visible && h.app.settings.sidebar, "as they were");
+    assert!(h.app.win.editor.visible && h.app.win.state.sidebar, "as they were");
     h.command("editor");
     // The cursor goes round its three shapes.
-    assert_eq!(h.app.settings.cursor_style, CursorStyle::Block);
+    assert_eq!(h.app.model.settings.cursor_style, CursorStyle::Block);
     h.command("cursor_style");
-    assert_eq!(h.app.settings.cursor_style, CursorStyle::Bar);
+    assert_eq!(h.app.model.settings.cursor_style, CursorStyle::Bar);
     assert!(toast(&h, "cursor: bar"));
     h.command("cursor_style");
-    assert_eq!(h.app.settings.cursor_style, CursorStyle::Underline);
+    assert_eq!(h.app.model.settings.cursor_style, CursorStyle::Underline);
     h.command("cursor_style");
-    assert_eq!(h.app.settings.cursor_style, CursorStyle::Block);
+    assert_eq!(h.app.model.settings.cursor_style, CursorStyle::Block);
     // Font and UI size: a step each way, the default, and their ends.
-    let size = h.app.settings.font_size;
+    let size = h.app.model.settings.font_size;
     h.command("font_bigger");
-    assert_eq!(h.app.settings.font_size, size + 1.0);
+    assert_eq!(h.app.model.settings.font_size, size + 1.0);
     h.command("font_smaller");
     h.command("font_smaller");
-    assert_eq!(h.app.settings.font_size, size - 1.0);
+    assert_eq!(h.app.model.settings.font_size, size - 1.0);
     for _ in 0..40 {
         h.app.run_command_id("font_smaller");
     }
-    assert_eq!(h.app.settings.font_size, 8.0, "no smaller than 8");
+    assert_eq!(h.app.model.settings.font_size, 8.0, "no smaller than 8");
     for _ in 0..40 {
         h.app.run_command_id("font_bigger");
     }
-    assert_eq!(h.app.settings.font_size, 32.0, "no bigger than 32");
+    assert_eq!(h.app.model.settings.font_size, 32.0, "no bigger than 32");
     h.command("font_default");
-    assert_eq!(h.app.settings.font_size, 14.0);
+    assert_eq!(h.app.model.settings.font_size, 14.0);
     h.command("ui_bigger");
-    assert_eq!(h.app.settings.ui_scale, 1.1);
+    assert_eq!(h.app.model.settings.ui_scale, 1.1);
     h.command("ui_smaller");
     h.command("ui_smaller");
-    assert_eq!(h.app.settings.ui_scale, 0.9);
+    assert_eq!(h.app.model.settings.ui_scale, 0.9);
     for _ in 0..40 {
         h.app.run_command_id("ui_smaller");
     }
-    assert_eq!(h.app.settings.ui_scale, 0.6);
+    assert_eq!(h.app.model.settings.ui_scale, 0.6);
     for _ in 0..40 {
         h.app.run_command_id("ui_bigger");
     }
-    assert_eq!(h.app.settings.ui_scale, 2.5);
+    assert_eq!(h.app.model.settings.ui_scale, 2.5);
     h.command("ui_default");
-    assert_eq!(h.app.settings.ui_scale, 1.0);
+    assert_eq!(h.app.model.settings.ui_scale, 1.0);
     // Switches.
-    let hidden = h.app.settings.show_hidden;
+    let hidden = h.app.model.settings.show_hidden;
     h.command("hidden_files");
-    assert_eq!(h.app.settings.show_hidden, !hidden);
-    let breaks = h.app.settings.markdown_breaks;
+    assert_eq!(h.app.model.settings.show_hidden, !hidden);
+    let breaks = h.app.model.settings.markdown_breaks;
     h.command("markdown_breaks");
-    assert_eq!(h.app.settings.markdown_breaks, !breaks);
+    assert_eq!(h.app.model.settings.markdown_breaks, !breaks);
     assert!(toast(&h, "Markdown:"));
     h.command("theme_system");
-    assert_eq!(h.app.settings.theme, "system");
+    assert_eq!(h.app.model.settings.theme, "system");
     h.command("shell_cmd");
-    assert_eq!(h.app.settings.local_shell, crate::host::LocalShell::Cmd);
+    assert_eq!(h.app.model.settings.local_shell, crate::host::LocalShell::Cmd);
     assert!(toast(&h, "local shell: "));
     // Zoom needs a split; then it shows one pane, and both again.
     h.command("zoom");
     assert!(toast(&h, "zoom needs a split tab"));
-    assert!(!h.app.tabs[0].zoomed);
+    assert!(!h.app.win.tabs[0].zoomed);
     h.command("split_right");
     let (left, right) = {
-        let mut ids: Vec<usize> = h.app.panes.keys().copied().collect();
+        let mut ids: Vec<usize> = h.app.model.panes.keys().copied().collect();
         ids.sort();
         (ids[0], ids[1])
     };
     assert_eq!(h.app.active_pane_id(), Some(right), "the new pane has the keyboard");
     h.command("zoom");
-    assert!(h.app.tabs[0].zoomed);
+    assert!(h.app.win.tabs[0].zoomed);
     h.command("zoom");
-    assert!(!h.app.tabs[0].zoomed);
+    assert!(!h.app.win.tabs[0].zoomed);
     // Focus moves between the panes of a split.
     h.command("focus_left");
     assert_eq!(h.app.active_pane_id(), Some(left));
@@ -2868,28 +2950,28 @@ fn commands_do_what_they_say() {
     // Memos shows the memo folder in Files; History its tab; Privacy, Help,
     // Features and the pickers their windows.
     h.command("history");
-    assert!(h.app.side.tab == crate::app::SideTab::History);
+    assert!(h.app.win.side.tab == crate::app::SideTab::History);
     h.command("memos");
-    assert!(h.app.side.tab == crate::app::SideTab::Files);
-    assert!(h.app.side.root.as_ref().is_some_and(|(host, dir)| host == "local" && dir.contains("memo")), "{:?}", h.app.side.root);
+    assert!(h.app.win.side.tab == crate::app::SideTab::Files);
+    assert!(h.app.win.side.root.as_ref().is_some_and(|(host, dir)| host == "local" && dir.contains("memo")), "{:?}", h.app.win.side.root);
     h.command("privacy");
-    assert!(h.app.records_window.is_some());
+    assert!(h.app.model.records_window.is_some());
     h.key(Key::Escape, Modifiers::NONE);
     h.command("features");
-    assert!(h.app.help.as_ref().is_some_and(|w| w.features));
+    assert!(h.app.win.help.as_ref().is_some_and(|w| w.features));
     h.key(Key::Escape, Modifiers::NONE);
     h.command("open_memo");
-    assert!(h.app.memo_picker);
+    assert!(h.app.win.memo_picker);
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(!h.app.memo_picker);
+    assert!(!h.app.win.memo_picker);
     h.command("theme");
-    assert!(h.app.theme_menu.is_some());
+    assert!(h.app.win.theme_menu.is_some());
     h.command("fonts");
-    assert!(h.app.font_menu.is_some());
+    assert!(h.app.win.font_menu.is_some());
     // settings.json opens in the editor, as it is on disk.
     h.command("settings_file");
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().any(|f| f.path.ends_with("settings.json") && !f.loading)), "settings.json is open");
-    assert!(h.app.editor.visible);
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.path.ends_with("settings.json") && !f.loading)), "settings.json is open");
+    assert!(h.app.win.editor.visible);
 }
 
 /// A terminal with two commands run in it as a shell with marks would show
@@ -2936,7 +3018,7 @@ fn cell(h: &Harness, needle: &str) -> egui::Pos2 {
 /// menu: a right click opens it when set so).
 fn copy_selection(h: &mut Harness, at: egui::Pos2) -> String {
     h.copied = None;
-    h.app.settings.right_click = crate::app::RightClick::Menu;
+    h.app.model.settings.right_click = crate::app::RightClick::Menu;
     h.right_click(at);
     h.click_text("Copy selection");
     h.frames(2);
@@ -2958,7 +3040,7 @@ fn a_character_weft_lacks_is_drawn_with_an_installed_font() {
     let Some(c) = lacking.into_iter().find(|c| weft_draw::fallback::system_has(*c)) else { return };
     let body = format!("print('shown: {c}{c}', flush=True)\n");
     let (mut h, _file) = script_harness(&body, json!({}));
-    let lacks = |h: &Harness| !h.ctx.fonts(|f| f.has_glyph(&crate::theme::term_font(h.app.settings.font_size), c));
+    let lacks = |h: &Harness| !h.ctx.fonts(|f| f.has_glyph(&crate::theme::term_font(h.app.model.settings.font_size), c));
     assert!(h.wait_for(30.0, |h| h.shows("shown:")), "printed");
     // Drawn after a few frames (looked for on a thread of its own).
     assert!(h.wait_for(60.0, |h| !lacks(h)), "{c:?} drawn with an installed font");
@@ -2980,7 +3062,7 @@ fn several_files_are_picked_together() {
     let root = dir.display().to_string().replace('\\', "/");
     let p = |n: &str| format!("{root}/{n}");
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
-    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.win.side.tab = crate::app::SideTab::Files;
     h.app.set_root("local", &root);
     assert!(h.wait_for(10.0, |h| h.has("d.txt")), "listed");
     let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
@@ -2988,11 +3070,11 @@ fn several_files_are_picked_together() {
     // A, then Shift+click C: A to C.
     h.click(h.at_exact("a.txt"));
     h.click_with(h.at_exact("c.txt"), shift);
-    assert_eq!(h.app.side.picked, [p("a.txt"), p("b.txt"), p("c.txt")]);
+    assert_eq!(h.app.win.side.picked, [p("a.txt"), p("b.txt"), p("c.txt")]);
     // Ctrl+click B: one less; D: one more.
     h.click_with(h.at_exact("b.txt"), ctrl);
     h.click_with(h.at_exact("d.txt"), ctrl);
-    assert_eq!(h.app.side.picked, [p("a.txt"), p("c.txt"), p("d.txt")]);
+    assert_eq!(h.app.win.side.picked, [p("a.txt"), p("c.txt"), p("d.txt")]);
     // Their menu: their paths, one a line.
     h.right_click(h.at_exact("a.txt"));
     assert!(h.shows("3 picked"), "the menu for them all");
@@ -3002,18 +3084,18 @@ fn several_files_are_picked_together() {
     assert_eq!(h.copied.as_deref(), Some([p("a.txt"), p("c.txt"), p("d.txt")].join("\n").as_str()));
     // A plain click: one again; Esc: none; Ctrl+A over the panel: all.
     h.click(h.at_exact("b.txt"));
-    assert!(h.app.side.picked.is_empty() && h.app.side.selected.as_deref() == Some(p("b.txt").as_str()));
+    assert!(h.app.win.side.picked.is_empty() && h.app.win.side.selected.as_deref() == Some(p("b.txt").as_str()));
     h.hover(h.at_exact("b.txt"));
     h.key(Key::A, ctrl);
-    assert_eq!(h.app.side.picked.len(), 4, "Ctrl+A: every row");
+    assert_eq!(h.app.win.side.picked.len(), 4, "Ctrl+A: every row");
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.side.picked.is_empty(), "Esc: none");
+    assert!(h.app.win.side.picked.is_empty(), "Esc: none");
     // A box from the space below the rows up over C and D.
     let d = h.at_exact("d.txt");
     let c = h.at_exact("c.txt");
     h.drag(egui::pos2(d.x + 40.0, d.y + 60.0), egui::pos2(c.x + 40.0, c.y));
-    assert_eq!(h.app.side.picked, [p("c.txt"), p("d.txt")], "the rows the box crossed, in their order");
-    assert!(h.app.side.band.is_none(), "the box ended");
+    assert_eq!(h.app.win.side.picked, [p("c.txt"), p("d.txt")], "the rows the box crossed, in their order");
+    assert!(h.app.win.side.band.is_none(), "the box ended");
     // A box let go out of the window ends too (nothing picked later by it).
     let below = egui::pos2(d.x + 40.0, d.y + 60.0);
     h.frame(vec![egui::Event::PointerMoved(below)]);
@@ -3026,10 +3108,10 @@ fn several_files_are_picked_together() {
     h.frame(vec![egui::Event::PointerButton { pos: below, button: egui::PointerButton::Primary, pressed: false, modifiers: ctrl }]);
     h.held = Modifiers::NONE;
     h.frames(2);
-    assert!(h.app.side.band.is_none(), "let go outside: the box ended");
+    assert!(h.app.win.side.band.is_none(), "let go outside: the box ended");
     h.hover(h.at_exact("a.txt"));
     h.frames(2);
-    assert_eq!(h.app.side.picked, [p("c.txt"), p("d.txt")], "and picked nothing more");
+    assert_eq!(h.app.win.side.picked, [p("c.txt"), p("d.txt")], "and picked nothing more");
     // A drag of one of them takes them both.
     let c = h.at_exact("c.txt");
     h.frame(vec![egui::Event::PointerMoved(c)]);
@@ -3037,11 +3119,11 @@ fn several_files_are_picked_together() {
     for k in 1..6 {
         h.frame(vec![egui::Event::PointerMoved(egui::pos2(c.x + 8.0 * k as f32, c.y + 3.0 * k as f32))]);
     }
-    assert_eq!(h.app.file_drag.as_ref().map(|d| d.1.clone()), Some(vec![p("c.txt"), p("d.txt")]), "both dragged");
+    assert_eq!(h.app.win.file_drag.as_ref().map(|d| d.1.clone()), Some(vec![p("c.txt"), p("d.txt")]), "both dragged");
     let at = egui::pos2(c.x + 40.0, c.y + 15.0);
     h.frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
     h.frames(2);
-    assert!(h.app.file_drag.is_none(), "let go");
+    assert!(h.app.win.file_drag.is_none(), "let go");
     // Delete them both: asked once, both go.
     h.right_click(h.at_exact("c.txt"));
     h.click_text("Delete 2…");
@@ -3066,7 +3148,7 @@ fn files_dragged_out_of_the_window() {
     }
     let root = dir.display().to_string().replace('\\', "/");
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
-    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.win.side.tab = crate::app::SideTab::Files;
     h.app.set_root("local", &root);
     assert!(h.wait_for(10.0, |h| h.has("b.txt")), "listed");
     h.click(h.at_exact("a.txt"));
@@ -3077,14 +3159,14 @@ fn files_dragged_out_of_the_window() {
     for k in 1..4 {
         h.frame(vec![egui::Event::PointerMoved(egui::pos2(a.x + 10.0 * k as f32, a.y))]);
     }
-    assert!(h.app.file_drag.is_some(), "dragging");
+    assert!(h.app.win.file_drag.is_some(), "dragging");
     // Past the window's left edge, still held.
     h.frame(vec![egui::Event::PointerMoved(egui::pos2(-30.0, a.y))]);
     let want: Vec<std::path::PathBuf> = ["a.txt", "b.txt"].iter().map(|n| std::path::PathBuf::from(format!("{root}/{n}"))).collect();
-    assert_eq!(h.app.drag_out.as_ref(), Some(&want), "both handed to the system's drag");
-    assert!(h.app.file_drag.is_none(), "weft's own drag ended");
+    assert_eq!(h.app.model.drag_out.as_ref(), Some(&want), "both handed to the system's drag");
+    assert!(h.app.win.file_drag.is_none(), "weft's own drag ended");
     // The pointer gone from the window (as some systems say it) does the same.
-    h.app.drag_out = None;
+    h.app.model.drag_out = None;
     h.frame(vec![egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
     h.frame(vec![egui::Event::PointerMoved(a)]);
     h.frame(vec![egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
@@ -3092,7 +3174,7 @@ fn files_dragged_out_of_the_window() {
         h.frame(vec![egui::Event::PointerMoved(egui::pos2(a.x + 10.0 * k as f32, a.y))]);
     }
     h.frame(vec![egui::Event::PointerGone]);
-    assert_eq!(h.app.drag_out.as_ref(), Some(&want), "gone from the window: out");
+    assert_eq!(h.app.model.drag_out.as_ref(), Some(&want), "gone from the window: out");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3109,7 +3191,7 @@ fn a_tooltip_waits_for_the_pointer_to_rest() {
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
     // The style weft starts with (main applies it).
     crate::theme::apply(&h.ctx, crate::theme::active());
-    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.win.side.tab = crate::app::SideTab::Files;
     h.app.set_root("local", &dir.display().to_string().replace('\\', "/"));
     assert!(h.wait_for(10.0, |h| h.has("first.txt") && h.has("second.txt")), "listed");
     let tip = "double-click: open in editor";
@@ -3140,7 +3222,7 @@ fn the_mouse_in_a_terminal() {
     const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: false, command: true };
     let (mut h, _file) = shell_harness();
     let pane = h.app.active_pane_id().unwrap();
-    let scroll = |h: &Harness| h.app.panes[&pane].scroll;
+    let scroll = |h: &Harness| h.app.model.panes[&pane].scroll;
     // The wheel: back into what scrolled off, and down again to the end.
     let mid = egui::pos2(400.0, 400.0);
     assert_eq!(scroll(&h), 0);
@@ -3156,7 +3238,7 @@ fn the_mouse_in_a_terminal() {
     // A double click: the word.
     let w = cell(&h, "word-98");
     h.clicks(w, 2);
-    assert!(h.app.panes[&pane].sel.is_some(), "the word stays selected");
+    assert!(h.app.model.panes[&pane].sel.is_some(), "the word stays selected");
     assert_eq!(copy_selection(&mut h, w), "word-98");
     // A triple click: the line.
     let l = cell(&h, "line-97");
@@ -3178,24 +3260,24 @@ fn the_mouse_in_a_terminal() {
     assert_eq!(copy_selection(&mut h, a), "lin\nlin\nlin");
     // A plain click drops the selection.
     h.click(mid);
-    assert!(h.app.panes[&pane].sel.is_none());
+    assert!(h.app.model.panes[&pane].sel.is_none());
     // Ctrl+click on a path with a line number opens it there.
     let path = cell(&h, "/proj/src/main.rs");
     h.click_with(path + egui::vec2(20.0, 0.0), CTRL);
     h.frames(2);
-    assert!(h.app.editor.files.iter().any(|f| f.host == "t" && f.path == "/proj/src/main.rs"), "opened: {:?}", h.app.editor.files.iter().map(|f| &f.path).collect::<Vec<_>>());
+    assert!(h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.host == "t" && f.path == "/proj/src/main.rs"), "opened: {:?}", h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).map(|f| &f.path).collect::<Vec<_>>());
     // A plain word is not a path: a Ctrl+click on it opens nothing.
-    let n = h.app.editor.files.len();
+    let n = h.app.win.editor.tabs.len();
     let word = cell(&h, "see ");
     h.click_with(word, CTRL);
     h.frames(2);
-    assert_eq!(h.app.editor.files.len(), n);
+    assert_eq!(h.app.win.editor.tabs.len(), n);
     // The terminal's menu splits and closes panes.
     h.command("editor");
     h.right_click(mid);
     h.click_text("Split right");
     h.frames(2);
-    assert_eq!(h.app.panes.len(), 2);
+    assert_eq!(h.app.model.panes.len(), 2);
 }
 
 /// A command and its output are a block: its buttons copy the command or
@@ -3207,7 +3289,7 @@ fn a_command_block_has_its_buttons() {
     let (mut h, file) = shell_harness();
     let pane = h.app.active_pane_id().unwrap();
     {
-        let blocks = &h.app.panes[&pane].term.blocks;
+        let blocks = &h.app.model.panes[&pane].term.blocks;
         let done: Vec<(&str, Option<i32>)> = blocks.iter().filter(|b| b.state() == BlockState::Done).map(|b| (b.command.as_str(), b.exit)).collect();
         assert_eq!(done, [("echo hi", Some(0)), ("seq", Some(3))], "two commands, with how they ended");
     }
@@ -3216,7 +3298,7 @@ fn a_command_block_has_its_buttons() {
     h.command("prev_command");
     h.command("prev_command");
     assert!(h.shows("echo hi"), "back at the first command");
-    assert!(h.app.panes[&pane].scroll > 0);
+    assert!(h.app.model.panes[&pane].scroll > 0);
     // Its buttons show when the pointer is on it.
     let on = cell(&h, "echo hi");
     h.hover(on);
@@ -3227,19 +3309,19 @@ fn a_command_block_has_its_buttons() {
     // Folding and unfolding: the command stays where it is on screen
     // (scrolled back, it used to slide away from under the pointer).
     h.click_icon("fold output");
-    assert!(h.app.panes[&pane].term.blocks[0].folded);
+    assert!(h.app.model.panes[&pane].term.blocks[0].folded);
     assert!(!h.texts.iter().any(|(t, _)| t.trim_end() == "there"), "the output is folded away");
     assert_eq!(cell(&h, "echo hi"), on, "folded: the command has not moved");
     h.hover(on);
     h.click_icon("unfold output");
-    assert!(!h.app.panes[&pane].term.blocks[0].folded);
+    assert!(!h.app.model.panes[&pane].term.blocks[0].folded);
     assert!(h.texts.iter().any(|(t, _)| t.trim_end() == "there"));
     assert_eq!(cell(&h, "echo hi"), on, "unfolded: nor now");
     h.hover(on);
     h.click_icon("edit in composer");
-    assert_eq!(h.app.panes[&pane].composer.as_ref().map(|c| c.text.as_str()), Some("echo hi"));
+    assert_eq!(h.app.model.panes[&pane].composer.as_ref().map(|c| c.text.as_str()), Some("echo hi"));
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.panes[&pane].composer.is_none());
+    assert!(h.app.model.panes[&pane].composer.is_none());
     // (The composer is at the prompt: the terminal went back to its end.)
     h.command("prev_command");
     h.command("prev_command");
@@ -3248,30 +3330,30 @@ fn a_command_block_has_its_buttons() {
     assert!(h.wait_for(20.0, |_| received(&file).contains("echo hi")), "run again types the command: {:?}", received(&file));
     // Fold all, unfold all.
     h.command("fold_all");
-    assert!(h.app.panes[&pane].term.blocks.iter().filter(|b| b.state() == BlockState::Done).all(|b| b.folded));
+    assert!(h.app.model.panes[&pane].term.blocks.iter().filter(|b| b.state() == BlockState::Done).all(|b| b.folded));
     assert!(!h.shows("line-50"));
     h.command("unfold_all");
-    assert!(h.app.panes[&pane].term.blocks.iter().all(|b| !b.folded));
+    assert!(h.app.model.panes[&pane].term.blocks.iter().all(|b| !b.folded));
     // Next command: on to the second, then to the end.
     h.command("prev_command");
     h.command("prev_command");
-    let at_first = h.app.panes[&pane].scroll;
+    let at_first = h.app.model.panes[&pane].scroll;
     h.command("next_command");
-    assert!(h.app.panes[&pane].scroll < at_first, "the second command is further down");
+    assert!(h.app.model.panes[&pane].scroll < at_first, "the second command is further down");
     h.command("next_command");
-    assert_eq!(h.app.panes[&pane].scroll, 0, "past the last: the end");
+    assert_eq!(h.app.model.panes[&pane].scroll, 0, "past the last: the end");
     // The output in the editor, as a file of its own (last: the editor
     // takes room from the terminal, and the shell draws its screen again).
     h.command("prev_command");
     h.command("prev_command");
     h.hover(cell(&h, "echo hi"));
     h.click_icon("open output in editor");
-    assert!(h.app.editor.files.iter().any(|f| f.scratch && f.path == "output: echo hi" && f.text.trim_end() == "hi\nthere"), "the output as a scratch file");
+    assert!(h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.scratch && f.path == "output: echo hi" && f.text.trim_end() == "hi\nthere"), "the output as a scratch file");
     // Clear scrollback: what scrolled off is gone.
     h.command("clear_scrollback");
     h.wheel(egui::pos2(400.0, 400.0), 50.0, Modifiers::NONE);
     assert!(!h.shows("motd-1") && !h.shows("line-00"), "nothing to scroll back to");
-    assert_eq!(h.app.panes[&pane].scroll, 0);
+    assert_eq!(h.app.model.panes[&pane].scroll, 0);
 }
 
 /// Find in scrollback: the count, Enter and Shift+Enter step through the
@@ -3280,7 +3362,7 @@ fn a_command_block_has_its_buttons() {
 fn find_in_scrollback_steps_through_the_hits() {
     let (mut h, _file) = shell_harness();
     let pane = h.app.active_pane_id().unwrap();
-    let cur = |h: &Harness| h.app.panes[&pane].search.as_ref().map(|s| (s.cur, s.hits.len()));
+    let cur = |h: &Harness| h.app.model.panes[&pane].search.as_ref().map(|s| (s.cur, s.hits.len()));
     h.command("find");
     h.type_text("LINE-0");
     h.frames(2);
@@ -3306,7 +3388,7 @@ fn find_in_scrollback_steps_through_the_hits() {
     assert_eq!(cur(&h).map(|c| c.1), Some(0));
     assert!(h.shows("0/0"));
     h.click_icon("close (Esc)");
-    assert!(h.app.panes[&pane].search.is_none());
+    assert!(h.app.model.panes[&pane].search.is_none());
 }
 
 /// The status bar: the text and UI size buttons, and for a host whose agent
@@ -3317,41 +3399,41 @@ fn the_status_bar() {
     let low = |h: &Harness, text: &str| h.texts.iter().find(|(t, r)| t == text && r.top() > 700.0).unwrap_or_else(|| panic!("no \"{text}\" in the status bar")).1.center();
     let p = low(&h, "A+");
     h.click(p);
-    assert_eq!(h.app.settings.font_size, 15.0);
+    assert_eq!(h.app.model.settings.font_size, 15.0);
     let p = low(&h, "A\u{2212}");
     h.click(p);
     h.click(p);
-    assert_eq!(h.app.settings.font_size, 13.0);
+    assert_eq!(h.app.model.settings.font_size, 13.0);
     let p = low(&h, "13");
     h.click(p);
-    assert_eq!(h.app.settings.font_size, 14.0, "a click on the size: the default");
+    assert_eq!(h.app.model.settings.font_size, 14.0, "a click on the size: the default");
     // (The bar is at the bottom whatever the scale: found again each time.)
     let low = |h: &Harness, text: &str| h.texts.iter().filter(|(t, _)| t == text).map(|(_, r)| r.center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap_or_else(|| panic!("no \"{text}\" in the status bar"));
     let p = low(&h, "+");
     h.click(p);
     h.frames(3);
-    assert_eq!(h.app.settings.ui_scale, 1.1);
+    assert_eq!(h.app.model.settings.ui_scale, 1.1);
     let p = low(&h, "110%");
     h.click(p);
     h.frames(3);
-    assert_eq!(h.app.settings.ui_scale, 1.0);
+    assert_eq!(h.app.model.settings.ui_scale, 1.0);
     let p = low(&h, "\u{2212}");
     h.click(p);
     h.frames(3);
-    assert_eq!(h.app.settings.ui_scale, 0.9);
+    assert_eq!(h.app.model.settings.ui_scale, 0.9);
     h.command("ui_default");
     h.frames(3);
     // The size of the terminal, in characters.
     let pane = h.app.active_pane_id().unwrap();
-    let (cols, rows) = (h.app.panes[&pane].term.cols, h.app.panes[&pane].term.rows);
+    let (cols, rows) = (h.app.model.panes[&pane].term.cols, h.app.model.panes[&pane].term.rows);
     assert!(h.shows(&format!("{cols}\u{00d7}{rows}")));
     // The agent of this host ends at once: said, with a way to try again
     // and to give a password.
     assert!(h.wait_for(20.0, |h| h.shows("agent offline")), "the agent's state");
     h.click_text("password\u{2026}");
-    assert!(h.app.auth_prompt.as_ref().is_some_and(|a| a.0 == "t"), "asks for this host's password");
+    assert!(h.app.model.auth_prompt.as_ref().is_some_and(|a| a.0 == "t"), "asks for this host's password");
     h.key(Key::Escape, Modifiers::NONE);
-    h.app.auth_prompt = None;
+    h.app.model.auth_prompt = None;
     h.frames(2);
     h.click_text("reconnect");
     assert!(h.wait_for(20.0, |h| h.shows("agent connecting")) || h.shows("agent offline"), "it tried again");
@@ -3408,13 +3490,13 @@ fn the_files_filter_finds_names() {
     assert!(!h.has("readme.md"), "the tree gives way to the results");
     let row = h.at("main.rs   src");
     h.click(row);
-    assert_eq!(h.app.side.selected.as_deref(), Some(format!("{dir}/src/main.rs").as_str()));
+    assert_eq!(h.app.win.side.selected.as_deref(), Some(format!("{dir}/src/main.rs").as_str()));
     h.right_click(row);
     h.click_text("Copy path");
     h.frames(2);
     assert_eq!(h.copied.as_deref(), Some(format!("{dir}/src/main.rs").as_str()));
     h.double_click(row);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().any(|f| f.host == "local" && f.path.ends_with("src/main.rs"))), "a double click opens it");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.host == "local" && f.path.ends_with("src/main.rs"))), "a double click opens it");
     // Nothing matches; a regex that can't be read says so; one that can finds.
     h.click(field);
     retype(&mut h, "zzzz");
@@ -3423,7 +3505,7 @@ fn the_files_filter_finds_names() {
     h.click(mode);
     let regex = h.at_exact("regex");
     h.click(regex);
-    assert_eq!(h.app.settings.find_mode, crate::find::MatchMode::Regex);
+    assert_eq!(h.app.model.settings.find_mode, crate::find::MatchMode::Regex);
     h.click(field);
     retype(&mut h, "(");
     assert!(!h.shows("matches") && !h.shows("1 match"), "no count for a pattern that can't be read");
@@ -3432,14 +3514,14 @@ fn the_files_filter_finds_names() {
     // Enter opens the first result.
     retype(&mut h, "guide");
     h.key(Key::Enter, Modifiers::NONE);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().any(|f| f.path.ends_with("docs/guide.md"))), "Enter opens the first");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.path.ends_with("docs/guide.md"))), "Enter opens the first");
     // Show in the tree: the filter goes, its folder opens, it is selected.
     let row = h.at("guide.md   docs");
     h.right_click(row);
     h.click_text("Show in the tree");
-    assert!(h.app.side.filter.is_empty());
-    assert_eq!(h.app.side.selected.as_deref(), Some(format!("{dir}/docs/guide.md").as_str()));
-    assert!(h.app.side.expanded.contains(&("local".to_string(), format!("{dir}/docs"))));
+    assert!(h.app.win.side.filter.is_empty());
+    assert_eq!(h.app.win.side.selected.as_deref(), Some(format!("{dir}/docs/guide.md").as_str()));
+    assert!(h.app.win.side.expanded.contains(&("local".to_string(), format!("{dir}/docs"))));
     assert!(h.wait_for(20.0, |h| h.has("guide.md") && h.has("readme.md")), "the tree again, with docs open");
 }
 
@@ -3468,22 +3550,22 @@ fn menu_on(h: &mut Harness, on: &str, item: &str) {
 fn the_search_tab_finds_text_in_files() {
     let (mut h, dir) = tree_harness();
     side_tab(&mut h, "Search");
-    assert!(h.app.side.tab == crate::app::SideTab::Search, "from the » menu: the panel is too narrow for five tabs");
+    assert!(h.app.win.side.tab == crate::app::SideTab::Search, "from the » menu: the panel is too narrow for five tabs");
     assert!(h.shows(&format!("in local:{dir}")));
     // Every control of the tab is inside the panel, narrow as it is (the
     // Search button was cut off at its edge).
     let tab = h.at_exact("Search");
     let button = h.texts.iter().filter(|(t, _)| t == "Search").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
     let hidden = h.find("hidden").unwrap();
-    let edge = h.app.panel_rects.values().find(|r| r.contains(tab)).expect("the side panel").right();
+    let edge = h.app.win.panel_rects.values().find(|r| r.contains(tab)).expect("the side panel").right();
     assert!(button.top() > tab.y + 20.0, "the button, not the tab");
     assert!(button.right() <= edge && hidden.right() <= edge, "Search {button:?} and hidden {hidden:?} are within the panel, which ends at {edge}");
     let field = h.at("(Enter)");
     h.click(field);
     h.type_text("needle");
     h.key(Key::Enter, Modifiers::NONE);
-    assert!(h.wait_for(20.0, |h| h.app.side.grep.is_some() && !h.app.side.grep_busy), "the search came back");
-    let n = |h: &Harness| h.app.side.grep.as_ref().and_then(|g| g["hits"].as_array().map(|a| a.len())).unwrap_or(0);
+    assert!(h.wait_for(20.0, |h| h.app.win.side.grep.is_some() && !h.app.win.side.grep_busy), "the search came back");
+    let n = |h: &Harness| h.app.win.side.grep.as_ref().and_then(|g| g["hits"].as_array().map(|a| a.len())).unwrap_or(0);
     let both = n(&h);
     assert!(h.shows(&format!("{both} matches")));
     // With the case counting only "needle here" is left (or, the other way
@@ -3491,12 +3573,12 @@ fn the_search_tab_finds_text_in_files() {
     h.click_text("ignore case");
     h.click(field);
     h.key(Key::Enter, Modifiers::NONE);
-    assert!(h.wait_for(20.0, |h| !h.app.side.grep_busy && n(h) != both), "the case changes what is found");
+    assert!(h.wait_for(20.0, |h| !h.app.win.side.grep_busy && n(h) != both), "the case changes what is found");
     assert_eq!((both.min(n(&h)), both.max(n(&h))), (1, 2), "one with the case, two without");
     // A click on a line opens the file there.
     let line = h.at("needle here");
     h.click(line);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().any(|f| f.host == "local" && f.path.ends_with("src/main.rs"))), "opened");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.host == "local" && f.path.ends_with("src/main.rs"))), "opened");
     // The menu of a line.
     menu_on(&mut h, "needle here", "Open at this line");
     assert!(h.shows("Open at this line") && h.shows("cd terminal to its folder"));
@@ -3507,14 +3589,14 @@ fn the_search_tab_finds_text_in_files() {
     let item = h.at("Copy line text");
     h.click(item);
     h.frames(2);
-    assert_eq!(h.copied.as_deref(), Some("println!(\"needle here\");"), "clicked at {item:?}; said: {:?}; menu still there: {}", h.app.toasts.iter().map(|t| &t.text).collect::<Vec<_>>(), h.shows("Copy line text"));
+    assert_eq!(h.copied.as_deref(), Some("println!(\"needle here\");"), "clicked at {item:?}; said: {:?}; menu still there: {}", h.app.win.toasts.iter().map(|t| &t.text).collect::<Vec<_>>(), h.shows("Copy line text"));
     // The menu of a file: show it in Files.
     menu_on(&mut h, "src/main.rs", "Show in Files");
     h.click_text("Show in Files");
     h.frames(2);
-    assert!(h.app.side.tab == crate::app::SideTab::Files);
-    assert_eq!(h.app.side.selected.as_deref(), Some(format!("{dir}/src/main.rs").as_str()));
-    assert_eq!(h.app.side.root, Some(("local".to_string(), format!("{dir}/src"))));
+    assert!(h.app.win.side.tab == crate::app::SideTab::Files);
+    assert_eq!(h.app.win.side.selected.as_deref(), Some(format!("{dir}/src/main.rs").as_str()));
+    assert_eq!(h.app.win.side.root, Some(("local".to_string(), format!("{dir}/src"))));
 }
 
 /// The Commands tab lists the terminal's commands, newest first, with how
@@ -3531,7 +3613,7 @@ fn the_commands_and_history_tabs() {
     assert!(h.shows("exit 3") && h.shows("100 lines") && h.shows("2 lines"));
     let row = h.at_exact("echo hi");
     h.click(row);
-    assert!(h.app.panes[&pane].scroll > 0, "the terminal went back to it");
+    assert!(h.app.model.panes[&pane].scroll > 0, "the terminal went back to it");
     assert!(h.shows("$ echo hi"));
     h.right_click(row);
     h.click_text("Copy command");
@@ -3561,9 +3643,9 @@ fn the_commands_and_history_tabs() {
     assert_eq!(h.copied.as_deref().map(|s| s.trim_end()), Some("hi\nthere"));
     h.click(row);
     h.frames(2);
-    assert!(h.app.editor.files.iter().any(|f| f.scratch && f.text.starts_with("$ echo hi\n") && f.text.contains("exit 0") && f.text.trim_end().ends_with("hi\nthere")), "the command with its output, as a file");
+    assert!(h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.scratch && f.text.starts_with("$ echo hi\n") && f.text.contains("exit 0") && f.text.trim_end().ends_with("hi\nthere")), "the command with its output, as a file");
     h.click_text("Records\u{2026}");
-    assert!(h.app.records_window.is_some());
+    assert!(h.app.model.records_window.is_some());
 }
 
 /// "Open memo…": the memos by their first line, found by text, opened by a
@@ -3596,15 +3678,15 @@ fn the_memo_picker_lists_finds_and_deletes() {
     // A click opens it and closes the window.
     let row = h.at_exact("Meeting notes");
     h.click(row);
-    assert!(!h.app.memo_picker);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().any(|f| f.path.ends_with("two.md") && !f.loading)), "opened in the editor");
+    assert!(!h.app.win.memo_picker);
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.path.ends_with("two.md") && !f.loading)), "opened in the editor");
     // New memo: one more file in the editor, the window closed.
     h.command("open_memo");
-    let n = h.app.editor.files.len();
+    let n = h.app.win.editor.tabs.len();
     h.click_text("New memo");
     h.frames(2);
-    assert!(!h.app.memo_picker);
-    assert_eq!(h.app.editor.files.len(), n + 1);
+    assert!(!h.app.win.memo_picker);
+    assert_eq!(h.app.win.editor.tabs.len(), n + 1);
 }
 
 /// The editor's Tabs list: every open tab by its kind, and every memo,
@@ -3618,8 +3700,8 @@ fn the_tabs_list_shows_each_kind_and_goes_to_a_tab() {
     std::fs::write(std::path::Path::new(&dir).join("one.md"), "# Groceries\n\nmilk\n").unwrap();
     h.app.open_scratch("alpha.txt", "a".into());
     h.app.open_scratch("beta.txt", "b".into());
-    h.app.editor.visible = true;
-    h.app.editor.active = 1;
+    h.app.win.editor.visible = true;
+    h.app.win.editor.active = 1;
     h.frames(3);
     h.click(h.at("Tabs 2"));
     h.frames(2);
@@ -3633,9 +3715,9 @@ fn the_tabs_list_shows_each_kind_and_goes_to_a_tab() {
     let row = h.texts.iter().filter(|t| t.0 == "alpha.txt").max_by(|a, b| a.1.top().total_cmp(&b.1.top())).unwrap().1.center();
     h.click(row);
     h.frames(2);
-    assert_eq!(h.app.editor.active, 0);
+    assert_eq!(h.app.win.editor.active, 0);
     assert!(!h.has("Files \u{00b7} 1"), "the list closed");
-    h.app.memo_query.clear();
+    h.app.win.memo_query.clear();
 }
 
 /// The theme menu picks a theme (and marks it), follows the system, and
@@ -3649,26 +3731,26 @@ fn the_theme_menu_picks_a_theme() {
     for t in &themes {
         assert!(h.has(t.2), "{} is offered", t.2);
     }
-    let other = themes.iter().find(|t| t.1 != h.app.settings.theme).unwrap();
+    let other = themes.iter().find(|t| t.1 != h.app.model.settings.theme).unwrap();
     let row = h.at_exact(other.2);
     h.click(row);
     h.frames(2);
-    assert_eq!(h.app.settings.theme, other.1);
-    assert!(h.app.theme_menu.is_some(), "the menu stays, to try another");
+    assert_eq!(h.app.model.settings.theme, other.1);
+    assert!(h.app.win.theme_menu.is_some(), "the menu stays, to try another");
     let row = h.at_exact("Follow system");
     h.click(row);
     h.frames(2);
-    assert_eq!(h.app.settings.theme, "system");
+    assert_eq!(h.app.model.settings.theme, "system");
     assert!(h.shows("dark: ") && h.shows("light: "));
     h.click_icon("close (Esc)");
-    assert!(h.app.theme_menu.is_none());
+    assert!(h.app.win.theme_menu.is_none());
     h.command("theme");
-    assert!(h.app.theme_menu.is_some());
+    assert!(h.app.win.theme_menu.is_some());
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.theme_menu.is_none(), "Esc closes it");
+    assert!(h.app.win.theme_menu.is_none(), "Esc closes it");
     h.command("theme");
     h.click(egui::pos2(300.0, 500.0));
-    assert!(h.app.theme_menu.is_none(), "a click elsewhere closes it");
+    assert!(h.app.win.theme_menu.is_none(), "a click elsewhere closes it");
 }
 
 /// Fonts: the built-in ones and the filter; a click sets the terminal
@@ -3680,7 +3762,7 @@ fn the_font_window_sets_fonts() {
     h.command("fonts");
     assert!(h.shows("Built in (Nerd Fonts)") && h.shows("Installed on this computer"));
     let builtin: Vec<(&str, &str)> = crate::theme::BUILTIN_FONTS.iter().map(|f| (f.0, f.1)).collect();
-    let before = h.app.settings.term_font.clone();
+    let before = h.app.model.settings.term_font.clone();
     let other = builtin.iter().find(|f| f.0 != before).unwrap();
     assert!(h.shows(&format!("now: {}", crate::theme::font_label(&before))));
     // The filter leaves the fonts whose name has the text.
@@ -3695,12 +3777,12 @@ fn the_font_window_sets_fonts() {
     let row = h.at_exact(other.1);
     h.click(row);
     h.frames(3);
-    assert_eq!(h.app.settings.term_font, other.0);
+    assert_eq!(h.app.model.settings.term_font, other.0);
     assert!(h.shows(&format!("now: {}", crate::theme::font_label(other.0))));
     // The icon font is set from its own tab, and leaves the terminal font.
     h.click_text("Icon font");
     h.frames(2);
-    let icon_before = h.app.settings.icon_font.clone();
+    let icon_before = h.app.model.settings.icon_font.clone();
     let icon = builtin.iter().find(|f| f.0 != icon_before).unwrap();
     // (The sample line is as tall as its font: the field has moved.)
     let field = h.at_exact(&part(other.1));
@@ -3709,8 +3791,8 @@ fn the_font_window_sets_fonts() {
     let row = h.at_exact(icon.1);
     h.click(row);
     h.frames(3);
-    assert_eq!(h.app.settings.icon_font, icon.0);
-    assert_eq!(h.app.settings.term_font, other.0);
+    assert_eq!(h.app.model.settings.icon_font, icon.0);
+    assert_eq!(h.app.model.settings.term_font, other.0);
     // A file that is no font: said, and the font stays.
     h.click_text("Terminal font");
     let bad = h.dir.join("not-a-font.ttf");
@@ -3722,11 +3804,11 @@ fn the_font_window_sets_fonts() {
     let use_it = h.at_exact("Use");
     h.click(use_it);
     h.frames(3);
-    assert!(h.app.toasts.iter().any(|t| t.text.contains("using the built-in font")), "weft says it can't be read: {:?}", h.app.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
+    assert!(h.app.win.toasts.iter().any(|t| t.text.contains("using the built-in font")), "weft says it can't be read: {:?}", h.app.win.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
     assert!(h.shows("Built in (Nerd Fonts)"), "and still draws its text, in the built-in font");
     h.key(Key::Escape, Modifiers::NONE);
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.font_menu.is_none());
+    assert!(h.app.win.font_menu.is_none());
 }
 
 /// Privacy: what is kept, switched off and on, deleted; the password rules.
@@ -3740,15 +3822,15 @@ fn the_privacy_window_keeps_and_deletes() {
         assert!(h.shows(item.label()), "{} has its row", item.label());
     }
     // Commands are being recorded; switched off, the History tab says so.
-    assert!(h.app.settings.records.commands.on);
+    assert!(h.app.model.settings.records.commands.on);
     h.click_text(Item::Commands.label());
     h.frames(2);
-    assert!(!h.app.settings.records.commands.on, "a click on its name switches it off");
+    assert!(!h.app.model.settings.records.commands.on, "a click on its name switches it off");
     h.click_text(Item::Commands.label());
     h.frames(2);
-    assert!(h.app.settings.records.commands.on);
+    assert!(h.app.model.settings.records.commands.on);
     // Delete all commands: the files go, and History is empty.
-    let root = h.app.data.root.clone();
+    let root = h.app.model.data.root.clone();
     assert!(Item::Commands.size(&root) > 0, "the two commands were recorded");
     let commands_y = h.at(Item::Commands.label()).y;
     let delete = h.texts.iter().filter(|(t, _)| t == "Delete\u{2026}").map(|(_, r)| r.center()).min_by(|a, b| (a.y - commands_y).abs().total_cmp(&(b.y - commands_y).abs())).unwrap();
@@ -3756,14 +3838,14 @@ fn the_privacy_window_keeps_and_deletes() {
     h.click_text(&format!("Delete all {}", Item::Commands.label().to_lowercase()));
     h.frames(3);
     assert_eq!(Item::Commands.size(&root), 0, "deleted");
-    assert!(h.app.toasts.iter().any(|t| t.text.contains("deleted")));
+    assert!(h.app.win.toasts.iter().any(|t| t.text.contains("deleted")));
     // Encrypting passwords in memory is a switch here, kept in settings.
-    let enc = h.app.settings.passwords.encrypt;
+    let enc = h.app.model.settings.passwords.encrypt;
     h.click_text("Encrypt them");
     h.frames(2);
-    assert_eq!(h.app.settings.passwords.encrypt, !enc);
+    assert_eq!(h.app.model.settings.passwords.encrypt, !enc);
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.records_window.is_none());
+    assert!(h.app.model.records_window.is_none());
 }
 
 /// Open a file of this PC in the editor, with this text in it.
@@ -3772,7 +3854,7 @@ fn open_text(h: &mut Harness, name: &str, text: &str) -> (std::path::PathBuf, St
     std::fs::write(&file, text).unwrap();
     let path = file.display().to_string().replace('\\', "/");
     h.app.open_file("local", &path, 1);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().any(|f| f.path == path && !f.loading)), "{name} is open");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.path == path && !f.loading)), "{name} is open");
     h.frames(2);
     (file, path)
 }
@@ -3784,8 +3866,8 @@ fn open_text(h: &mut Harness, name: &str, text: &str) -> (std::path::PathBuf, St
 fn find_and_replace_in_the_editor() {
     let mut h = Harness::new(json!({}));
     let (_file, path) = open_text(&mut h, "words.txt", "cat dog cat\nCat bird\ncat\n");
-    let text = |h: &Harness| h.app.editor.files.iter().find(|f| f.path == path).unwrap().text.clone();
-    let cur = |h: &Harness| h.app.editor.find.as_ref().map(|b| b.cur);
+    let text = |h: &Harness| h.app.model.docs.iter().find(|(_, f)| f.path == path).unwrap().1.text.clone();
+    let cur = |h: &Harness| h.app.win.editor.find.as_ref().map(|b| b.cur);
     h.click_text("Find");
     h.type_text("cat");
     h.frames(2);
@@ -3833,9 +3915,9 @@ fn find_and_replace_in_the_editor() {
     h.frames(2);
     assert_eq!(text(&h), "fox dog fox\nCat bird\nfox\n", "every match; Cat is another word");
     assert!(h.shows("no match"));
-    assert!(h.app.editor.files.iter().any(|f| f.path == path && f.dirty), "the file has changes to save");
+    assert!(h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.path == path && f.dirty), "the file has changes to save");
     // A regex with a group; one that can't be read is said.
-    h.app.editor.find.as_mut().unwrap().mode = crate::editfind::MatchMode::Regex;
+    h.app.win.editor.find.as_mut().unwrap().mode = crate::editfind::MatchMode::Regex;
     h.click(field);
     retype(&mut h, "(");
     let counted = h.texts.iter().any(|(t, _)| t.split_once('/').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.chars().chain(b.chars()).all(|c| c.is_ascii_digit())));
@@ -3843,10 +3925,10 @@ fn find_and_replace_in_the_editor() {
     assert!(h.shows("unclosed group"), "it says what is wrong with it");
     retype(&mut h, "(\\w+) bird");
     assert!(h.shows("1/1"));
-    h.app.editor.find.as_mut().unwrap().replace.clear();
+    h.app.win.editor.find.as_mut().unwrap().replace.clear();
     h.frames(2);
     assert!(h.shows("$1, $2: groups"), "the empty replace field says how groups are written");
-    h.app.editor.find.as_mut().unwrap().replace = "$1 fish".into();
+    h.app.win.editor.find.as_mut().unwrap().replace = "$1 fish".into();
     h.frames(2);
     let all = h.at_exact("All");
     h.click(all);
@@ -3858,7 +3940,7 @@ fn find_and_replace_in_the_editor() {
     assert!(close.right() <= h.size.x && close.left() > h.size.x / 2.0, "the × is in the editor: {close:?}");
     assert!((close.center().y - h.at_exact("replace").y).abs() < 6.0, "and on the bar's line, not alone on the next");
     h.click_icon("close (Esc)");
-    assert!(h.app.editor.find.is_none());
+    assert!(h.app.win.editor.find.is_none());
 }
 
 /// A file that changed on disk after it was opened is not written over
@@ -3867,26 +3949,26 @@ fn find_and_replace_in_the_editor() {
 fn a_file_changed_on_disk_is_not_written_over() {
     let mut h = Harness::new(json!({}));
     let (file, path) = open_text(&mut h, "shared.txt", "as opened\n");
-    let i = h.app.editor.files.iter().position(|f| f.path == path).unwrap();
+    let i = h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).position(|f| f.path == path).unwrap();
     let change_both = |h: &mut Harness, there: &str, here: &str| {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         std::fs::write(&file, there).unwrap();
-        h.app.editor.files[i].text = here.into();
-        h.app.editor.files[i].dirty = true;
+        h.app.model.docs[h.app.win.editor.tabs[i].doc].text = here.into();
+        h.app.model.docs[h.app.win.editor.tabs[i].doc].dirty = true;
         h.frames(2);
         h.click_text("Save");
-        assert!(h.wait_for(20.0, |h| h.app.editor.files[i].conflict), "the save is held back");
+        assert!(h.wait_for(20.0, |h| h.app.model.docs[h.app.win.editor.tabs[i].doc].conflict), "the save is held back");
         assert!(h.shows("The file changed on the host since it was opened."));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), there, "nothing was written");
     };
     change_both(&mut h, "theirs\n", "mine\n");
     h.click_text("Reload");
-    assert!(h.wait_for(20.0, |h| h.app.editor.files[i].text == "theirs\n" && !h.app.editor.files[i].conflict), "Reload: what is on disk");
-    assert!(!h.app.editor.files[i].dirty);
+    assert!(h.wait_for(20.0, |h| h.app.model.docs[h.app.win.editor.tabs[i].doc].text == "theirs\n" && !h.app.model.docs[h.app.win.editor.tabs[i].doc].conflict), "Reload: what is on disk");
+    assert!(!h.app.model.docs[h.app.win.editor.tabs[i].doc].dirty);
     change_both(&mut h, "theirs again\n", "mine again\n");
     h.click_text("Overwrite");
     assert!(h.wait_for(20.0, |_| std::fs::read_to_string(&file).unwrap() == "mine again\n"), "Overwrite: what is here");
-    assert!(h.wait_for(20.0, |h| !h.app.editor.files[i].conflict && !h.app.editor.files[i].dirty));
+    assert!(h.wait_for(20.0, |h| !h.app.model.docs[h.app.win.editor.tabs[i].doc].conflict && !h.app.model.docs[h.app.win.editor.tabs[i].doc].dirty));
 }
 
 /// The editor's tabs: a click shows the file, × and a middle click close
@@ -3897,11 +3979,11 @@ fn the_editor_tabs_switch_and_close() {
     for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
         open_text(&mut h, name, &format!("this is {name}\n"));
     }
-    let names = |h: &Harness| h.app.editor.files.iter().map(|f| f.path.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>();
+    let names = |h: &Harness| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).map(|f| f.path.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!(names(&h), ["a.txt", "b.txt", "c.txt", "d.txt"]);
     let b = h.at_exact("b.txt");
     h.click(b);
-    assert_eq!(h.app.editor.active, 1);
+    assert_eq!(h.app.win.editor.active, 1);
     assert!(h.shows("this is b.txt"));
     // The menu: to the right of b.
     h.right_click(b);
@@ -3934,7 +4016,7 @@ fn the_editor_tabs_switch_and_close() {
     h.right_click(f);
     h.click_text("Close all");
     h.frames(2);
-    assert!(h.app.editor.files.is_empty());
+    assert!(h.app.win.editor.tabs.is_empty());
 }
 
 /// A program that shows several widgets in one go, without a pause (a
@@ -3958,7 +4040,7 @@ weft(t="widget", id="p1", kind="progress", rows=1, pct=60, label="copying")
 "#;
     let (mut h, file) = script_harness(body, json!({}));
     let pane = h.app.active_pane_id().unwrap();
-    let lines: Vec<(u64, usize)> = h.app.panes[&pane].widgets.iter().map(|w| (w.anchor, w.rows)).collect();
+    let lines: Vec<(u64, usize)> = h.app.model.panes[&pane].widgets.iter().map(|w| (w.anchor, w.rows)).collect();
     assert_eq!(lines, [(0, 3), (3, 1), (4, 3), (7, 3)], "one below the other");
     // Each can be seen, in that order down the screen, on the lines its
     // own text was printed on.
@@ -4012,7 +4094,7 @@ def after(line):
     let (mut h, _file) = script_harness(&body, json!({}));
     let pane = h.app.active_pane_id().unwrap();
     h.click(egui::pos2(300.0, 500.0));
-    assert!(h.app.panes[&pane].cursor_drawn.is_some(), "the cursor is drawn");
+    assert!(h.app.model.panes[&pane].cursor_drawn.is_some(), "the cursor is drawn");
     // Start the redraws, and look at every frame until they are over.
     h.type_text("go");
     h.key(Key::Enter, Modifiers::NONE);
@@ -4034,14 +4116,14 @@ def after(line):
         }
         h.frames(1);
         spun |= ["|", "/", "-", "\\"].iter().any(|s| h.shows(&format!("working {s}")));
-        if h.app.panes[&pane].term.cursor_visible {
+        if h.app.model.panes[&pane].term.cursor_visible {
             shown_at = Some(std::time::Instant::now());
         } else if spun {
             hidden += 1;
         }
         if spun {
             frames += 1;
-            match h.app.panes[&pane].cursor_drawn {
+            match h.app.model.panes[&pane].cursor_drawn {
                 None if shown_at.is_some_and(|t| t.elapsed() + std::time::Duration::from_millis(30) < hold) => off += 1,
                 None => {}
                 // On the spinner's line: where the program drew, not where it keeps the cursor.
@@ -4058,8 +4140,8 @@ def after(line):
     // Hidden for good: gone, a moment later.
     h.type_text("hide");
     h.key(Key::Enter, Modifiers::NONE);
-    assert!(h.wait_for(10.0, |h| !h.app.panes[&pane].term.cursor_visible), "the program hid it");
-    assert!(h.wait_for(5.0, |h| h.app.panes[&pane].cursor_drawn.is_none()), "and it is no longer drawn");
+    assert!(h.wait_for(10.0, |h| !h.app.model.panes[&pane].term.cursor_visible), "the program hid it");
+    assert!(h.wait_for(5.0, |h| h.app.model.panes[&pane].cursor_drawn.is_none()), "and it is no longer drawn");
 }
 
 /// A terminal that says which folder it is in (as a shell's prompt does),
@@ -4081,10 +4163,10 @@ fn files_follow_the_terminal_that_has_the_keyboard() {
     let profiles = vec![cwd_profile("aa", Some("/home/aa")), cwd_profile("bb", Some("/srv/bb")), cwd_profile("cc", Some("/var/cc"))];
     let session: Vec<_> = ["aa", "bb", "cc"].iter().map(|n| json!({"t": "Pane", "host": n, "cwd": null})).collect();
     let mut h = Harness::new(json!({"profiles": profiles, "session": session, "sidebar": true, "follow_cwd": true, "confirm_running": false}));
-    let root = |h: &Harness| h.app.side.root.clone().map(|(host, dir)| format!("{host}:{dir}"));
-    let cwd_of = |h: &Harness, host: &str| h.app.panes.values().find(|p| p.host == host).and_then(|p| p.term.cwd.clone());
+    let root = |h: &Harness| h.app.win.side.root.clone().map(|(host, dir)| format!("{host}:{dir}"));
+    let cwd_of = |h: &Harness, host: &str| h.app.model.panes.values().find(|p| p.host == host).and_then(|p| p.term.cwd.clone());
     assert!(h.wait_for(30.0, |h| ["aa", "bb", "cc"].iter().all(|n| cwd_of(h, n).is_some())), "each terminal said where it is");
-    let active = h.app.panes[&h.app.tabs[h.app.active_tab].active].host.clone();
+    let active = h.app.model.panes[&h.app.win.tabs[h.app.win.active_tab].active].host.clone();
     assert!(h.wait_for(10.0, |h| root(h).is_some_and(|r| r.starts_with(&format!("{active}:")))), "Files shows the active tab's folder: {:?} (active {active})", root(&h));
     // A click on a tab.
     let b = tab_at(&h, "bb \u{00b7} bb");
@@ -4101,34 +4183,34 @@ fn files_follow_the_terminal_that_has_the_keyboard() {
     // The tab closed: the one that has the keyboard now.
     h.command("close_pane");
     h.frames(3);
-    let now = h.app.panes[&h.app.tabs[h.app.active_tab].active].host.clone();
+    let now = h.app.model.panes[&h.app.win.tabs[h.app.win.active_tab].active].host.clone();
     assert_ne!(now, "bb");
     assert!(root(&h).is_some_and(|r| r.starts_with(&format!("{now}:"))), "after closing bb, Files shows {now}'s folder: {:?}", root(&h));
     // Switched off it stays; switched on again it goes to the terminal at once.
     h.click_icon("follow the terminal's directory");
-    assert!(!h.app.side.follow);
+    assert!(!h.app.win.side.follow);
     let stays = root(&h);
     let other = if now == "aa" { "cc" } else { "aa" };
     let t = h.texts.iter().find(|(t, r)| t.starts_with(other) && r.top() < 40.0).map(|(_, r)| r.center()).unwrap();
     h.click(t);
     assert_eq!(root(&h), stays, "not following: the folder stays");
     h.click_icon("follow the terminal's directory");
-    assert!(h.app.side.follow);
+    assert!(h.app.win.side.follow);
     assert!(root(&h).is_some_and(|r| r.starts_with(&format!("{other}:"))), "following again: {other}'s folder at once, {:?}", root(&h));
     // A split: the pane clicked on.
     h.command("split_right");
     h.frames(3);
-    let panes: Vec<(usize, egui::Rect)> = h.app.pane_rects.clone();
+    let panes: Vec<(usize, egui::Rect)> = h.app.win.pane_rects.clone();
     let (left, right) = {
-        let mut v: Vec<_> = panes.iter().filter(|(id, _)| h.app.panes[id].host == other).cloned().collect();
+        let mut v: Vec<_> = panes.iter().filter(|(id, _)| h.app.model.panes[id].host == other).cloned().collect();
         v.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
         (v[0], v[1])
     };
     // (The new pane starts where the old one is; say it went somewhere
     // else, once it has said where it starts: else, late on a busy PC,
     // that came after and undid it.)
-    assert!(h.wait_for(30.0, |h| h.app.panes[&right.0].term.cwd.is_some()), "the new pane said where it is");
-    h.app.panes.get_mut(&right.0).unwrap().term.cwd = Some("/tmp/right".into());
+    assert!(h.wait_for(30.0, |h| h.app.model.panes[&right.0].term.cwd.is_some()), "the new pane said where it is");
+    h.app.model.panes.get_mut(&right.0).unwrap().term.cwd = Some("/tmp/right".into());
     h.click(left.1.center());
     assert!(root(&h).is_some_and(|r| !r.ends_with("/tmp/right")), "the left pane's folder: {:?}", root(&h));
     h.click(right.1.center());
@@ -4155,7 +4237,7 @@ def after(line):
     h.key(Key::Enter, Modifiers::NONE);
     assert!(h.wait_for(20.0, |h| h.shows("hint 4") && h.shows("> typing here")), "the screen is drawn");
     h.frames(3);
-    let home = h.app.panes[&pane].cursor_drawn.expect("the cursor is drawn on the input line");
+    let home = h.app.model.panes[&pane].cursor_drawn.expect("the cursor is drawn on the input line");
     assert!((home.center().y - h.at("> typing here").y).abs() < 2.0, "on the input line");
     let ch = home.height();
     // Four lines below the input line: scrolled up to four lines it is in
@@ -4163,10 +4245,10 @@ def after(line):
     let at = egui::pos2(400.0, 300.0);
     let mut wrong = Vec::new();
     for step in (0..9).chain((0..9).rev()) {
-        h.app.panes.get_mut(&pane).unwrap().scroll = step;
+        h.app.model.panes.get_mut(&pane).unwrap().scroll = step;
         h.frame(vec![Event::PointerMoved(at)]);
         let want = home.translate(egui::vec2(0.0, step as f32 * ch));
-        let drawn = h.app.panes[&pane].cursor_drawn;
+        let drawn = h.app.model.panes[&pane].cursor_drawn;
         let ok = match step {
             0..=4 => drawn.is_some_and(|r| (r.min - want.min).length() < 1.0),
             5 => true,
@@ -4179,14 +4261,14 @@ def after(line):
     assert!(wrong.is_empty(), "wrong in {wrong:?} (scroll, cursor drawn at, its line at)");
     // The wheel: a turn up keeps it on its line while that is in view.
     h.wheel(at, 1.0, Modifiers::NONE);
-    let s = h.app.panes[&pane].scroll;
+    let s = h.app.model.panes[&pane].scroll;
     assert!(s > 0, "scrolled");
     if s <= 4 {
-        assert_eq!(h.app.panes[&pane].cursor_drawn.map(|r| r.top()), Some(home.top() + s as f32 * ch), "on its line, {s} lines lower");
+        assert_eq!(h.app.model.panes[&pane].cursor_drawn.map(|r| r.top()), Some(home.top() + s as f32 * ch), "on its line, {s} lines lower");
     }
     h.wheel(at, -1000.0, Modifiers::NONE);
-    assert_eq!(h.app.panes[&pane].scroll, 0);
-    assert_eq!(h.app.panes[&pane].cursor_drawn, Some(home), "back at the end, where it was");
+    assert_eq!(h.app.model.panes[&pane].scroll, 0);
+    assert_eq!(h.app.model.panes[&pane].cursor_drawn, Some(home), "back at the end, where it was");
 }
 
 /// Scrolling while a program redraws (Claude Code working, its spinner
@@ -4252,9 +4334,9 @@ def after(line):
         // third frame.
         k += 1;
         let s = [0, 1, 2, 3, 4, 3, 2, 1][(k / 3) % 8];
-        h.app.panes.get_mut(&pane).unwrap().scroll = s;
+        h.app.model.panes.get_mut(&pane).unwrap().scroll = s;
         h.frames(1);
-        let p = &h.app.panes[&pane];
+        let p = &h.app.model.panes[&pane];
         if p.term.cursor_visible {
             shown_at = Some(std::time::Instant::now());
         } else {
@@ -4299,7 +4381,7 @@ def after(line):
     let pane = h.app.active_pane_id().unwrap();
     h.click(egui::pos2(400.0, 300.0));
     h.command("record_terminal");
-    let path = h.app.panes[&pane].trace.as_ref().map(|t| t.path.clone()).expect("recording");
+    let path = h.app.model.panes[&pane].trace.as_ref().map(|t| t.path.clone()).expect("recording");
     assert!(path.starts_with(h.dir.join("logs")), "in data/logs: {path:?}");
     assert!(h.shows("recording "), "the status bar says so");
     h.type_text("hi");
@@ -4307,9 +4389,9 @@ def after(line):
     assert!(h.wait_for(20.0, |h| h.shows("got hi")), "the program answered");
     h.frames(3);
     h.command("record_terminal");
-    assert!(h.app.panes[&pane].trace.is_none(), "stopped");
+    assert!(h.app.model.panes[&pane].trace.is_none(), "stopped");
     assert!(!h.shows("\u{25cf} recording"));
-    assert!(h.app.toasts.iter().any(|t| t.text.contains("recording stopped") && t.text.contains(&path.display().to_string())), "says where the file is");
+    assert!(h.app.win.toasts.iter().any(|t| t.text.contains("recording stopped") && t.text.contains(&path.display().to_string())), "says where the file is");
     let log = std::fs::read_to_string(&path).unwrap();
     let lines: Vec<&str> = log.lines().collect();
     assert!(lines.iter().all(|l| l.starts_with('+')), "every line starts with its time");
@@ -4365,12 +4447,12 @@ fn focus_mode_label_covers_nothing() {
     for (tip, r) in h.icons.iter() {
         assert!(!pill.intersects(*r), "the label {pill:?} covers \"{tip}\" {r:?}");
     }
-    for (id, r) in &h.app.pane_rects {
+    for (id, r) in &h.app.win.pane_rects {
         assert!(r.top() >= pill.bottom() - 0.5, "pane {id} {r:?} starts under the label {pill:?}");
     }
     let at = label.center();
     h.click(at);
-    assert!(h.app.focus_mode.is_none(), "a click on the label leaves focus mode");
+    assert!(h.app.win.focus_mode.is_none(), "a click on the label leaves focus mode");
 }
 
 /// Zoom's "click to restore" and focus mode's "click to leave" labels,
@@ -4401,10 +4483,10 @@ fn zoom_and_focus_labels_cover_nothing() {
     // Each still does what it says.
     let zoom = h.at("ZOOM");
     h.click(zoom);
-    assert!(!h.app.tabs[h.app.active_tab].zoomed, "the zoom label restores the split");
+    assert!(!h.app.win.tabs[h.app.win.active_tab].zoomed, "the zoom label restores the split");
     let focus = h.at("FOCUS");
     h.click(focus);
-    assert!(h.app.focus_mode.is_none(), "the focus label leaves focus mode");
+    assert!(h.app.win.focus_mode.is_none(), "the focus label leaves focus mode");
 }
 
 /// When the program in a terminal ends, its notice ("process exited …")
@@ -4437,7 +4519,7 @@ def after(line):
         } else {
             None
         };
-        assert!(h.wait_for(30.0, |h| h.app.panes[&pane].exited && h.shows("process exited")), "the program ended ({lines} lines)");
+        assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].exited && h.shows("process exited")), "the program ended ({lines} lines)");
         h.frames(3);
         let notice = h.find("process exited").unwrap();
         let last = h.find("LAST-LINE").unwrap_or_else(|| panic!("the last line is drawn ({lines} lines)"));
@@ -4446,8 +4528,8 @@ def after(line):
         // whole rows: no line cut in two at the top (one was, under the tab
         // bar, with three lines raised for the blank rows below them).
         // (Lines above the text area are drawn too, clipped out of sight.)
-        let area = h.app.pane_rects.iter().find(|(id, _)| *id == pane).map(|(_, r)| *r).unwrap();
-        let row_top = h.app.panes[&pane].text_top;
+        let area = h.app.win.pane_rects.iter().find(|(id, _)| *id == pane).map(|(_, r)| *r).unwrap();
+        let row_top = h.app.model.panes[&pane].text_top;
         let shown: Vec<egui::Rect> = h.texts.iter().filter(|(t, r)| t.starts_with("line-") && r.bottom() > row_top + 0.5 && r.top() < area.bottom()).map(|(_, r)| *r).collect();
         let first = shown.iter().map(|r| r.top()).fold(f32::MAX, f32::min);
         assert!(shown.iter().all(|r| r.top() >= row_top - 0.5), "{lines} lines: no line cut at the top: first at {first}, text from {row_top}");
@@ -4484,13 +4566,13 @@ fn names_from_a_mac_show_as_syllables() {
     assert!(!h.texts.iter().any(|(t, _)| t.contains('\u{110b}')), "no letter is drawn on its own");
     // The terminal in that folder: its tab says so in syllables.
     let pane = h.app.active_pane_id().unwrap();
-    h.app.panes.get_mut(&pane).unwrap().term.cwd = Some(dir.clone());
+    h.app.model.panes.get_mut(&pane).unwrap().term.cwd = Some(dir.clone());
     h.frames(2);
     assert!(h.texts.iter().any(|(t, r)| t.contains("응용프로그램") && r.top() < 40.0), "the tab's title");
     // Opened: the editor's tab and path; the file is read by its own name.
     let row = h.at("파일.md");
     h.double_click(row);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().any(|f| f.text.contains("안녕") && !f.loading)), "opened by its own name");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.text.contains("안녕") && !f.loading)), "opened by its own name");
     h.frames(2);
     assert!(h.has("메모 파일.md"), "the editor's tab");
     assert!(h.shows("응용프로그램/메모 파일.md"), "the editor's path");
@@ -4511,29 +4593,29 @@ fn searches_open_as_they_were_last_set() {
     use crate::editfind::MatchMode;
     let mut h = Harness::new(json!({"sidebar": true}));
     // The Search panel.
-    h.app.side.tab = crate::app::SideTab::Search;
+    h.app.win.side.tab = crate::app::SideTab::Search;
     h.app.set_root("local", &h.dir.display().to_string().replace('\\', "/"));
     h.frames(2);
-    h.app.side.grep_mode = MatchMode::Regex;
-    h.app.side.grep_icase = false;
-    h.app.side.grep_hidden = true;
-    h.app.side.grep_ignored = true;
+    h.app.win.side.grep_mode = MatchMode::Regex;
+    h.app.win.side.grep_icase = false;
+    h.app.win.side.grep_hidden = true;
+    h.app.win.side.grep_ignored = true;
     h.frames(2);
     // The editor's find bar: glob, match case.
     let file = h.dir.join("a.txt");
     std::fs::write(&file, "one\n").unwrap();
     h.app.open_file("local", &file.display().to_string().replace('\\', "/"), 1);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().all(|f| !f.loading)));
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading)));
     h.frames(2);
     h.click_text("Find");
     {
-        let bar = h.app.editor.find.as_mut().expect("the find bar");
+        let bar = h.app.win.editor.find.as_mut().expect("the find bar");
         bar.mode = MatchMode::Glob;
         bar.case = true;
     }
     h.frames(2);
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.editor.find.is_none());
+    assert!(h.app.win.editor.find.is_none());
     // Find in the terminal: Aa off.
     h.command("find");
     let aa = h.texts.iter().filter(|(t, _)| t == "Aa").map(|(_, r)| r.center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
@@ -4541,24 +4623,24 @@ fn searches_open_as_they_were_last_set() {
     h.key(Key::Escape, Modifiers::NONE);
     // Reopened, as left.
     h.click_text("Find");
-    assert_eq!(h.app.editor.find.as_ref().map(|b| (b.mode, b.case)), Some((MatchMode::Glob, true)), "the editor's find bar");
+    assert_eq!(h.app.win.editor.find.as_ref().map(|b| (b.mode, b.case)), Some((MatchMode::Glob, true)), "the editor's find bar");
     h.key(Key::Escape, Modifiers::NONE);
     h.command("find");
     let pane = h.app.active_pane_id().unwrap();
-    assert_eq!(h.app.panes[&pane].search.as_ref().map(|s| s.icase), Some(false), "find in the terminal");
+    assert_eq!(h.app.model.panes[&pane].search.as_ref().map(|s| s.icase), Some(false), "find in the terminal");
     h.key(Key::Escape, Modifiers::NONE);
     // And after a restart.
     h.restart();
-    let s = h.app.settings.search;
-    assert_eq!((h.app.side.grep_mode, h.app.side.grep_icase, h.app.side.grep_hidden, h.app.side.grep_ignored), (MatchMode::Regex, false, true, true), "the Search panel: {s:?}");
+    let s = h.app.model.settings.search;
+    assert_eq!((h.app.win.side.grep_mode, h.app.win.side.grep_icase, h.app.win.side.grep_hidden, h.app.win.side.grep_ignored), (MatchMode::Regex, false, true, true), "the Search panel: {s:?}");
     h.command("find");
     let pane = h.app.active_pane_id().unwrap();
-    assert_eq!(h.app.panes[&pane].search.as_ref().map(|s| s.icase), Some(false), "find in the terminal, after a restart");
+    assert_eq!(h.app.model.panes[&pane].search.as_ref().map(|s| s.icase), Some(false), "find in the terminal, after a restart");
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.wait_for(20.0, |h| h.app.editor.files.iter().any(|f| f.path.ends_with("a.txt") && !f.loading)), "the file is back");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.path.ends_with("a.txt") && !f.loading)), "the file is back");
     h.frames(2);
     h.click_text("Find");
-    assert_eq!(h.app.editor.find.as_ref().map(|b| (b.mode, b.case)), Some((MatchMode::Glob, true)), "the editor's find bar, after a restart");
+    assert_eq!(h.app.win.editor.find.as_ref().map(|b| (b.mode, b.case)), Some((MatchMode::Glob, true)), "the editor's find bar, after a restart");
 }
 
 /// Split panes are resized from the keyboard: Alt+Shift+arrow moves the
@@ -4571,15 +4653,15 @@ fn split_panes_resize_from_the_keyboard() {
     let pane = h.app.active_pane_id().unwrap();
     // No split: the keys go to the program, and nothing is said.
     h.key(Key::ArrowLeft, ALT_SHIFT);
-    assert!(h.app.toasts.is_empty(), "with one pane the key is the shell's");
+    assert!(h.app.win.toasts.is_empty(), "with one pane the key is the shell's");
     // Left | (top / bottom): the right side split one above the other.
     h.command("split_right");
     h.command("split_down");
     h.frames(3);
-    let width = |h: &Harness, id: usize| h.app.pane_rects.iter().find(|(p, _)| *p == id).unwrap().1.width();
-    let height = |h: &Harness, id: usize| h.app.pane_rects.iter().find(|(p, _)| *p == id).unwrap().1.height();
+    let width = |h: &Harness, id: usize| h.app.win.pane_rects.iter().find(|(p, _)| *p == id).unwrap().1.width();
+    let height = |h: &Harness, id: usize| h.app.win.pane_rects.iter().find(|(p, _)| *p == id).unwrap().1.height();
     let bottom = h.app.active_pane_id().unwrap();
-    let ratios = |h: &Harness| match &h.app.tabs[0].root {
+    let ratios = |h: &Harness| match &h.app.win.tabs[0].root {
         crate::app::Node::Split { ratio, b, .. } => match &**b {
             crate::app::Node::Split { ratio: inner, .. } => (*ratio, *inner),
             _ => panic!("the right side is split"),
@@ -4608,12 +4690,12 @@ fn split_panes_resize_from_the_keyboard() {
     }
     assert!((ratios(&h).0 - 0.1).abs() < 1e-4, "stops at 10%: {:?}", ratios(&h));
     // The left pane has no split above or below it: said so, nothing moved.
-    h.app.toasts.clear();
+    h.app.win.toasts.clear();
     h.app.focus_pane(pane);
     h.key(Key::ArrowUp, ALT_SHIFT);
-    assert!(h.app.toasts.iter().any(|t| t.text.contains("no pane above or below")), "said: {:?}", h.app.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
+    assert!(h.app.win.toasts.iter().any(|t| t.text.contains("no pane above or below")), "said: {:?}", h.app.win.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
     // Other keys, set in Keyboard shortcuts (settings "keys").
-    h.app.settings.keys.insert("resize_right".into(), crate::app::KeyList::Keys(vec!["Ctrl+Alt+L".into()]));
+    h.app.model.settings.keys.insert("resize_right".into(), crate::app::KeyList::Keys(vec!["Ctrl+Alt+L".into()]));
     h.app.rebuild_keys();
     h.key(Key::L, Modifiers { alt: true, ctrl: true, shift: false, mac_cmd: false, command: true });
     assert!((ratios(&h).0 - 0.15).abs() < 1e-4, "the new key moves it: {:?}", ratios(&h));
@@ -4628,25 +4710,25 @@ fn split_panes_resize_from_the_keyboard() {
 #[test]
 fn the_pythons_tried_on_remote_hosts_can_be_listed() {
     let mut h = Harness::new(json!({}));
-    assert_eq!(h.app.settings.remote_python, crate::host::DEFAULT_PYTHONS.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(h.app.model.settings.remote_python, crate::host::DEFAULT_PYTHONS.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     h.command("remote_python");
     h.frames(2);
     assert!(h.shows("Python on remote hosts"), "the window");
     assert!(h.shows("command -v python3"), "what to do when none is found");
-    let text = h.app.python_window.clone().unwrap();
+    let text = h.app.model.python_window.clone().unwrap();
     assert!(text.starts_with("python3\npython\npy\n/usr/libexec/platform-python"), "{text}");
-    h.app.python_window = Some("  /opt/py311/bin/python3.11\n\npython3 \n".into());
+    h.app.model.python_window = Some("  /opt/py311/bin/python3.11\n\npython3 \n".into());
     h.frames(1);
     h.click(h.at("Save"));
     h.frames(2);
-    assert_eq!(h.app.settings.remote_python, vec!["/opt/py311/bin/python3.11".to_string(), "python3".to_string()], "trimmed, empty lines out");
-    assert!(h.app.python_window.is_none(), "closed");
+    assert_eq!(h.app.model.settings.remote_python, vec!["/opt/py311/bin/python3.11".to_string(), "python3".to_string()], "trimmed, empty lines out");
+    assert!(h.app.model.python_window.is_none(), "closed");
     // As the agent's command carries it (the list itself is process-wide:
     // other tests' windows set theirs meanwhile).
-    let b64 = crate::host::pythons_b64_of(&h.app.settings.remote_python);
+    let b64 = crate::host::pythons_b64_of(&h.app.model.settings.remote_python);
     let list = String::from_utf8(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).unwrap()).unwrap();
     assert_eq!(list, "/opt/py311/bin/python3.11\npython3", "the agent tries these");
-    let saved = std::fs::read_to_string(h.app.data.path("settings.json")).unwrap();
+    let saved = std::fs::read_to_string(h.app.model.data.path("settings.json")).unwrap();
     assert!(saved.contains("/opt/py311/bin/python3.11"), "kept in settings.json");
     // Defaults.
     h.command("remote_python");
@@ -4655,7 +4737,7 @@ fn the_pythons_tried_on_remote_hosts_can_be_listed() {
     h.frames(1);
     h.click(h.at("Save"));
     h.frames(2);
-    assert_eq!(h.app.settings.remote_python[0], "python3");
+    assert_eq!(h.app.model.settings.remote_python[0], "python3");
 }
 
 /// A remote host with no Python: its terminal works as ever; the panels
@@ -4673,7 +4755,7 @@ fn a_host_without_python_says_so_where_the_gui_needs_it() {
     h.app.new_tab("nopy", None);
     // (Each Python of the list is tried through Git Bash: slow on a busy
     // machine, 30 s were not always enough.)
-    assert!(h.wait_for(120.0, |h| matches!(h.app.conns.get("nopy").map(|c| &c.status), Some(crate::host::ConnStatus::Failed(_)))), "the agent ends");
+    assert!(h.wait_for(120.0, |h| matches!(h.app.model.conns.get("nopy").map(|c| &c.status), Some(crate::host::ConnStatus::Failed(_)))), "the agent ends");
     h.frames(3);
     // The status bar: why, and the list's button.
     assert!(h.shows("agent offline: weft: no Python 3.6 or newer found on this host"), "the status bar says why");
@@ -4683,19 +4765,19 @@ fn a_host_without_python_says_so_where_the_gui_needs_it() {
     assert!(h.wait_for(10.0, said), "Files says why and what to do");
     // The editor: the same, not a file loading for good.
     h.app.open_file("nopy", "/etc/hosts", 1);
-    assert!(h.wait_for(10.0, |h| h.app.editor.files.iter().all(|f| !f.loading)), "nothing waits for good");
+    assert!(h.wait_for(10.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading)), "nothing waits for good");
     // The terminal works as ever: once its shell has shown a prompt, a
     // command runs. (Sent to it: the editor just opened has the keyboard.)
-    let pane = h.app.panes.iter().find(|(_, p)| p.host == "nopy").map(|(id, _)| *id).unwrap();
-    assert!(h.wait_for(60.0, |h| !h.app.panes[&pane].term.blocks.is_empty()), "the shell's prompt");
-    h.app.panes.get_mut(&pane).unwrap().send(b"echo hello-$((40+2))\r");
+    let pane = h.app.model.panes.iter().find(|(_, p)| p.host == "nopy").map(|(id, _)| *id).unwrap();
+    assert!(h.wait_for(60.0, |h| !h.app.model.panes[&pane].term.blocks.is_empty()), "the shell's prompt");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"echo hello-$((40+2))\r");
     assert!(h.wait_for(30.0, |h| h.shows("hello-42")), "the terminal works");
     // The button opens the list. (The agent is tried once more after the
     // terminal's first prompt: it says the same again.)
     assert!(h.wait_for(120.0, |h| h.shows("python…")), "the button is back");
     h.click(h.at("python…"));
     h.frames(2);
-    assert!(h.app.python_window.is_some(), "python… opens the list");
+    assert!(h.app.model.python_window.is_some(), "python… opens the list");
 }
 
 /// Connect keeps a new profile only once it has connected (its terminal
@@ -4707,10 +4789,10 @@ fn a_host_without_python_says_so_where_the_gui_needs_it() {
 fn connect_keeps_a_profile_once_it_connects() {
     let mut h = Harness::new(json!({}));
     // settings.json and state.json (the tabs) together.
-    let on_disk = |h: &Harness| ["settings.json", "state.json"].iter().map(|f| std::fs::read_to_string(h.app.data.path(f)).unwrap_or_default()).collect::<Vec<_>>().join("
+    let on_disk = |h: &Harness| ["settings.json", "state.json"].iter().map(|f| std::fs::read_to_string(h.app.model.data.path(f)).unwrap_or_default()).collect::<Vec<_>>().join("
 ");
     let connect = |h: &mut Harness, target: &str| {
-        h.app.connect = Some(crate::app::ConnectState { target: target.into(), split: false, password: String::new() });
+        h.app.win.connect = Some(crate::app::ConnectState { target: target.into(), split: false, password: String::new() });
         h.frames(2);
         // The button (the dialog's title says Connect too, above it).
         let button = h.texts.iter().filter(|(t, _)| t == "Connect").max_by(|a, b| a.1.center().y.total_cmp(&b.1.center().y)).map(|(_, r)| r.center()).unwrap();
@@ -4719,35 +4801,35 @@ fn connect_keeps_a_profile_once_it_connects() {
     };
     connect(&mut h, "u@h.invalid -p 2222");
     let name = "u@h.invalid:2222";
-    let pane = h.app.panes.iter().find(|(_, p)| p.host == name).map(|(id, _)| *id).expect("its tab opened");
+    let pane = h.app.model.panes.iter().find(|(_, p)| p.host == name).map(|(id, _)| *id).expect("its tab opened");
     assert_eq!(h.app.profile(name).pty_argv(None, false).iter().filter(|a| *a == "2222").count(), 1, "it is used: its port");
-    assert!(!h.app.settings.profiles.iter().any(|p| p.name == name), "not kept yet");
+    assert!(!h.app.model.settings.profiles.iter().any(|p| p.name == name), "not kept yet");
     h.app.save_settings();
     assert!(!on_disk(&h).contains(name), "neither it nor its tab is in settings.json");
     // It connected: kept, and saved.
-    h.app.panes.get_mut(&pane).unwrap().seen.1 = true;
+    h.app.model.panes.get_mut(&pane).unwrap().seen.1 = true;
     h.frames(2);
-    assert!(h.app.settings.profiles.iter().any(|p| p.name == name), "kept once connected");
-    assert!(h.app.trial_profiles.is_empty());
+    assert!(h.app.model.settings.profiles.iter().any(|p| p.name == name), "kept once connected");
+    assert!(h.app.model.trial_profiles.is_empty());
     assert!(on_disk(&h).contains(&format!("\"name\": \"{name}\"")), "in settings.json");
     // A try that never connects, its tab closed: never kept.
     connect(&mut h, "v@h.invalid");
-    let other = h.app.panes.iter().find(|(_, p)| p.host == "v@h.invalid").map(|(id, _)| *id).expect("its tab");
+    let other = h.app.model.panes.iter().find(|(_, p)| p.host == "v@h.invalid").map(|(id, _)| *id).expect("its tab");
     h.app.save_settings();
     let saved = on_disk(&h);
     assert!(!saved.contains("v@h.invalid"), "not in settings.json, nor its tab: {}", saved.lines().filter(|l| l.contains("h.invalid")).collect::<Vec<_>>().join(" | "));
     assert!(saved.contains(&format!("\"host\": \"{name}\"")), "the kept one's tab is");
-    h.app.actions.push(crate::app::Action::ClosePane(other));
+    h.app.win.actions.push(crate::app::Action::ClosePane(other));
     h.frames(3);
     h.restart();
-    assert!(!h.app.settings.profiles.iter().any(|p| p.name == "v@h.invalid"), "gone after a restart");
-    assert!(h.app.settings.profiles.iter().any(|p| p.name == name), "the kept one stays");
+    assert!(!h.app.model.settings.profiles.iter().any(|p| p.name == "v@h.invalid"), "gone after a restart");
+    assert!(h.app.model.settings.profiles.iter().any(|p| p.name == name), "the kept one stays");
     // A Host of ~/.ssh/config picked from the list is that name whole,
     // spaces and all; typed, text is split into a host and options.
     let host = h.app.connect_host("my board", true);
     let argv = h.app.profile(&host).pty_argv(None, false);
     assert!(argv.iter().any(|a| a == "my board") && !argv.iter().any(|a| a == "board"), "one argument for ssh: {argv:?}");
-    assert!(!h.app.settings.profiles.iter().any(|p| p.name == "my board"), "kept only once it connects, too");
+    assert!(!h.app.model.settings.profiles.iter().any(|p| p.name == "my board"), "kept only once it connects, too");
     let typed = h.app.connect_host("w@h.invalid -p 2200", false);
     assert_eq!(typed, "w@h.invalid:2200");
 }
@@ -4757,15 +4839,15 @@ fn connect_keeps_a_profile_once_it_connects() {
 #[test]
 fn enter_in_the_password_dialog_connects() {
     let mut h = Harness::new(json!({}));
-    h.app.auth_prompt = Some(("t".into(), String::new()));
+    h.app.model.auth_prompt = Some(("t".into(), String::new()));
     h.frames(2);
     h.type_text("s3cret");
     h.frames(1);
-    assert_eq!(h.app.auth_prompt.as_ref().map(|a| a.1.as_str()), Some("s3cret"), "typed into the field");
+    assert_eq!(h.app.model.auth_prompt.as_ref().map(|a| a.1.as_str()), Some("s3cret"), "typed into the field");
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    assert!(h.app.auth_prompt.is_none(), "the dialog closed");
-    assert_eq!(h.app.secrets.get("t").as_deref().map(|s| s.as_str()), Some("s3cret"), "the password is the host's");
+    assert!(h.app.model.auth_prompt.is_none(), "the dialog closed");
+    assert_eq!(h.app.model.secrets.get("t").as_deref().map(|s| s.as_str()), Some("s3cret"), "the password is the host's");
 }
 
 /// The help in Korean or English: switched in its window, the choice kept
@@ -4773,17 +4855,17 @@ fn enter_in_the_password_dialog_connects() {
 #[test]
 fn the_help_switches_between_korean_and_english() {
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": false}));
-    h.app.help = Some(crate::app::HelpState { features: true, query: String::new() });
+    h.app.win.help = Some(crate::app::HelpState { features: true, query: String::new() });
     h.frames(3);
     h.click_text("English");
     h.frames(3);
     assert!(h.has("Command blocks") && !h.has("명령 블록"), "in English");
-    assert_eq!(h.app.settings.help_language, "en");
-    assert!(std::fs::read_to_string(h.app.data.path("settings.json")).unwrap().contains("\"help_language\": \"en\""), "kept");
+    assert_eq!(h.app.model.settings.help_language, "en");
+    assert!(std::fs::read_to_string(h.app.model.data.path("settings.json")).unwrap().contains("\"help_language\": \"en\""), "kept");
     h.click_text("한국어");
     h.frames(3);
     assert!(h.has("명령 블록") && !h.has("Command blocks"), "in Korean");
-    assert_eq!(h.app.settings.help_language, "ko");
+    assert_eq!(h.app.model.settings.help_language, "ko");
 }
 
 /// ssh's host key question, asked of weft's askpass (a connection weft gave
@@ -4793,7 +4875,7 @@ fn the_help_switches_between_korean_and_english() {
 #[test]
 fn a_host_key_question_is_asked_in_weft_s_window() {
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": false}));
-    h.app.answers_host_keys = true;
+    h.app.model.answers_host_keys = true;
     let env: std::collections::HashMap<String, String> = weft_core::secret::ticket_env("pw").into_iter().collect();
     let port: u16 = env[weft_core::secret::PORT_VAR].parse().unwrap();
     let ticket = env[weft_core::secret::TICKET_VAR].clone();
@@ -4829,14 +4911,14 @@ fn a_password_given_once_serves_the_waiting_terminals() {
     let ids: Vec<usize> = (0..3).map(|_| h.app.spawn_pane("pw", None)).collect();
     h.app.new_tab("local", None);
     let shows = |h: &Harness, id: usize, what: &str| {
-        let t = &h.app.panes[&id].term;
+        let t = &h.app.model.panes[&id].term;
         t.lines_text(t.first_line(), t.end_line() + 1).contains(what)
     };
     // (Three programs starting at once: slow on a busy machine.)
     // Waiting at a question (its shape, not its words: any language).
-    assert!(h.wait_for(90.0, |h| ids.iter().all(|&id| shows(h, id, "암호:") && h.app.panes[&id].term.at_prompt_question())), "each waits at the password prompt");
+    assert!(h.wait_for(90.0, |h| ids.iter().all(|&id| shows(h, id, "암호:") && h.app.model.panes[&id].term.at_prompt_question())), "each waits at the password prompt");
     // One of them got in (its shell showed a prompt): left alone.
-    h.app.panes.get_mut(&ids[2]).unwrap().seen.1 = true;
+    h.app.model.panes.get_mut(&ids[2]).unwrap().seen.1 = true;
     h.app.set_password("pw", "s3cret".into());
     h.frames(2);
     assert!(h.wait_for(90.0, |h| shows(h, ids[0], "logged-in") && shows(h, ids[1], "logged-in")), "the waiting ones started again with it");
@@ -4855,7 +4937,7 @@ fn the_tab_count_lists_every_tab() {
         h.command("new_tab");
     }
     h.frames(6);
-    assert_eq!(h.app.active_tab, 11, "the last one opened");
+    assert_eq!(h.app.win.active_tab, 11, "the last one opened");
     // The list's rows: "local" drawn under the count, above the status bar.
     let rows = |h: &Harness| -> Vec<egui::Rect> {
         let Some(at) = h.find(" tabs ▾") else { return Vec::new() };
@@ -4876,7 +4958,7 @@ fn the_tab_count_lists_every_tab() {
     // The first row: that tab, in view (none hidden to its left).
     let first = rows(&h)[0];
     h.click(first.center());
-    assert!(h.wait_for(5.0, |h| h.app.active_tab == 0 && h.shows("‹ 0")), "switched to the first, brought into view");
+    assert!(h.wait_for(5.0, |h| h.app.win.active_tab == 0 && h.shows("‹ 0")), "switched to the first, brought into view");
     assert!(rows(&h).is_empty(), "the list closed");
     // Narrowed to nothing; Enter on a match switches.
     open(&mut h);
@@ -4889,10 +4971,10 @@ fn the_tab_count_lists_every_tab() {
     h.type_text("loc");
     h.frames(2);
     assert_eq!(rows(&h).len(), 12, "all match");
-    h.app.active_tab = 5;
+    h.app.win.active_tab = 5;
     h.frames(1);
     h.key(Key::Enter, Modifiers::NONE);
-    assert!(h.wait_for(5.0, |h| h.app.active_tab == 0), "Enter: the first shown");
+    assert!(h.wait_for(5.0, |h| h.app.win.active_tab == 0), "Enter: the first shown");
     // × closes a tab, the list stays open. (The last row: after the search
     // above showed none, the list was left that short, the rows below cut
     // off.)
@@ -4902,7 +4984,7 @@ fn the_tab_count_lists_every_tab() {
     h.hover(row.center());
     assert_eq!(h.ctx.layer_id_at(row.center()).map(|l| l.order), Some(egui::Order::Foreground), "the last row is in the list, not cut off");
     h.click(egui::pos2(row.left() - 22.0 + 340.0 - 12.0, row.center().y));
-    assert!(h.wait_for(5.0, |h| h.app.tabs.len() == 11), "closed one");
+    assert!(h.wait_for(5.0, |h| h.app.win.tabs.len() == 11), "closed one");
     h.frames(2);
     assert_eq!(rows(&h).len(), 11, "the list stays open, one less");
     // All fit (a wider window): the list goes with the count, and does not
@@ -4935,7 +5017,7 @@ fn hidden_tabs_are_counted_each_side() {
     assert!(h.shows("12 tabs"), "how many in all");
     let (left, right) = (count(&h, "‹ ").unwrap(), count(&h, " ›").unwrap());
     assert!(left > 0 && left + right < 12, "the active one in view, others out of sight: {left} on the left, {right} on the right");
-    let active = h.app.active_tab;
+    let active = h.app.win.active_tab;
     // The left arrow brings the next one in, one at a time.
     let at = h.texts.iter().find(|(t, r)| t.starts_with("‹ ") && r.top() < 40.0).map(|(_, r)| r.center()).unwrap();
     h.click(at);
@@ -4943,7 +5025,7 @@ fn hidden_tabs_are_counted_each_side() {
     assert!(h.wait_for(5.0, |h| count(h, "‹ ").is_some_and(|l| l < left)), "it scrolls");
     let (l2, r2) = (count(&h, "‹ ").unwrap(), count(&h, " ›").unwrap());
     assert!(l2 < left && r2 > 0, "one more in view on the left: {l2} / {r2} (was {left} / {right})");
-    assert_eq!(h.app.active_tab, active, "the tab in use stays the same");
+    assert_eq!(h.app.win.active_tab, active, "the tab in use stays the same");
     for _ in 0..20 {
         let Some(at) = h.texts.iter().find(|(t, r)| t.starts_with("‹ ") && r.top() < 40.0).map(|(_, r)| r.center()) else { break };
         let before = count(&h, "‹ ");
@@ -5021,7 +5103,7 @@ fn hidden_tabs_are_counted_each_side() {
 #[test]
 fn the_graphics_backend_is_chosen_and_kept() {
     let mut h = Harness::new(json!({}));
-    h.app.graphics = "wgpu Dx12: Some GPU".into();
+    h.app.model.graphics = "wgpu Dx12: Some GPU".into();
     h.command("graphics_backend");
     h.frames(2);
     assert!(h.shows("Graphics backend") && h.shows("Now: wgpu Dx12: Some GPU"), "the window, and what draws now");
@@ -5031,12 +5113,12 @@ fn the_graphics_backend_is_chosen_and_kept() {
     h.frames(1);
     h.click(h.at("Save"));
     h.frames(2);
-    assert!(h.app.graphics_window.is_none(), "closed");
-    assert_eq!(h.app.settings.renderer, "opengl");
-    let saved = std::fs::read_to_string(h.app.data.path("settings.json")).unwrap();
+    assert!(h.app.model.graphics_window.is_none(), "closed");
+    assert_eq!(h.app.model.settings.renderer, "opengl");
+    let saved = std::fs::read_to_string(h.app.model.data.path("settings.json")).unwrap();
     assert_eq!(crate::renderer_setting(&saved).as_deref(), Some("opengl"), "in settings.json, read so as the next start begins");
     h.restart();
-    assert_eq!(h.app.settings.renderer, "opengl", "kept after a restart");
+    assert_eq!(h.app.model.settings.renderer, "opengl", "kept after a restart");
     // Back to auto: no value.
     h.command("graphics_backend");
     h.frames(2);
@@ -5044,8 +5126,8 @@ fn the_graphics_backend_is_chosen_and_kept() {
     h.frames(1);
     h.click(h.at("Save"));
     h.frames(2);
-    assert_eq!(h.app.settings.renderer, "");
-    let saved = std::fs::read_to_string(h.app.data.path("settings.json")).unwrap();
+    assert_eq!(h.app.model.settings.renderer, "");
+    let saved = std::fs::read_to_string(h.app.model.data.path("settings.json")).unwrap();
     assert_eq!(crate::renderer_setting(&saved).as_deref(), Some(""));
 }
 
@@ -5066,7 +5148,7 @@ fn a_terminals_first_line_is_in_sight() {
     let srv = json!({"name": "srv", "kind": "custom", "pty": [crate::testkit::py(), "-u", "-c", said], "agent": [crate::testkit::py(), "-c", "0"]});
     let lines = ["'exec' is not recognized", "operable program", "Connection to 10.0.0.1 closed."];
     let in_sight = |h: &Harness, pane: usize, when: &str| {
-        let top = h.app.panes[&pane].text_top;
+        let top = h.app.model.panes[&pane].text_top;
         for line in lines {
             let r = h.find(line).unwrap_or_else(|| panic!("{when}: {line:?} not drawn: {}", h.save_shot("first-line").display()));
             assert!(r.top() >= top - 0.5, "{when}: {line:?} at {} above the text's top {top}", r.top());
@@ -5081,7 +5163,7 @@ fn a_terminals_first_line_is_in_sight() {
         h.app.new_tab("srv", None);
         let pane = h.app.active_pane_id().unwrap();
         // (90 s: a busy CI Mac took more than 30 to start Python and end.)
-        assert!(h.wait_for(90.0, |h| h.app.panes[&pane].exited && h.shows("Connection to 10.0.0.1 closed.")), "ended");
+        assert!(h.wait_for(90.0, |h| h.app.model.panes[&pane].exited && h.shows("Connection to 10.0.0.1 closed.")), "ended");
         for height in (560..580).rev() {
             h.size = egui::vec2(1200.0, height as f32);
             h.frames(2);
@@ -5113,14 +5195,14 @@ fn a_host_with_its_own_command_is_left_as_it_ends() {
     h.app.new_tab("bastion", None);
     let pane = h.app.active_pane_id().unwrap();
     assert!(h.wait_for(30.0, |h| h.shows("menu>")), "its menu");
-    h.app.panes.get_mut(&pane).unwrap().send(b"servers\r");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"servers\r");
     assert!(h.wait_for(10.0, |h| h.shows("you chose servers")));
-    h.app.panes.get_mut(&pane).unwrap().send(b"quit\r");
-    assert!(h.wait_for(10.0, |h| h.app.panes[&pane].exited), "it ended");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"quit\r");
+    assert!(h.wait_for(10.0, |h| h.app.model.panes[&pane].exited), "it ended");
     // Past the moment an end is judged in.
     std::thread::sleep(std::time::Duration::from_millis(900));
     h.frames(5);
-    assert!(h.app.panes[&pane].exited, "not started again");
+    assert!(h.app.model.panes[&pane].exited, "not started again");
     assert_eq!(h.app.profile("bastion").remote_shell(), crate::host::RemoteShell::Posix, "the host is as it was");
     assert!(!h.shows("trying Windows"), "nothing tried");
     // Left with one line at once, and a host that only says something and
@@ -5139,7 +5221,7 @@ fn a_host_with_its_own_command_is_left_as_it_ends() {
     let menu_asks = menu_err.replace("menu> ", "Select from the menu: ").replace("sys.exit(1)", "sys.stdout.write('\\r\\nbye\\r\\n'); sys.stdout.flush(); sys.exit(1)");
     for (name, script, lines) in [("menu1", menu, &[&b"quit\r"[..]][..]), ("note", note, &[][..]), ("pods", pods, &[&b"get\r"[..], b"get\r", b"quit\r"][..]), ("menuerr", menu_err.as_str(), &[&b"quit\r"[..]][..]), ("menuasks", menu_asks.as_str(), &[&b"quit\r"[..]][..])] {
         let host = json!({"name": name, "kind": "custom", "pty": [crate::testkit::py(), "-u", "-c", script], "agent": [crate::testkit::py(), "-c", "0"]});
-        h.app.settings.profiles.push(serde_json::from_value(host).unwrap());
+        h.app.model.settings.profiles.push(serde_json::from_value(host).unwrap());
         h.app.new_tab(name, None);
         let pane = h.app.active_pane_id().unwrap();
         for line in lines {
@@ -5149,26 +5231,26 @@ fn a_host_with_its_own_command_is_left_as_it_ends() {
             // from a password's question).
             h.wait_for(0.5, |_| false);
             let (answer, enter) = line.split_at(line.len() - 1);
-            h.app.panes.get_mut(&pane).unwrap().send(answer);
+            h.app.model.panes.get_mut(&pane).unwrap().send(answer);
             h.wait_for(0.5, |_| false);
-            h.app.panes.get_mut(&pane).unwrap().send(enter);
+            h.app.model.panes.get_mut(&pane).unwrap().send(enter);
             // Its answer was on the screen as Enter went: a menu's question
             // (asked with a colon, so no prompt was taken for one before).
             if name == "menuasks" {
-                assert!(h.app.panes[&pane].menu_seen, "{name}: the answer echoed tells a menu");
+                assert!(h.app.model.panes[&pane].menu_seen, "{name}: the answer echoed tells a menu");
             }
         }
-        assert!(h.wait_for(10.0, |h| h.app.panes[&pane].exited), "{name}: it ended");
+        assert!(h.wait_for(10.0, |h| h.app.model.panes[&pane].exited), "{name}: it ended");
         std::thread::sleep(std::time::Duration::from_millis(900));
         h.frames(5);
-        assert!(h.app.panes[&pane].exited, "{name}: not started again");
+        assert!(h.app.model.panes[&pane].exited, "{name}: not started again");
         // (Failed once in a loaded run, not again in 8 under load: what the
         // terminal showed tells whether the stand-in itself failed.)
         assert_eq!(
             h.app.profile(name).remote_shell(),
             crate::host::RemoteShell::Posix,
             "{name}: the host is as it was; it showed {:?}",
-            h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1)
+            h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1)
         );
     }
 }
@@ -5190,12 +5272,12 @@ fn copy_mode_at_the_bottom_while_the_pane_shrinks() {
     // To the last row of the screen: blank, below the terminal's cursor.
     h.key(egui::Key::G, egui::Modifiers::SHIFT);
     h.frames(2);
-    let last = h.app.panes[&pane].term.end_line() - 1;
-    assert_eq!(h.app.panes[&pane].copy.map(|c| c.cur.0), Some(last), "on the last row");
+    let last = h.app.model.panes[&pane].term.end_line() - 1;
+    assert_eq!(h.app.model.panes[&pane].copy.map(|c| c.cur.0), Some(last), "on the last row");
     for height in [700.0, 500.0, 360.0] {
         h.size = egui::vec2(1200.0, height);
         h.frames(2);
-        let p = &h.app.panes[&pane];
+        let p = &h.app.model.panes[&pane];
         assert!(p.scroll < 1000, "height {height}: scroll {}", p.scroll);
         assert!(!h.texts.iter().any(|(t, _)| t.contains("lines below") && t.len() > 30), "height {height}: a scroll out of range");
     }
@@ -5230,8 +5312,8 @@ fn the_first_line_shows_in_every_layout() {
                 h.frames(3);
             }
             let mut ids: Vec<usize> = Vec::new();
-            h.app.tabs[h.app.active_tab].root.leaves(&mut ids);
-            let tops: Vec<f32> = ids.iter().filter_map(|id| h.app.panes.get(id)).map(|p| p.text_top).collect();
+            h.app.win.tabs[h.app.win.active_tab].root.leaves(&mut ids);
+            let tops: Vec<f32> = ids.iter().filter_map(|id| h.app.model.panes.get(id)).map(|p| p.text_top).collect();
             let firsts: Vec<egui::Rect> = h.texts.iter().filter(|(t, _)| t.contains(FIRST)).map(|(_, r)| *r).collect();
             assert_eq!(firsts.len(), tops.len(), "{when} ({pass}): the first line in each of the {} panes: {}", tops.len(), h.save_shot("first-line-layout").display());
             for r in &firsts {
@@ -5248,23 +5330,23 @@ fn the_first_line_shows_in_every_layout() {
             assert_eq!(h.ctx.pixels_per_point(), scale, "drawn at that scale");
             h.app.new_tab(name, None);
             let pane = h.app.active_pane_id().unwrap();
-            assert!(h.wait_for(30.0, |h| h.shows(FIRST) && (stay || h.app.panes[&pane].exited)), "{name}: started");
+            assert!(h.wait_for(30.0, |h| h.shows(FIRST) && (stay || h.app.model.panes[&pane].exited)), "{name}: started");
             let at = |what: &str| format!("{name}, scale {scale}: {what}");
             check(&mut h, &at("as opened"));
             h.command("side_panel");
             check(&mut h, &at("side panel off"));
             h.command("side_panel");
             check(&mut h, &at("side panel on"));
-            let size = h.app.settings.font_size;
+            let size = h.app.model.settings.font_size;
             for f in [size + 3.0, size - 2.0, size] {
-                h.app.settings.font_size = f;
+                h.app.model.settings.font_size = f;
                 check(&mut h, &at(&format!("font {f}")));
             }
             h.command("split_right");
-            assert!(h.wait_for(30.0, |h| h.texts.iter().filter(|(t, _)| t.contains(FIRST)).count() == 2 && (stay || h.app.panes.values().all(|p| p.exited))), "{}", at("split right"));
+            assert!(h.wait_for(30.0, |h| h.texts.iter().filter(|(t, _)| t.contains(FIRST)).count() == 2 && (stay || h.app.model.panes.values().all(|p| p.exited))), "{}", at("split right"));
             check(&mut h, &at("split right"));
             h.command("split_down");
-            assert!(h.wait_for(30.0, |h| h.texts.iter().filter(|(t, _)| t.contains(FIRST)).count() == 3 && (stay || h.app.panes.values().all(|p| p.exited))), "{}", at("split down"));
+            assert!(h.wait_for(30.0, |h| h.texts.iter().filter(|(t, _)| t.contains(FIRST)).count() == 3 && (stay || h.app.model.panes.values().all(|p| p.exited))), "{}", at("split down"));
             check(&mut h, &at("split down"));
             h.command("focus_mode");
             check(&mut h, &at("focus mode"));
@@ -5300,10 +5382,10 @@ fn a_windows_hosts_refusal_ended_with_0_still_moves_on() {
         h.app.new_tab("conwin", None);
         let pane = h.app.active_pane_id().unwrap();
         assert!(
-            h.wait_for(90.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.shell_pid.is_some() && p.seen.1)),
+            h.wait_for(90.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.shell_pid.is_some() && p.seen.1)),
             "{words}: PowerShell, after the refusal: {:?} {:?}",
             h.app.profile("conwin").remote_shell(),
-            h.app.panes.get(&pane).map(|p| p.term.lines_text(p.term.first_line(), p.term.end_line() + 1))
+            h.app.model.panes.get(&pane).map(|p| p.term.lines_text(p.term.first_line(), p.term.end_line() + 1))
         );
         assert_eq!(h.app.profile("conwin").remote_shell(), crate::host::RemoteShell::Windows, "{words}: found and kept");
         // weft's own run there with something left on the line: emptied
@@ -5311,9 +5393,9 @@ fn a_windows_hosts_refusal_ended_with_0_still_moves_on() {
         // PSReadLine; Ctrl-U does nothing there). Esc and its wait are what
         // is tried here: weft's key is in a_run_empties_the_line_in_*.
         if i == 0 {
-            assert!(h.wait_for(30.0, |h| h.app.panes[&pane].term.at_prompt() && h.app.panes[&pane].clear_key), "at PowerShell's prompt, weft's key bound");
-            h.app.panes.get_mut(&pane).unwrap().clear_key = false;
-            h.app.panes.get_mut(&pane).unwrap().send(b"junk");
+            assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].term.at_prompt() && h.app.model.panes[&pane].clear_key), "at PowerShell's prompt, weft's key bound");
+            h.app.model.panes.get_mut(&pane).unwrap().clear_key = false;
+            h.app.model.panes.get_mut(&pane).unwrap().send(b"junk");
             h.wait_for(1.0, |_| false);
             h.app.run_in_pane(pane, "echo weft-ran-remote");
             // A second run before the first's command went (it waits after
@@ -5322,29 +5404,29 @@ fn a_windows_hosts_refusal_ended_with_0_still_moves_on() {
             h.frames(2);
             assert!(h.shows("pane is busy"), "the second run refused");
             assert!(
-                h.wait_for(30.0, |h| h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1).lines().any(|l| l.trim() == "weft-ran-remote")),
+                h.wait_for(30.0, |h| h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1).lines().any(|l| l.trim() == "weft-ran-remote")),
                 "the line emptied first: {:?}",
-                h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1)
+                h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1)
             );
-            assert!(!h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1).contains("weft-lost"), "the refused one did not run");
+            assert!(!h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1).contains("weft-lost"), "the refused one did not run");
             // A key typed while a run's command waits: after the command,
             // not before it.
-            assert!(h.wait_for(30.0, |h| h.app.panes[&pane].term.at_prompt()), "at the prompt again");
+            assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].term.at_prompt()), "at the prompt again");
             h.app.run_in_pane(pane, "echo weft-third");
-            h.app.panes.get_mut(&pane).unwrap().send(b"x");
+            h.app.model.panes.get_mut(&pane).unwrap().send(b"x");
             assert!(
-                h.wait_for(30.0, |h| h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1).lines().any(|l| l.trim() == "weft-third")),
+                h.wait_for(30.0, |h| h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1).lines().any(|l| l.trim() == "weft-third")),
                 "the command whole, the key after it: {:?}",
-                h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1)
+                h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1)
             );
             // Ctrl-C while a run's command waits: it does not run.
-            h.app.panes.get_mut(&pane).unwrap().send(b"\x1b");
-            assert!(h.wait_for(30.0, |h| h.app.panes[&pane].term.at_prompt()), "at the prompt again");
+            h.app.model.panes.get_mut(&pane).unwrap().send(b"\x1b");
+            assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].term.at_prompt()), "at the prompt again");
             h.app.run_in_pane(pane, "echo weft-cancelled");
-            h.app.panes.get_mut(&pane).unwrap().send(b"\x03");
+            h.app.model.panes.get_mut(&pane).unwrap().send(b"\x03");
             h.wait_for(2.0, |_| false);
             assert!(
-                !h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1).lines().any(|l| l.trim() == "weft-cancelled"),
+                !h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1).lines().any(|l| l.trim() == "weft-cancelled"),
                 "cancelled with Ctrl-C"
             );
         }
@@ -5372,10 +5454,10 @@ fn a_windows_hosts_refusal_after_a_password_and_a_code_still_moves_on() {
     for (asked, answer) in [("fingerprint", &b"yes\r"[..]), ("Password:", b"wrong\r"), ("please try again", b"secret\r"), ("Verification code:", b"123456\r")] {
         assert!(h.wait_for(30.0, |h| h.shows(asked)), "asked: {asked}");
         h.wait_for(0.5, |_| false);
-        h.app.panes.get_mut(&pane).unwrap().send(answer);
+        h.app.model.panes.get_mut(&pane).unwrap().send(answer);
     }
     assert!(
-        h.wait_for(90.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.shell_pid.is_some() && p.seen.1)),
+        h.wait_for(90.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.shell_pid.is_some() && p.seen.1)),
         "PowerShell, after the refusal: {:?}",
         h.app.profile("otpwin").remote_shell()
     );
@@ -5406,21 +5488,21 @@ fn a_windows_host_gets_powershell_and_the_agent() {
     let sh = json!([bash, "-c", "export PATH=/usr/bin:/bin; eval \"$1\"", "x"]);
     let was_win = json!({"name": "waswin", "kind": "custom", "pty": sh, "agent": sh, "shell": "windows"});
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}, win, py("odd", odd), py("down", unreachable), was_win], "remote_python": [crate::testkit::py()], "sidebar": true, "follow_cwd": false}));
-    let shows = |h: &Harness, id: usize, what: &str| h.app.panes.get(&id).is_some_and(|p| {
+    let shows = |h: &Harness, id: usize, what: &str| h.app.model.panes.get(&id).is_some_and(|p| {
         let t = &p.term;
         t.lines_text(t.first_line(), t.end_line() + 1).contains(what)
     });
-    let status = |h: &Harness, host: &str| h.app.conns.get(host).map(|c| c.status.clone());
+    let status = |h: &Harness, host: &str| h.app.model.conns.get(host).map(|c| c.status.clone());
     h.app.new_tab("win", None);
     let pane = h.app.active_pane_id().unwrap();
     // PowerShell, with weft's integration: it said it started, its prompt
     // was marked.
-    assert!(h.wait_for(90.0, |h| h.app.panes[&pane].shell_pid.is_some() && h.app.panes[&pane].seen.1), "PowerShell with weft's integration");
+    assert!(h.wait_for(90.0, |h| h.app.model.panes[&pane].shell_pid.is_some() && h.app.model.panes[&pane].seen.1), "PowerShell with weft's integration");
     assert_eq!(h.app.profile("win").remote_shell(), crate::host::RemoteShell::Windows, "found and kept");
-    assert!(std::fs::read_to_string(h.app.data.path("settings.json")).unwrap().contains("\"shell\": \"windows\""));
-    h.app.panes.get_mut(&pane).unwrap().send(b"Write-Output ('hi-' + (40 + 2))\r");
+    assert!(std::fs::read_to_string(h.app.model.data.path("settings.json")).unwrap().contains("\"shell\": \"windows\""));
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"Write-Output ('hi-' + (40 + 2))\r");
     assert!(h.wait_for(30.0, |h| shows(h, pane, "hi-42")), "a command runs");
-    assert!(h.wait_for(10.0, |h| h.app.panes[&pane].term.cwd.as_deref().is_some_and(|c| c.contains(':'))), "its folder, followed: {:?}", h.app.panes[&pane].term.cwd);
+    assert!(h.wait_for(10.0, |h| h.app.model.panes[&pane].term.cwd.as_deref().is_some_and(|c| c.contains(':'))), "its folder, followed: {:?}", h.app.model.panes[&pane].term.cwd);
     // The agent: Python by the list; Files lists a folder.
     assert!(h.wait_for(90.0, |h| matches!(status(h, "win"), Some(crate::host::ConnStatus::Ready))), "the agent: {:?}", status(&h, "win"));
     let dir = h.dir.join("listed");
@@ -5434,7 +5516,7 @@ fn a_windows_host_gets_powershell_and_the_agent() {
     std::fs::create_dir_all(dir.join("inside")).unwrap();
     std::fs::write(dir.join("inside").join("deeper.txt"), "x").unwrap();
     h.app.open_file("win", &dir.join("inside").display().to_string().replace('\\', "/"), 1);
-    assert!(h.wait_for(30.0, |h| h.shows("deeper.txt") && !h.app.editor.files.iter().any(|f| f.host == "win")), "the folder in Files: {:?}", h.app.editor.files.iter().map(|f| (f.path.clone(), f.error.clone())).collect::<Vec<_>>());
+    assert!(h.wait_for(30.0, |h| h.shows("deeper.txt") && !h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.host == "win")), "the folder in Files: {:?}", h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).map(|f| (f.path.clone(), f.error.clone())).collect::<Vec<_>>());
     // No Python on the list: said as on any host, with Windows' check.
     h.app.set_remote_python(vec!["no-such-python".into()]);
     h.app.reconnect("win");
@@ -5444,13 +5526,13 @@ fn a_windows_host_gets_powershell_and_the_agent() {
     h.app.set_remote_python(vec![crate::testkit::py().into()]);
     // After a restart: PowerShell at once (weft's POSIX command not tried).
     h.restart();
-    let again = h.app.panes.iter().find(|(_, p)| p.host == "win").map(|(id, _)| *id).expect("the session's tab");
-    assert!(h.wait_for(90.0, |h| h.app.panes[&again].seen.1), "PowerShell at once");
+    let again = h.app.model.panes.iter().find(|(_, p)| p.host == "win").map(|(id, _)| *id).expect("the session's tab");
+    assert!(h.wait_for(90.0, |h| h.app.model.panes[&again].seen.1), "PowerShell at once");
     assert!(!shows(&h, again, "is not recognized"), "weft's POSIX command was not sent");
     // A shell weft does not know: after both tries, a plain ssh; said so.
     h.app.new_tab("odd", None);
     let odd_pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(90.0, |h| shows(h, odd_pane, "odd>") && !h.app.panes[&odd_pane].exited), "a plain session at last");
+    assert!(h.wait_for(90.0, |h| shows(h, odd_pane, "odd>") && !h.app.model.panes[&odd_pane].exited), "a plain session at last");
     assert_eq!(h.app.profile("odd").remote_shell(), crate::host::RemoteShell::Other);
     assert!(h.wait_for(30.0, |h| matches!(status(h, "odd"), Some(crate::host::ConnStatus::Failed(e)) if e == crate::host::UNSUPPORTED_SHELL)), "{:?}", status(&h, "odd"));
     // Kept as Windows, but POSIX now: PowerShell fails, POSIX is tried
@@ -5458,26 +5540,26 @@ fn a_windows_host_gets_powershell_and_the_agent() {
     if std::path::Path::new(bash).is_file() {
         h.app.new_tab("waswin", None);
         let ww = h.app.active_pane_id().unwrap();
-        assert!(h.wait_for(90.0, |h| h.app.panes[&ww].started_as == crate::host::RemoteShell::Posix && h.app.panes[&ww].seen.1 && !h.app.panes[&ww].exited), "POSIX, its prompt");
+        assert!(h.wait_for(90.0, |h| h.app.model.panes[&ww].started_as == crate::host::RemoteShell::Posix && h.app.model.panes[&ww].seen.1 && !h.app.model.panes[&ww].exited), "POSIX, its prompt");
         assert_eq!(h.app.profile("waswin").remote_shell(), crate::host::RemoteShell::Posix, "found and kept");
         h.app.close_pane(ww);
     }
     // Two terminals of a host failing together: the second (started for
     // the shell already given up on) starts again for the one tried now,
     // not taken as that one failing.
-    h.app.settings.profiles.iter_mut().filter(|p| p.name == "win").for_each(|p| p.set_remote_shell(crate::host::RemoteShell::Posix));
-    h.app.shells_tried.remove("win");
-    h.app.conns.remove("win");
+    h.app.model.settings.profiles.iter_mut().filter(|p| p.name == "win").for_each(|p| p.set_remote_shell(crate::host::RemoteShell::Posix));
+    h.app.model.shells_tried.remove("win");
+    h.app.model.conns.remove("win");
     let w1 = h.app.spawn_pane("win", None);
     let w2 = h.app.spawn_pane("win", None);
-    assert!(h.wait_for(90.0, |h| [w1, w2].iter().all(|id| h.app.panes[id].seen.1)), "both PowerShell");
+    assert!(h.wait_for(90.0, |h| [w1, w2].iter().all(|id| h.app.model.panes[id].seen.1)), "both PowerShell");
     assert_eq!(h.app.profile("win").remote_shell(), crate::host::RemoteShell::Windows);
     h.app.close_pane(w1);
     h.app.close_pane(w2);
     // ssh's own failure: left as it is.
     h.app.new_tab("down", None);
     let down = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(60.0, |h| h.app.panes[&down].exited), "it ended");
+    assert!(h.wait_for(60.0, |h| h.app.model.panes[&down].exited), "it ended");
     h.frames(5);
     assert_eq!(h.app.profile("down").remote_shell(), crate::host::RemoteShell::Posix, "255 is ssh's own failure");
     // (Its last words may be read after its end is seen.)
@@ -5485,10 +5567,10 @@ fn a_windows_host_gets_powershell_and_the_agent() {
     // The next run: one kept as unsupported is tried again as it opens
     // (it may have a shell weft supports now); still none: plain again.
     h.restart();
-    let odd_again = h.app.panes.iter().find(|(_, p)| p.host == "odd").map(|(id, _)| *id).expect("the session's tab");
-    assert!(h.wait_for(90.0, |h| h.app.profile("odd").remote_shell() == crate::host::RemoteShell::Other && h.app.panes.get(&odd_again).is_some_and(|p| p.started_as == crate::host::RemoteShell::Other)), "tried again, plain at last");
+    let odd_again = h.app.model.panes.iter().find(|(_, p)| p.host == "odd").map(|(id, _)| *id).expect("the session's tab");
+    assert!(h.wait_for(90.0, |h| h.app.profile("odd").remote_shell() == crate::host::RemoteShell::Other && h.app.model.panes.get(&odd_again).is_some_and(|p| p.started_as == crate::host::RemoteShell::Other)), "tried again, plain at last");
     assert!(h.wait_for(30.0, |h| shows(h, odd_again, "odd>")), "a plain session");
-    let log = std::fs::read_dir(h.app.data.path("logs")).unwrap().filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok()).collect::<String>();
+    let log = std::fs::read_dir(h.app.model.data.path("logs")).unwrap().filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok()).collect::<String>();
     assert!(log.contains("[odd]: kept as a shell weft does not support; trying a POSIX sh and Windows' PowerShell again"), "said in the log");
 }
 
@@ -5502,48 +5584,48 @@ fn the_shells_window_saves_only_what_was_changed_in_it() {
     let ssh = json!({"name": "srv", "kind": "ssh", "target": "srv.example"});
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}, {"name": "mine", "kind": "local"}, ssh]}));
     h.app.open_shells_window();
-    let mut w = h.app.shells_window.clone().unwrap();
-    let elsewhere = if h.app.settings.local_shell == LocalShell::Cmd { LocalShell::Auto } else { LocalShell::Cmd };
-    h.app.settings.local_shell = elsewhere;
-    h.app.settings.unix_shell = "/bin/zsh".into();
+    let mut w = h.app.model.shells_window.clone().unwrap();
+    let elsewhere = if h.app.model.settings.local_shell == LocalShell::Cmd { LocalShell::Auto } else { LocalShell::Cmd };
+    h.app.model.settings.local_shell = elsewhere;
+    h.app.model.settings.unix_shell = "/bin/zsh".into();
     w.host = Some("srv".into());
     w.remote = "fish".into();
     h.app.save_shells(&mut w);
-    assert_eq!(h.app.settings.local_shell, elsewhere, "the local shell set elsewhere stays");
-    assert_eq!(h.app.settings.unix_shell, "/bin/zsh");
-    assert_eq!(h.app.settings.remote_shells.get("srv").map(String::as_str), Some("fish"));
+    assert_eq!(h.app.model.settings.local_shell, elsewhere, "the local shell set elsewhere stays");
+    assert_eq!(h.app.model.settings.unix_shell, "/bin/zsh");
+    assert_eq!(h.app.model.settings.remote_shells.get("srv").map(String::as_str), Some("fish"));
     // A new local choice: tried again for each local profile.
-    h.app.shell_choice_off.insert("mine".into());
+    h.app.model.shell_choice_off.insert("mine".into());
     h.app.open_shells_window();
-    let mut w = h.app.shells_window.clone().unwrap();
+    let mut w = h.app.model.shells_window.clone().unwrap();
     w.host = None;
     w.unix = "/bin/ksh".into();
     h.app.save_shells(&mut w);
-    assert_eq!(h.app.settings.unix_shell, "/bin/ksh");
-    assert!(!h.app.shell_choice_off.contains("mine"), "tried again for \"mine\" too");
+    assert_eq!(h.app.model.settings.unix_shell, "/bin/ksh");
+    assert!(!h.app.model.shell_choice_off.contains("mine"), "tried again for \"mine\" too");
     // Saved, then changed back in the same window and saved again: saved
     // (it was weighed against the values when the window opened).
     w.unix = "/bin/zsh".into();
     h.app.save_shells(&mut w);
-    assert_eq!(h.app.settings.unix_shell, "/bin/zsh", "the change back is saved");
+    assert_eq!(h.app.model.settings.unix_shell, "/bin/zsh", "the change back is saved");
     // Set elsewhere (the palette) while the window is open, then a Save of
     // a remote choice: kept, shown, and kept by a second Save too.
-    h.app.settings.unix_shell = "/bin/dash".into();
+    h.app.model.settings.unix_shell = "/bin/dash".into();
     w.remote = "/bin/ksh".into();
     h.app.save_shells(&mut w);
-    assert_eq!((h.app.settings.unix_shell.as_str(), w.unix.as_str()), ("/bin/dash", "/bin/dash"), "kept and shown");
+    assert_eq!((h.app.model.settings.unix_shell.as_str(), w.unix.as_str()), ("/bin/dash", "/bin/dash"), "kept and shown");
     h.app.save_shells(&mut w);
-    assert_eq!(h.app.settings.unix_shell, "/bin/dash", "a second Save keeps it");
+    assert_eq!(h.app.model.settings.unix_shell, "/bin/dash", "a second Save keeps it");
     // A window opened on a remote host, its local choice changed: tried
     // again for every local profile too.
-    h.app.shell_choice_off.insert("mine".into());
+    h.app.model.shell_choice_off.insert("mine".into());
     h.app.open_shells_window();
-    let mut w = h.app.shells_window.clone().unwrap();
+    let mut w = h.app.model.shells_window.clone().unwrap();
     w.host = Some("srv".into());
     w.unix = "/bin/mksh".into();
     h.app.save_shells(&mut w);
-    assert_eq!(h.app.settings.unix_shell, "/bin/mksh");
-    assert!(!h.app.shell_choice_off.contains("mine"), "a local change from a remote host's window");
+    assert_eq!(h.app.model.settings.unix_shell, "/bin/mksh");
+    assert!(!h.app.model.shell_choice_off.contains("mine"), "a local change from a remote host's window");
 }
 
 /// A chosen shell named bash that does not start (a wrong binary, say):
@@ -5570,9 +5652,9 @@ fn a_chosen_bash_that_does_not_start_falls_back() {
     h.app.save_shells(&mut crate::app::ShellsWindow { host: Some("lo".into()), remote: bad.display().to_string().replace('\\', "/"), ..Default::default() });
     h.app.new_tab("lo", None);
     let pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(90.0, |h| h.app.shell_choice_off.contains("lo")), "the chosen bash did not start, and that is told");
+    assert!(h.wait_for(90.0, |h| h.app.model.shell_choice_off.contains("lo")), "the chosen bash did not start, and that is told");
     assert!(
-        h.wait_for(90.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.term.integrated && p.started_shell.is_none() && !p.exited)),
+        h.wait_for(90.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.term.integrated && p.started_shell.is_none() && !p.exited)),
         "its login shell instead"
     );
 }
@@ -5595,16 +5677,16 @@ fn wls_and_wtable_need_no_python_in_the_shell() {
     std::fs::write(dir.join(".hidden"), "x").unwrap();
     h.app.new_tab("lo", None);
     let pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(60.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.term.at_prompt() && p.term.integrated)), "bash with weft's integration");
+    assert!(h.wait_for(60.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.term.at_prompt() && p.term.integrated)), "bash with weft's integration");
     let cd = format!("cd '{}' && wls . && printf 'NAME  SIZE NOTE\\nalpha 1 first one\\nbeta  22 second\\n' | wtable\r", dir.display().to_string().replace(std::path::MAIN_SEPARATOR, "/"));
-    h.app.panes.get_mut(&pane).unwrap().send(cd.as_bytes());
-    let files = |h: &Harness| h.app.panes[&pane].widgets.iter().find_map(|w| match &w.kind {
+    h.app.model.panes.get_mut(&pane).unwrap().send(cd.as_bytes());
+    let files = |h: &Harness| h.app.model.panes[&pane].widgets.iter().find_map(|w| match &w.kind {
         crate::app::WidgetKind::Files { entries, .. } if !entries.is_empty() => Some(entries.iter().map(|e| (e.name.clone(), e.size)).collect::<Vec<_>>()),
         _ => None,
     });
-    assert!(h.wait_for(60.0, |h| files(h).is_some()), "the folder listed by the agent: {:?}", h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1));
+    assert!(h.wait_for(60.0, |h| files(h).is_some()), "the folder listed by the agent: {:?}", h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1));
     assert_eq!(files(&h).unwrap(), [("inner/".to_string(), 0), ("zeta.txt".to_string(), 5)], "a folder first, no dotfile");
-    let table = |h: &Harness| h.app.panes[&pane].widgets.iter().find_map(|w| match &w.kind {
+    let table = |h: &Harness| h.app.model.panes[&pane].widgets.iter().find_map(|w| match &w.kind {
         crate::app::WidgetKind::Table { columns, data } => Some((columns.clone(), data.clone(), w.rows)),
         _ => None,
     });
@@ -5614,7 +5696,7 @@ fn wls_and_wtable_need_no_python_in_the_shell() {
     assert_eq!(data, [vec!["alpha", "1", "first one"], vec!["beta", "22", "second"]]);
     assert_eq!(rows, 3, "its rows are the lines printed");
     // The Files widget covers ls' lines: its header and one a name.
-    let w = h.app.panes[&pane].widgets.iter().find(|w| matches!(w.kind, crate::app::WidgetKind::Files { .. })).unwrap();
+    let w = h.app.model.panes[&pane].widgets.iter().find(|w| matches!(w.kind, crate::app::WidgetKind::Files { .. })).unwrap();
     assert_eq!(w.rows, 3, "ls -l: total and two names");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5631,19 +5713,19 @@ fn a_run_empties_the_line_in_any_editing_mode() {
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}, lo], "sidebar": false, "follow_cwd": false}));
     h.app.new_tab("lo", None);
     let pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(60.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.term.at_prompt() && p.clear_key)), "bash, its key bound");
-    let shows = |h: &Harness, what: &str| h.app.panes.get(&pane).is_some_and(|p| p.term.lines_text(p.term.first_line(), p.term.end_line() + 1).contains(what));
-    h.app.panes.get_mut(&pane).unwrap().send(b"set -o vi; echo vi-$((1+1))\r");
-    assert!(h.wait_for(30.0, |h| shows(h, "vi-2") && h.app.panes[&pane].term.at_prompt()), "vi mode");
-    h.app.panes.get_mut(&pane).unwrap().send(b"junk words");
+    assert!(h.wait_for(60.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.term.at_prompt() && p.clear_key)), "bash, its key bound");
+    let shows = |h: &Harness, what: &str| h.app.model.panes.get(&pane).is_some_and(|p| p.term.lines_text(p.term.first_line(), p.term.end_line() + 1).contains(what));
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"set -o vi; echo vi-$((1+1))\r");
+    assert!(h.wait_for(30.0, |h| shows(h, "vi-2") && h.app.model.panes[&pane].term.at_prompt()), "vi mode");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"junk words");
     h.frames(3);
     std::thread::sleep(std::time::Duration::from_millis(300));
     // Into vi's command mode.
-    h.app.panes.get_mut(&pane).unwrap().send(b"\x1b");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"\x1b");
     std::thread::sleep(std::time::Duration::from_millis(600));
     h.frames(3);
     h.app.run_in_pane(pane, "echo weft-$((6*7))");
-    assert!(h.wait_for(30.0, |h| shows(h, "weft-42") && h.app.panes[&pane].term.at_prompt()), "it ran: {:?}", h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1));
+    assert!(h.wait_for(30.0, |h| shows(h, "weft-42") && h.app.model.panes[&pane].term.at_prompt()), "it ran: {:?}", h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1));
     assert!(!shows(&h, "junk words"), "what was typed is gone");
     assert!(!shows(&h, "command not found"), "nothing else ran");
 }
@@ -5656,13 +5738,13 @@ fn a_run_empties_the_line_in_powershells_emacs_mode() {
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": false, "follow_cwd": false}));
     h.app.new_tab("local", None);
     let pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(90.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.term.at_prompt() && p.clear_key)), "PowerShell, its key bound");
-    let text = |h: &Harness| h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1);
+    assert!(h.wait_for(90.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.term.at_prompt() && p.clear_key)), "PowerShell, its key bound");
+    let text = |h: &Harness| h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1);
     // After the integration (it binds its keys again at each prompt: a
     // change of mode puts back that mode's own only).
-    h.app.panes.get_mut(&pane).unwrap().send(b"Set-PSReadLineOption -EditMode Emacs; 'mode-' + 'set'\r");
-    assert!(h.wait_for(60.0, |h| text(h).lines().any(|l| l.trim() == "mode-set") && h.app.panes[&pane].term.at_prompt()), "Emacs mode: {:?}", text(&h));
-    h.app.panes.get_mut(&pane).unwrap().send(b"junk words");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"Set-PSReadLineOption -EditMode Emacs; 'mode-' + 'set'\r");
+    assert!(h.wait_for(60.0, |h| text(h).lines().any(|l| l.trim() == "mode-set") && h.app.model.panes[&pane].term.at_prompt()), "Emacs mode: {:?}", text(&h));
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"junk words");
     h.wait_for(1.0, |_| false);
     h.app.run_in_pane(pane, "'weft-' + 42");
     assert!(h.wait_for(60.0, |h| text(h).lines().any(|l| l.trim() == "weft-42")), "it ran alone: {:?}", text(&h));
@@ -5684,31 +5766,31 @@ fn a_run_on_a_dash_host_is_a_block() {
     h.app.save_shells(&mut crate::app::ShellsWindow { host: Some("lo".into()), remote: dash.into(), ..Default::default() });
     h.app.new_tab("lo", None);
     let pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(60.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.seen.1 && p.term.at_prompt())), "dash, at its prompt");
-    let done = |h: &Harness| h.app.panes[&pane].term.blocks.iter().filter(|b| b.state() == weft_core::term::BlockState::Done).count();
+    assert!(h.wait_for(60.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.seen.1 && p.term.at_prompt())), "dash, at its prompt");
+    let done = |h: &Harness| h.app.model.panes[&pane].term.blocks.iter().filter(|b| b.state() == weft_core::term::BlockState::Done).count();
     let before = done(&h);
     h.app.run_in_pane(pane, "echo weft-ran");
     // Its block has the run's text (dash tells none of a command).
-    assert!(h.wait_for(30.0, |h| h.app.panes[&pane].term.blocks.iter().any(|b| b.state() == weft_core::term::BlockState::Done && b.command == "echo weft-ran")), "the run's own text: {:?}", h.app.panes[&pane].term.blocks.iter().map(|b| b.command.clone()).collect::<Vec<_>>());
-    assert!(h.wait_for(30.0, |h| done(h) > before), "a block: {:?}", h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1));
+    assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].term.blocks.iter().any(|b| b.state() == weft_core::term::BlockState::Done && b.command == "echo weft-ran")), "the run's own text: {:?}", h.app.model.panes[&pane].term.blocks.iter().map(|b| b.command.clone()).collect::<Vec<_>>());
+    assert!(h.wait_for(30.0, |h| done(h) > before), "a block: {:?}", h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1));
     // While a command runs (its start told by nothing but the Enter): not
     // at the prompt (a cd here or a run went into what ran), and a running
     // command for the close check.
-    assert!(h.wait_for(30.0, |h| h.app.panes[&pane].term.at_prompt()), "at its prompt after echo");
+    assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].term.at_prompt()), "at its prompt after echo");
     // A block of dash's has no command text: its rerun sends nothing (an
     // empty line went).
-    let sent = h.app.panes[&pane].lines_sent;
+    let sent = h.app.model.panes[&pane].lines_sent;
     h.app.run_in_pane(pane, "");
-    assert_eq!(h.app.panes[&pane].lines_sent, sent, "nothing sent for no command");
+    assert_eq!(h.app.model.panes[&pane].lines_sent, sent, "nothing sent for no command");
     h.app.run_in_pane(pane, "sleep 3");
     h.frames(3);
     assert!(!h.shows("pane is busy"), "sleep was sent");
-    assert!(!h.app.panes[&pane].term.at_prompt(), "sleep runs");
+    assert!(!h.app.model.panes[&pane].term.at_prompt(), "sleep runs");
     assert!(h.app.running_in(pane).is_some(), "the close check knows it runs");
     h.app.run_in_pane(pane, "echo too-early");
     h.frames(2);
     assert!(h.shows("pane is busy"), "refused while it runs");
-    assert!(h.wait_for(30.0, |h| h.app.panes[&pane].term.at_prompt()), "its prompt again");
+    assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].term.at_prompt()), "its prompt again");
 }
 
 /// weft's own run on a host whose shell weft has nothing for (a plain ssh,
@@ -5721,7 +5803,7 @@ fn a_run_on_a_plain_host_is_sent() {
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}, plain], "sidebar": false, "follow_cwd": false}));
     h.app.new_tab("plain", None);
     let pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(30.0, |h| h.app.panes[&pane].term.at_prompt()), "at its prompt: {:?}", h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1));
+    assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].term.at_prompt()), "at its prompt: {:?}", h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1));
     h.app.run_in_pane(pane, "echo weft-ran");
     assert!(h.wait_for(30.0, |h| h.shows("ran: echo weft-ran")), "sent");
     assert!(!h.shows("pane is busy"), "not refused");
@@ -5738,10 +5820,10 @@ fn a_custom_way_in_that_fails_is_left_as_it_is() {
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}, host], "sidebar": false, "follow_cwd": false}));
     h.app.new_tab("box", None);
     let pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(30.0, |h| h.app.panes[&pane].exited), "it ended");
+    assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].exited), "it ended");
     std::thread::sleep(std::time::Duration::from_millis(900));
     h.frames(5);
-    assert!(h.app.panes[&pane].exited, "not started again");
+    assert!(h.app.model.panes[&pane].exited, "not started again");
     assert_eq!(h.app.profile("box").remote_shell(), crate::host::RemoteShell::Posix, "the profile as it was");
 }
 
@@ -5766,17 +5848,17 @@ fn cd_here_reaches(h: &mut Harness, pane: usize, here: &str) {
     let dir = h.dir.join("cd here $x (it's)");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.display().to_string().replace('\\', "/");
-    assert!(h.wait_for(90.0, |h| h.app.panes[&pane].term.at_prompt()), "at its prompt");
+    assert!(h.wait_for(90.0, |h| h.app.model.panes[&pane].term.at_prompt()), "at its prompt");
     let cd = h.app.cd_in(pane, &path);
     h.app.run_in_pane(pane, &cd);
     // The cd's block done and the next prompt there (at the prompt alone
     // was still true before a busy PowerShell marked the cd's start).
-    let cd_done = |h: &Harness| h.app.panes[&pane].term.blocks.iter().any(|b| b.state() == weft_core::term::BlockState::Done && b.command == cd);
-    assert!(h.wait_for(90.0, |h| cd_done(h) && h.app.panes[&pane].term.at_prompt()), "after the cd");
+    let cd_done = |h: &Harness| h.app.model.panes[&pane].term.blocks.iter().any(|b| b.state() == weft_core::term::BlockState::Done && b.command == cd);
+    assert!(h.wait_for(90.0, |h| cd_done(h) && h.app.model.panes[&pane].term.at_prompt()), "after the cd");
     h.wait_for(0.5, |_| false);
-    let sent = h.app.panes[&pane].lines_sent;
+    let sent = h.app.model.panes[&pane].lines_sent;
     h.app.run_in_pane(pane, here);
-    let how = format!("sent {} (was {sent}), blocks {:?}, toasts {:?}", h.app.panes[&pane].lines_sent, h.app.panes[&pane].term.blocks.iter().rev().take(3).map(|b| (b.state(), b.command.clone())).collect::<Vec<_>>(), h.app.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>());
+    let how = format!("sent {} (was {sent}), blocks {:?}, toasts {:?}", h.app.model.panes[&pane].lines_sent, h.app.model.panes[&pane].term.blocks.iter().rev().take(3).map(|b| (b.state(), b.command.clone())).collect::<Vec<_>>(), h.app.win.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>());
     // (90 s: Windows PowerShell, among the suite's other terminals, drew
     // half a command and stood for 30 s twice.)
     // A line that is the folder itself, as the shell prints where it is
@@ -5786,9 +5868,9 @@ fn cd_here_reaches(h: &mut Harness, pane: usize, here: &str) {
     let real = std::fs::canonicalize(&dir).unwrap();
     let is_there = |l: &str| std::fs::canonicalize(l.trim()).is_ok_and(|p| p == real);
     assert!(
-        h.wait_for(90.0, |h| h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1).lines().any(is_there)),
+        h.wait_for(90.0, |h| h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1).lines().any(is_there)),
         "{cd}: {:?} ({how})",
-        h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1)
+        h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1)
     );
 }
 
@@ -5800,25 +5882,25 @@ fn a_restarted_terminals_first_commands_are_recorded() {
     let shell = "import sys\nP = '\\x1b]133;A\\x07$ \\x1b]133;B\\x07'\nsys.stdout.write('\\x1b]7777;{\"t\":\"sh\"}\\x07' + P)\nsys.stdout.flush()\nfor line in sys.stdin:\n    c = line.strip()\n    if c == 'exit':\n        sys.exit(0)\n    sys.stdout.write('\\r\\n\\x1b]133;C\\x07out-' + c + '\\r\\n\\x1b]133;D;0\\x07' + P)\n    sys.stdout.flush()\n";
     let host = json!({"name": "marks", "kind": "custom", "pty": [crate::testkit::py(), "-u", "-c", shell], "agent": [crate::testkit::py(), "-c", "0"]});
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}, host], "sidebar": false, "follow_cwd": false}));
-    assert!(h.app.settings.records.commands.on, "commands are recorded");
+    assert!(h.app.model.settings.records.commands.on, "commands are recorded");
     h.app.new_tab("marks", None);
     let pane = h.app.active_pane_id().unwrap();
-    let root = h.app.data.root.clone();
+    let root = h.app.model.data.root.clone();
     let run = |h: &mut Harness, cmd: &str| {
-        assert!(h.wait_for(30.0, |h| h.app.panes[&pane].term.at_prompt()), "at its prompt for {cmd}");
-        h.app.panes.get_mut(&pane).unwrap().send(format!("{cmd}\r").as_bytes());
+        assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].term.at_prompt()), "at its prompt for {cmd}");
+        h.app.model.panes.get_mut(&pane).unwrap().send(format!("{cmd}\r").as_bytes());
         let out = format!("out-{cmd}");
-        assert!(h.wait_for(30.0, |h| h.app.panes[&pane].term.blocks.iter().any(|b| b.state() == weft_core::term::BlockState::Done && b.command == cmd)), "{cmd} ran: {out}");
+        assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].term.blocks.iter().any(|b| b.state() == weft_core::term::BlockState::Done && b.command == cmd)), "{cmd} ran: {out}");
         h.frames(3);
     };
     for cmd in ["first-a", "first-b"] {
         run(&mut h, cmd);
     }
     let before = crate::records::Item::Commands.size(&root);
-    h.app.panes.get_mut(&pane).unwrap().send(b"exit\r");
-    assert!(h.wait_for(30.0, |h| h.app.panes[&pane].exited), "it ended");
-    h.app.actions.push(crate::app::Action::Restart(pane));
-    assert!(h.wait_for(30.0, |h| !h.app.panes[&pane].exited && h.app.panes[&pane].term.at_prompt()), "started again");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"exit\r");
+    assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].exited), "it ended");
+    h.app.win.actions.push(crate::app::Action::Restart(pane));
+    assert!(h.wait_for(30.0, |h| !h.app.model.panes[&pane].exited && h.app.model.panes[&pane].term.at_prompt()), "started again");
     run(&mut h, "again-a");
     assert!(crate::records::Item::Commands.size(&root) > before, "the restarted terminal's first command is recorded");
 }
@@ -5839,10 +5921,10 @@ fn a_records_folder_is_where_the_command_ran() {
         let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}, host], "sidebar": false, "follow_cwd": false}));
         h.app.new_tab(name, None);
         let pane = h.app.active_pane_id().unwrap();
-        let root = h.app.data.root.clone();
+        let root = h.app.model.data.root.clone();
         for (n, (cmd, was)) in [("cd /tmp", "/home/a"), ("cd /var", "/tmp")].into_iter().enumerate() {
-            assert!(h.wait_for(30.0, |h| h.app.panes[&pane].term.at_prompt() && h.app.panes[&pane].term.cwd.as_deref() == Some(was)), "{name}: at its prompt in {was}");
-            h.app.panes.get_mut(&pane).unwrap().send(format!("{cmd}\r").as_bytes());
+            assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].term.at_prompt() && h.app.model.panes[&pane].term.cwd.as_deref() == Some(was)), "{name}: at its prompt in {was}");
+            h.app.model.panes.get_mut(&pane).unwrap().send(format!("{cmd}\r").as_bytes());
             // As in the app: the command's end and the next prompt come
             // before the next frame (a local shell is that quick).
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -5864,7 +5946,7 @@ fn a_terminal_that_started_nu_gets_nus_cd() {
     for (name, cd) in [("nuhost", "cd \"/home/u/it's\""), ("bashhost", r"cd -- '/home/u/it'\''s'")] {
         h.app.new_tab(name, None);
         let pane = h.app.active_pane_id().unwrap();
-        assert!(h.wait_for(30.0, |h| h.app.panes[&pane].shell_pid.is_some()), "{name}: its shell said");
+        assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].shell_pid.is_some()), "{name}: its shell said");
         assert_eq!(h.app.cd_in(pane, "/home/u/it's"), cd, "{name}");
     }
     // Files of one host send nothing to another's terminal (bashhost's is
@@ -5882,12 +5964,12 @@ fn a_run_in_a_local_unix_terminal_keeps_its_first_letter() {
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": false, "follow_cwd": false}));
     h.app.new_tab("local", None);
     let pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(60.0, |h| h.app.panes[&pane].term.integrated && h.app.panes[&pane].term.at_prompt()), "at its prompt");
+    assert!(h.wait_for(60.0, |h| h.app.model.panes[&pane].term.integrated && h.app.model.panes[&pane].term.at_prompt()), "at its prompt");
     // Something left on the line: emptied first.
-    h.app.panes.get_mut(&pane).unwrap().send(b"junk");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"junk");
     h.wait_for(1.0, |_| false);
     h.app.run_in_pane(pane, "echo weft-ran-$((40+2))");
-    assert!(h.wait_for(30.0, |h| h.shows("weft-ran-42")), "ran as it is: {:?}", h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1));    // And "cd here": cd, not PowerShell's Set-Location (typed into bash).
+    assert!(h.wait_for(30.0, |h| h.shows("weft-ran-42")), "ran as it is: {:?}", h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1));    // And "cd here": cd, not PowerShell's Set-Location (typed into bash).
     cd_here_reaches(&mut h, pane, "pwd");
 }
 
@@ -5903,22 +5985,22 @@ fn a_run_in_a_local_windows_terminal_keeps_its_first_letter() {
         let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "local_shell": shell, "sidebar": false, "follow_cwd": false}));
         h.app.new_tab("local", None);
         let pane = h.app.active_pane_id().unwrap();
-        assert!(h.wait_for(60.0, |h| h.app.panes[&pane].term.at_prompt()), "{shell}: at its prompt");
+        assert!(h.wait_for(60.0, |h| h.app.model.panes[&pane].term.at_prompt()), "{shell}: at its prompt");
         // Something left on the line: emptied first.
-        h.app.panes.get_mut(&pane).unwrap().send(b"junk");
+        h.app.model.panes.get_mut(&pane).unwrap().send(b"junk");
         h.wait_for(1.0, |_| false);
         h.app.run_in_pane(pane, cmd);
         assert!(
-            h.wait_for(30.0, |h| h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1).lines().any(|l| l.trim() == out)),
+            h.wait_for(30.0, |h| h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1).lines().any(|l| l.trim() == out)),
             "{shell}: ran as it is: {:?}",
-            h.app.panes[&pane].term.lines_text(h.app.panes[&pane].term.first_line(), h.app.panes[&pane].term.end_line() + 1)
+            h.app.model.panes[&pane].term.lines_text(h.app.model.panes[&pane].term.first_line(), h.app.model.panes[&pane].term.end_line() + 1)
         );
         // Its block has its text (cmd's had none: read off the screen at
         // the Enter, before cmd echoed it), so History and rerun have it.
         assert!(
-            h.wait_for(30.0, |h| h.app.panes[&pane].term.blocks.iter().any(|b| b.state() == weft_core::term::BlockState::Done && b.command == cmd)),
+            h.wait_for(30.0, |h| h.app.model.panes[&pane].term.blocks.iter().any(|b| b.state() == weft_core::term::BlockState::Done && b.command == cmd)),
             "{shell}: the block's command: {:?}",
-            h.app.panes[&pane].term.blocks.iter().map(|b| b.command.clone()).collect::<Vec<_>>()
+            h.app.model.panes[&pane].term.blocks.iter().map(|b| b.command.clone()).collect::<Vec<_>>()
         );
         // And "cd here", in this shell's own words.
         let here = match shell {
@@ -5971,45 +6053,45 @@ fn a_chosen_shell_after_a_password_and_a_code_still_falls_back() {
     let pane = h.app.active_pane_id().unwrap();
     assert!(h.wait_for(30.0, |h| h.shows("Password:")), "asked");
     // Slow: the password typed half a minute after the terminal opened.
-    h.app.panes.get_mut(&pane).unwrap().started_at -= std::time::Duration::from_secs(30);
+    h.app.model.panes.get_mut(&pane).unwrap().started_at -= std::time::Duration::from_secs(30);
     // As a person types: a pause at each question (long enough for it to
     // be guessed a prompt; that is not the shell's).
     h.wait_for(0.8, |_| false);
-    assert!(h.app.panes[&pane].term.prompted() && !h.app.panes[&pane].seen.1, "the question guessed, not taken for the shell's prompt");
-    h.app.panes.get_mut(&pane).unwrap().send(b"secret\r");
+    assert!(h.app.model.panes[&pane].term.prompted() && !h.app.model.panes[&pane].seen.1, "the question guessed, not taken for the shell's prompt");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"secret\r");
     assert!(h.wait_for(30.0, |h| h.shows("Verification code:")), "asked again");
     h.wait_for(0.8, |_| false);
-    h.app.panes.get_mut(&pane).unwrap().send(b"123456\r");
-    assert!(h.wait_for(90.0, |h| h.app.shell_choice_off.contains("lo")), "the chosen shell did not start, and that is told");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"123456\r");
+    assert!(h.wait_for(90.0, |h| h.app.model.shell_choice_off.contains("lo")), "the chosen shell did not start, and that is told");
     // Started again as the login shell: asked again.
     for answer in [&b"secret\r"[..], b"123456\r"] {
-        assert!(h.wait_for(30.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.started_shell.is_none() && p.term.lines_text(p.term.first_line(), p.term.end_line() + 1).trim_end().ends_with(':'))), "asked after the restart");
-        h.app.panes.get_mut(&pane).unwrap().send(answer);
+        assert!(h.wait_for(30.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.started_shell.is_none() && p.term.lines_text(p.term.first_line(), p.term.end_line() + 1).trim_end().ends_with(':'))), "asked after the restart");
+        h.app.model.panes.get_mut(&pane).unwrap().send(answer);
     }
     assert!(
-        h.wait_for(90.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.term.integrated && p.started_shell.is_none() && !p.exited)),
+        h.wait_for(90.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.term.integrated && p.started_shell.is_none() && !p.exited)),
         "its login shell instead"
     );
     // Started, typed into, ended with 3: no fallback.
     h.app.new_tab("used", None);
     let pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(60.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.boot_ran && p.started_shell.is_some())), "weft's command ran");
-    h.app.panes.get_mut(&pane).unwrap().send(b"false\r");
-    assert!(h.wait_for(30.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.exited)), "it ended");
+    assert!(h.wait_for(60.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.boot_ran && p.started_shell.is_some())), "weft's command ran");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"false\r");
+    assert!(h.wait_for(30.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.exited)), "it ended");
     h.wait_for(2.0, |_| false);
-    assert!(!h.app.shell_choice_off.contains("used"), "a shell typed into is the user's");
-    assert!(h.app.panes.get(&pane).is_some_and(|p| p.started_shell.is_some()), "not started again as the login shell");
+    assert!(!h.app.model.shell_choice_off.contains("used"), "a shell typed into is the user's");
+    assert!(h.app.model.panes.get(&pane).is_some_and(|p| p.started_shell.is_some()), "not started again as the login shell");
     // Ended with 255 right after weft's command ran: ssh's own end (the
     // connection lost), not the chosen shell's.
     h.app.new_tab("dropped", None);
     let pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(60.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.exited)), "it ended");
+    assert!(h.wait_for(60.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.exited)), "it ended");
     h.wait_for(2.0, |_| false);
-    assert!(!h.app.shell_choice_off.contains("dropped"), "a lost connection is not the shell's failure");
+    assert!(!h.app.model.shell_choice_off.contains("dropped"), "a lost connection is not the shell's failure");
     // 255 and nothing of a lost connection: a shell killed by a signal as
     // it started (ssh ends with 255 then too): the login shell instead.
     h.app.new_tab("crashed", None);
-    assert!(h.wait_for(60.0, |h| h.app.shell_choice_off.contains("crashed")), "a shell that died as it started is fallen back from");
+    assert!(h.wait_for(60.0, |h| h.app.model.shell_choice_off.contains("crashed")), "a shell that died as it started is fallen back from");
 }
 
 /// A terminal started again (Enter once it has ended) whose host has been
@@ -6026,7 +6108,7 @@ fn a_restarted_terminal_falls_back_from_a_chosen_shell_too() {
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}, lo]}));
     h.app.new_tab("lo", None);
     let pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(90.0, |h| h.app.panes[&pane].term.integrated && h.app.panes[&pane].seen.1), "its login shell, at its prompt");
+    assert!(h.wait_for(90.0, |h| h.app.model.panes[&pane].term.integrated && h.app.model.panes[&pane].seen.1), "its login shell, at its prompt");
     let bad = h.dir.join("badsh");
     std::fs::write(&bad, "#!/bin/sh\nexit 3\n").unwrap();
     #[cfg(unix)]
@@ -6035,12 +6117,12 @@ fn a_restarted_terminal_falls_back_from_a_chosen_shell_too() {
         std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     h.app.save_shells(&mut crate::app::ShellsWindow { host: Some("lo".into()), remote: bad.display().to_string().replace('\\', "/"), ..Default::default() });
-    h.app.panes.get_mut(&pane).unwrap().send(b"exit\r");
-    assert!(h.wait_for(30.0, |h| h.app.panes[&pane].exited), "it ended");
-    h.app.actions.push(crate::app::Action::Restart(pane));
-    assert!(h.wait_for(90.0, |h| h.app.shell_choice_off.contains("lo")), "the chosen shell did not start, and that is told");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"exit\r");
+    assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].exited), "it ended");
+    h.app.win.actions.push(crate::app::Action::Restart(pane));
+    assert!(h.wait_for(90.0, |h| h.app.model.shell_choice_off.contains("lo")), "the chosen shell did not start, and that is told");
     assert!(
-        h.wait_for(90.0, |h| h.app.panes.get(&pane).is_some_and(|p| p.term.integrated && p.started_shell.is_none() && !p.exited)),
+        h.wait_for(90.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.term.integrated && p.started_shell.is_none() && !p.exited)),
         "its login shell instead"
     );
 }
@@ -6059,54 +6141,54 @@ fn shells_say_what_weft_has_for_them_and_can_be_chosen() {
     }
     let lo = json!({"name": "lo", "kind": "custom", "pty": [bash, "-c"], "agent": [crate::testkit::py(), "-c", "0"]});
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}, lo], "remote_shells": {"lo": "dash"}}));
-    let log = |h: &Harness| std::fs::read_dir(h.app.data.path("logs")).unwrap().filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok()).collect::<String>();
-    let shows = |h: &Harness, id: usize, what: &str| h.app.panes.get(&id).is_some_and(|p| {
+    let log = |h: &Harness| std::fs::read_dir(h.app.model.data.path("logs")).unwrap().filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok()).collect::<String>();
+    let shows = |h: &Harness, id: usize, what: &str| h.app.model.panes.get(&id).is_some_and(|p| {
         let t = &p.term;
         t.lines_text(t.first_line(), t.end_line() + 1).contains(what)
     });
-    assert!(!h.app.settings.guess_blocks, "guessed blocks are not shown unless asked for");
+    assert!(!h.app.model.settings.guess_blocks, "guessed blocks are not shown unless asked for");
     // dash, chosen for the host: part of the integration, said once.
     h.app.new_tab("lo", None);
     let pane = h.app.active_pane_id().unwrap();
     // (Shown as it is said: a toast goes after a while.)
     assert!(h.wait_for(90.0, |h| h.shows("dash has part of weft's shell integration")), "said, and shown");
-    assert!(h.wait_for(90.0, |h| h.app.panes[&pane].term.integrated && h.app.panes[&pane].seen.1), "dash, its prompts marked");
-    assert_eq!(h.app.panes[&pane].started_shell.as_deref(), Some("dash"));
+    assert!(h.wait_for(90.0, |h| h.app.model.panes[&pane].term.integrated && h.app.model.panes[&pane].seen.1), "dash, its prompts marked");
+    assert_eq!(h.app.model.panes[&pane].started_shell.as_deref(), Some("dash"));
     assert!(log(&h).contains("[lo] dash has part of weft's shell integration. Not there: the text of a command you type"), "said: {}", log(&h));
-    let at_prompt = |h: &Harness, id: usize| h.app.panes[&id].term.blocks.last().is_some_and(|b| b.state() == crate::term::BlockState::Prompt);
+    let at_prompt = |h: &Harness, id: usize| h.app.model.panes[&id].term.blocks.last().is_some_and(|b| b.state() == crate::term::BlockState::Prompt);
     assert!(h.wait_for(30.0, |h| at_prompt(h, pane)));
-    h.app.panes.get_mut(&pane).unwrap().send(b"echo hi-$((40 + 2))\r");
-    assert!(h.wait_for(60.0, |h| h.app.panes[&pane].term.blocks.iter().any(|b| b.state() == crate::term::BlockState::Done && b.exit == Some(0)) && at_prompt(h, pane)), "a command, its exit code");
-    h.app.panes.get_mut(&pane).unwrap().send(b"(exit 3)\r");
-    assert!(h.wait_for(60.0, |h| h.app.panes[&pane].term.blocks.iter().any(|b| b.exit == Some(3))), "a failing one's");
-    let t = &h.app.panes[&pane].term;
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"echo hi-$((40 + 2))\r");
+    assert!(h.wait_for(60.0, |h| h.app.model.panes[&pane].term.blocks.iter().any(|b| b.state() == crate::term::BlockState::Done && b.exit == Some(0)) && at_prompt(h, pane)), "a command, its exit code");
+    h.app.model.panes.get_mut(&pane).unwrap().send(b"(exit 3)\r");
+    assert!(h.wait_for(60.0, |h| h.app.model.panes[&pane].term.blocks.iter().any(|b| b.exit == Some(3))), "a failing one's");
+    let t = &h.app.model.panes[&pane].term;
     assert!(t.blocks.iter().all(|b| b.command.is_empty() && !b.guessed), "no text of a command is made up");
-    assert!(h.app.history.get("lo").is_none_or(|v| v.is_empty()), "and none kept as history: {:?}", h.app.history.get("lo"));
+    assert!(h.app.model.history.get("lo").is_none_or(|v| v.is_empty()), "and none kept as history: {:?}", h.app.model.history.get("lo"));
     assert!(t.cwd.is_some(), "the folder");
     // A second terminal: not said again.
     let said = log(&h).matches("dash has part of").count();
     h.app.new_tab("lo", None);
     let second = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(90.0, |h| h.app.panes[&second].term.integrated), "the second");
+    assert!(h.wait_for(90.0, |h| h.app.model.panes[&second].term.integrated), "the second");
     assert_eq!(log(&h).matches("dash has part of").count(), said, "once a run");
     // "Shells…": the table, and this host's choice.
     h.command("shells");
     h.frames(2);
     assert!(h.shows("Shells") && h.shows("On lo") && h.shows("This computer") && h.shows("Integration") && h.shows("full"), "the window: the choices, and the table");
-    assert_eq!(h.app.shells_window.as_ref().unwrap().remote, "dash", "what is chosen now");
-    h.app.shells_window.as_mut().unwrap().remote = " no-such-shell ".into();
+    assert_eq!(h.app.model.shells_window.as_ref().unwrap().remote, "dash", "what is chosen now");
+    h.app.model.shells_window.as_mut().unwrap().remote = " no-such-shell ".into();
     h.frames(1);
     h.click(h.at("Save"));
     h.frames(2);
-    assert_eq!(h.app.settings.remote_shells.get("lo").map(String::as_str), Some("no-such-shell"), "kept, trimmed");
-    assert!(std::fs::read_to_string(h.app.data.path("settings.json")).unwrap().contains("no-such-shell"));
-    h.app.shells_window = None;
+    assert_eq!(h.app.model.settings.remote_shells.get("lo").map(String::as_str), Some("no-such-shell"), "kept, trimmed");
+    assert!(std::fs::read_to_string(h.app.model.data.path("settings.json")).unwrap().contains("no-such-shell"));
+    h.app.model.shells_window = None;
     // Chosen, and not there: said, and the login shell (bash here).
     h.app.new_tab("lo", None);
     let third = h.app.active_pane_id().unwrap();
     assert!(h.wait_for(90.0, |h| h.shows("no-such-shell, is not there")), "said, and shown");
     assert!(h.shows("give its full path"), "a name: said to give its full path (the PATH a command gets is not the login's)");
-    assert!(h.wait_for(90.0, |h| h.app.panes[&third].term.integrated && h.app.panes[&third].seen.1), "the login shell instead");
+    assert!(h.wait_for(90.0, |h| h.app.model.panes[&third].term.integrated && h.app.model.panes[&third].seen.1), "the login shell instead");
     assert!(log(&h).contains("the chosen shell no-such-shell is not there"), "said: {}", log(&h));
     // Chosen, there, and it does not start: said, and the login shell.
     let unix = |p: &std::path::Path| p.display().to_string().replace('\\', "/");
@@ -6114,10 +6196,10 @@ fn shells_say_what_weft_has_for_them_and_can_be_chosen() {
     std::fs::write(&bad, "#!/bin/sh\nexit 3\n").unwrap();
     h.app.save_shells(&mut crate::app::ShellsWindow { host: Some("lo".into()), remote: unix(&bad), ..Default::default() });
     h.app.new_tab("lo", None);
-    assert!(h.wait_for(90.0, |h| h.app.shell_choice_off.contains("lo")), "it did not start: {}", log(&h));
+    assert!(h.wait_for(90.0, |h| h.app.model.shell_choice_off.contains("lo")), "it did not start: {}", log(&h));
     assert!(log(&h).contains("badsh ended with 3 before its prompt; its login shell instead"), "said: {}", log(&h));
     let fourth = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(90.0, |h| h.app.panes.get(&fourth).is_some_and(|p| p.term.integrated && p.started_shell.is_none() && !p.exited)), "the login shell instead");
+    assert!(h.wait_for(90.0, |h| h.app.model.panes.get(&fourth).is_some_and(|p| p.term.integrated && p.started_shell.is_none() && !p.exited)), "the login shell instead");
     // A shell weft has nothing for: said; a terminal as any other, and no
     // block guessed from its output is shown.
     let odd = h.dir.join("oddsh");
@@ -6126,14 +6208,14 @@ fn shells_say_what_weft_has_for_them_and_can_be_chosen() {
     assert!(h.app.shell_choice("lo").is_some(), "a new choice is tried again");
     h.app.new_tab("lo", None);
     let fifth = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(90.0, |h| h.app.panes[&fifth].seen.1), "its prompt was told");
+    assert!(h.wait_for(90.0, |h| h.app.model.panes[&fifth].seen.1), "its prompt was told");
     assert!(log(&h).contains("oddsh has no shell integration in weft: a terminal as any other. Not there: command blocks"), "said: {}", log(&h));
-    h.app.panes.get_mut(&fifth).unwrap().send(b"echo odd-$((40 + 2))\r");
+    h.app.model.panes.get_mut(&fifth).unwrap().send(b"echo odd-$((40 + 2))\r");
     assert!(h.wait_for(30.0, |h| shows(h, fifth, "odd-42")), "it runs");
     h.frames(40);
-    let p = &h.app.panes[&fifth];
+    let p = &h.app.model.panes[&fifth];
     assert!(!p.term.integrated && p.term.blocks.is_empty(), "nothing guessed is shown: {:?}", p.term.blocks.len());
-    assert!(h.app.history.get("lo").is_none_or(|v| v.is_empty()), "nor kept");
+    assert!(h.app.model.history.get("lo").is_none_or(|v| v.is_empty()), "nor kept");
     // What is said of each kind.
     assert!(crate::app::shell_notice_text("bash").is_none() && crate::app::shell_notice_text("/usr/bin/zsh").is_none());
     assert!(crate::app::shell_notice_text("cmd").is_some_and(|t| t.contains("exit codes")));
@@ -6149,19 +6231,19 @@ fn serial_consoles_are_logged_and_read_back() {
     use weft_core::serial_log::Dir;
     let mut h = Harness::new(json!({}));
     // The dialog starts on the host of the terminal that has the keyboard.
-    h.app.settings.profiles.push(crate::host::Profile::ssh("u@board-host -p 22008"));
+    h.app.model.settings.profiles.push(crate::host::Profile::ssh("u@board-host -p 22008"));
     h.app.open_serial_dialog_on(Some("u@board-host:22008"));
-    assert_eq!(h.app.serial_dialog.as_ref().unwrap().host, "u@board-host:22008", "the session's host");
-    h.app.serial_dialog = None;
+    assert_eq!(h.app.win.serial_dialog.as_ref().unwrap().host, "u@board-host:22008", "the session's host");
+    h.app.win.serial_dialog = None;
     // A console (no port here: the traffic is put in by hand).
     h.app.open_serial("local", "COM99", 115_200);
     h.frames(3);
     let id = h.app.active_pane_id().unwrap();
     h.app.open_serial_dialog();
-    assert_eq!(h.app.serial_dialog.as_ref().unwrap().host, "local", "a serial tab's: the host its port is on");
-    h.app.serial_dialog = None;
+    assert_eq!(h.app.win.serial_dialog.as_ref().unwrap().host, "local", "a serial tab's: the host its port is on");
+    h.app.win.serial_dialog = None;
     {
-        let p = h.app.panes.get_mut(&id).unwrap();
+        let p = h.app.model.panes.get_mut(&id).unwrap();
         // (No port here: as if it had opened; an ended tab sends nothing.)
         p.exited = false;
         let log = p.serial_log.as_mut().expect("a serial tab keeps a log");
@@ -6169,12 +6251,12 @@ fn serial_consoles_are_logged_and_read_back() {
         p.send(b"root\r");
         p.serial_log.as_mut().unwrap().write(Dir::Rx, b"root\r\nPassword: \r\n# ");
     }
-    let path = h.app.panes[&id].serial_log.as_ref().unwrap().path();
-    assert!(path.starts_with(h.app.data.path("logs")), "in data/logs on this PC");
+    let path = h.app.model.panes[&id].serial_log.as_ref().unwrap().path();
+    assert!(path.starts_with(h.app.model.data.path("logs")), "in data/logs on this PC");
     // Read back: from the tab's menu entry.
-    h.app.actions.push(crate::app::Action::SerialLog("COM99".into()));
+    h.app.win.actions.push(crate::app::Action::SerialLog("COM99".into()));
     h.frames(3);
-    assert!(h.app.serial_log.is_some(), "the viewer opened");
+    assert!(h.app.win.serial_log.is_some(), "the viewer opened");
     assert!(h.shows("U-Boot 2024.01") && h.shows("login: root"), "the device's lines, as text");
     assert!(h.texts.iter().any(|(t, _)| t == "root"), "and what was sent");
     assert!(h.texts.iter().any(|(t, _)| t.len() == 23 && t.starts_with("20") && t.contains('.')), "with times");
@@ -6202,12 +6284,12 @@ fn serial_consoles_are_logged_and_read_back() {
     h.frames(3);
     assert!(h.shows("U-Boot") && !h.shows("login: root") && h.shows("1 of 5 lines"), "found, any case");
     // The choices are kept.
-    let s = h.app.settings.search;
+    let s = h.app.model.settings.search;
     assert!(!s.serial_raw && !s.serial_times && s.serial_show == weft_core::serial_log::Show::Both);
     // As text in the editor.
     h.click(h.at("Open in editor"));
     h.frames(3);
-    assert!(h.app.editor.files.iter().any(|f| f.text == "U-Boot 2024.01\n"), "the lines shown, as text");
+    assert!(h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.text == "U-Boot 2024.01\n"), "the lines shown, as text");
 }
 
 /// git where the files are: Files marks what changed (M, ?, a dot on a
@@ -6234,7 +6316,7 @@ fn git_changes_are_shown_staged_and_committed() {
     std::fs::write(dir.join("README.md"), "one\ntwo\n").unwrap();
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
     let root = dir.display().to_string().replace('\\', "/");
-    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.win.side.tab = crate::app::SideTab::Files;
     h.app.set_root("local", &root);
     // Files: the letters, on the rows they are about.
     let row_mark = |h: &Harness, name: &str, mark: &str| {
@@ -6245,7 +6327,7 @@ fn git_changes_are_shown_staged_and_committed() {
     assert!(h.shows("· 3 changes"), "the branch line says how much changed");
     // The same through an agent (a remote host's git): the agent's own.
     if let Some(bash) = crate::host::git_bash().map(|p| p.display().to_string()).or_else(|| (!cfg!(windows)).then(|| "/bin/bash".to_string())) {
-        h.app.settings.profiles.push(serde_json::from_value(json!({"name": "lo", "kind": "custom", "pty": [bash.clone(), "-c"], "agent": [bash, "-c"]})).unwrap());
+        h.app.model.settings.profiles.push(serde_json::from_value(json!({"name": "lo", "kind": "custom", "pty": [bash.clone(), "-c"], "agent": [bash, "-c"]})).unwrap());
         let top = h.app.git_status_at("lo", &root);
         assert!(top.is_none(), "asked for, not known yet");
         let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -6258,7 +6340,7 @@ fn git_changes_are_shown_staged_and_committed() {
         assert!(same, "the agent's git says the same");
     }
     // The Git tab.
-    h.app.side.tab = crate::app::SideTab::Git;
+    h.app.win.side.tab = crate::app::SideTab::Git;
     assert!(h.wait_for(10.0, |h| h.shows("Changes (2)") && h.shows("Untracked (1)")), "the changes listed");
     // A file's diff, in its tab.
     h.click(h.at_exact("README.md"));
@@ -6280,7 +6362,7 @@ fn git_changes_are_shown_staged_and_committed() {
     h.type_text("second: readme and a new file");
     h.frames(2);
     h.click(h.at("Commit 2 files"));
-    assert!(h.wait_for(15.0, |h| h.app.git.message.is_empty() && h.shows("Changes (1)") && !h.shows("Staged (")), "committed");
+    assert!(h.wait_for(15.0, |h| h.app.win.git.message.is_empty() && h.shows("Changes (1)") && !h.shows("Staged (")), "committed");
     let log = std::process::Command::new("git").arg("-C").arg(&dir).args(["log", "--oneline"]).output().unwrap();
     assert!(String::from_utf8_lossy(&log.stdout).contains("second: readme and a new file"), "in git's log");
     // Discard the last change: asked twice.
@@ -6319,13 +6401,13 @@ fn a_diff_tab_shows_what_changed_in_a_line() {
     std::fs::write(dir.join("f.rs"), "fn f(a, dd) {\n    body();\n}\n").unwrap();
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
     let root = dir.display().to_string().replace('\\', "/");
-    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.win.side.tab = crate::app::SideTab::Files;
     h.app.set_root("local", &root);
-    h.app.side.tab = crate::app::SideTab::Git;
+    h.app.win.side.tab = crate::app::SideTab::Git;
     assert!(h.wait_for(20.0, |h| h.shows("Changes (1)")), "listed");
     h.click(h.at_exact("f.rs"));
     assert!(h.wait_for(10.0, |h| h.has("fn f(a, dd) {")), "its tab: {:?}", h.texts.iter().map(|t| &t.0).take(60).collect::<Vec<_>>());
-    let f = h.app.editor.files.iter().find(|f| f.diff.is_some()).expect("a diff tab");
+    let f = h.app.win.editor.tabs.iter().find(|f| f.diff.is_some()).expect("a diff tab");
     let d = f.diff.as_ref().unwrap();
     let lines = &d.files[0].hunks[0].lines;
     let part = |i: usize| lines[i].marks.iter().map(|&(a, b)| lines[i].text[a..b].to_string()).collect::<Vec<_>>();
@@ -6343,7 +6425,7 @@ fn a_diff_tab_shows_what_changed_in_a_line() {
     h.click(h.at("changed line as one"));
     h.frames(2);
     assert!(h.has("fn f(a, b, cdd) {"), "one line: {:?}", h.texts.iter().map(|t| &t.0).filter(|t| t.contains("fn f")).collect::<Vec<_>>());
-    assert!(h.app.settings.diff.one_line, "kept in settings");
+    assert!(h.app.model.settings.diff.one_line, "kept in settings");
     // Next / Previous change (F7 / Shift+F7, Keyboard shortcuts' commands):
     // Shift+F7 goes back, not on; in a terminal F7 is the program's (mc).
     std::fs::write(dir.join("f.rs"), "fn f(a, dd) {
@@ -6359,7 +6441,7 @@ fn a_diff_tab_shows_what_changed_in_a_line() {
 fn g() {}
 ").unwrap();
     h.click(h.at_exact("Reload"));
-    let at = |h: &Harness| h.app.editor.files.iter().find_map(|f| f.diff.as_ref()).map(|d| d.at_change()).unwrap_or_default();
+    let at = |h: &Harness| h.app.win.editor.tabs.iter().find_map(|f| f.diff.as_ref()).map(|d| d.at_change()).unwrap_or_default();
     assert!(h.wait_for(10.0, |h| at(h).1 == 2), "two changes: {:?}", at(&h));
     h.ctx.memory_mut(|m| m.focused().map(|f| m.surrender_focus(f)));
     h.key(Key::F7, Modifiers::NONE);
@@ -6369,9 +6451,9 @@ fn g() {}
     let pane = h.app.active_pane_id().unwrap();
     h.ctx.memory_mut(|m| m.request_focus(egui::Id::new(("pane", pane))));
     h.frames(1);
-    h.app.panes.get_mut(&pane).unwrap().sent_log.clear();
+    h.app.model.panes.get_mut(&pane).unwrap().sent_log.clear();
     h.key(Key::F7, Modifiers::NONE);
-    assert!(at(&h).0 == 0 && h.app.panes[&pane].sent_log.windows(5).any(|w| w == b"\x1b[18~"), "the program's F7");
+    assert!(at(&h).0 == 0 && h.app.model.panes[&pane].sent_log.windows(5).any(|w| w == b"\x1b[18~"), "the program's F7");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6408,9 +6490,9 @@ fn conflicts_are_resolved_by_side_and_by_block() {
     assert!(!run(&dir, &["merge", "-q", "feature"]).0, "in conflict");
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
     let root = dir.display().to_string().replace('\\', "/");
-    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.win.side.tab = crate::app::SideTab::Files;
     h.app.set_root("local", &root);
-    h.app.side.tab = crate::app::SideTab::Git;
+    h.app.win.side.tab = crate::app::SideTab::Git;
     assert!(h.wait_for(20.0, |h| h.shows("Conflicts (3)")), "listed: {:?}", h.texts.iter().map(|t| &t.0).take(60).collect::<Vec<_>>());
     // A row's own button (theirs, ours) by its file's name.
     let button = |h: &Harness, name: &str, b: &str| {
@@ -6433,7 +6515,7 @@ fn conflicts_are_resolved_by_side_and_by_block() {
     assert!(h.has("Use ours (HEAD)") && h.has("Use theirs (feature)"), "the sides' names");
     h.click(h.at_exact("Use both"));
     h.frames(2);
-    let f = h.app.editor.files.iter().find(|f| f.path.ends_with("b.txt")).unwrap();
+    let f = h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).find(|f| f.path.ends_with("b.txt")).unwrap();
     assert_eq!(f.text.replace("\r\n", "\n"), "one\nus\nthem\n");
     assert!(f.dirty, "to be saved");
     assert!(!h.has("Use both"), "no bar once none is left");
@@ -6470,27 +6552,27 @@ fn a_blame_tab_shows_each_lines_commit() {
     // diff tab of its own (on the text: nothing, a double-click's first).
     h.click(h.at_exact("gamma"));
     h.frames(3);
-    assert!(!h.app.editor.files.iter().any(|f| f.diff.as_ref().is_some_and(|d| matches!(d.spec, crate::diffview::DiffSpec::Commit { .. }))), "not from the text");
+    assert!(!h.app.win.editor.tabs.iter().any(|f| f.diff.as_ref().is_some_and(|d| matches!(d.spec, crate::diffview::DiffSpec::Commit { .. }))), "not from the text");
     h.click(h.at_exact("Bo Builder"));
-    let commit_tab = |h: &Harness| h.app.editor.files.iter().any(|f| f.diff.as_ref().is_some_and(|d| matches!(&d.spec, crate::diffview::DiffSpec::Commit { paths, .. } if paths == &vec!["sub/f.txt".to_string()]) && !d.files.is_empty()));
+    let commit_tab = |h: &Harness| h.app.win.editor.tabs.iter().any(|f| f.diff.as_ref().is_some_and(|d| matches!(&d.spec, crate::diffview::DiffSpec::Commit { paths, .. } if paths == &vec!["sub/f.txt".to_string()]) && !d.files.is_empty()));
     assert!(h.wait_for(15.0, commit_tab), "the commit's diff");
-    assert!(h.app.editor.files.iter().any(|f| f.diff.as_ref().is_some_and(|d| d.spec.is_blame())), "the blame kept");
+    assert!(h.app.win.editor.tabs.iter().any(|f| f.diff.as_ref().is_some_and(|d| d.spec.is_blame())), "the blame kept");
     // Back to the blame: a double-click opens the file at that line.
-    let bi = h.app.editor.files.iter().position(|f| f.diff.as_ref().is_some_and(|d| d.spec.is_blame())).unwrap();
-    h.app.editor.active = bi;
+    let bi = h.app.win.editor.tabs.iter().position(|f| f.diff.as_ref().is_some_and(|d| d.spec.is_blame())).unwrap();
+    h.app.win.editor.active = bi;
     assert!(h.wait_for(5.0, |h| h.has("gamma")));
     let at = h.at_exact("gamma");
     h.double_click(at);
-    assert!(h.wait_for(10.0, |h| h.app.editor.files.iter().any(|f| f.diff.is_none() && f.path.ends_with("sub/f.txt"))), "the file opened");
+    assert!(h.wait_for(10.0, |h| h.app.win.editor.tabs.iter().any(|t| t.diff.is_none() && h.app.model.docs[t.doc].path.ends_with("sub/f.txt"))), "the file opened");
     // Outside a work tree: said so.
     let out = std::env::temp_dir().join(format!("weft-blame-none-{}", std::process::id()));
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join("x.txt"), "x\n").unwrap();
-    let n = h.app.editor.files.len();
+    let n = h.app.win.editor.tabs.len();
     h.app.open_blame("local", &format!("{}/x.txt", out.display().to_string().replace('\\', "/")));
-    assert!(h.wait_for(15.0, |h| h.app.git.blame_wanted.is_none()), "answered");
+    assert!(h.wait_for(15.0, |h| h.app.win.git.blame_wanted.is_none()), "answered");
     h.frames(2);
-    assert_eq!(h.app.editor.files.len(), n, "no tab for it");
+    assert_eq!(h.app.win.editor.tabs.len(), n, "no tab for it");
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&out);
 }
@@ -6521,31 +6603,31 @@ fn amend_changes_the_last_commit() {
     run(&dir, &["config", &format!("branch.{branch}.merge"), &format!("refs/heads/{branch}")]);
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
     let root = dir.display().to_string().replace('\\', "/");
-    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.win.side.tab = crate::app::SideTab::Files;
     h.app.set_root("local", &root);
-    h.app.side.tab = crate::app::SideTab::Git;
+    h.app.win.side.tab = crate::app::SideTab::Git;
     assert!(h.wait_for(20.0, |h| h.shows("nothing changed") && h.has("Amend")), "the Git tab");
     // Unticked, what was typed comes back.
-    h.app.git.message = "a draft".into();
+    h.app.win.git.message = "a draft".into();
     h.click(h.at_exact("Amend"));
-    assert!(h.wait_for(10.0, |h| h.app.git.message == "first\n\nits body"), "the last message: {:?}", h.app.git.message);
+    assert!(h.wait_for(10.0, |h| h.app.win.git.message == "first\n\nits body"), "the last message: {:?}", h.app.win.git.message);
     assert!(h.has("Amend last commit"), "its button");
     assert!(h.texts.iter().any(|(t, _)| t.contains(&format!("on origin/{branch} already"))), "pushed already: warned");
     h.click(h.at_exact("Amend"));
     h.frames(2);
-    assert_eq!(h.app.git.message, "a draft", "put back");
+    assert_eq!(h.app.win.git.message, "a draft", "put back");
     assert!(h.has("Commit 0 files"), "a commit again");
     // Ticked, a file staged and the message changed: the last commit made again.
     h.click(h.at_exact("Amend"));
-    assert!(h.wait_for(10.0, |h| h.app.git.message == "first\n\nits body"), "filled in again");
+    assert!(h.wait_for(10.0, |h| h.app.win.git.message == "first\n\nits body"), "filled in again");
     std::fs::write(dir.join("b.txt"), "two\n").unwrap();
     assert!(run(&dir, &["add", "b.txt"]).0);
     assert!(h.wait_for(15.0, |h| h.has("Amend with 1 file")), "with what is staged");
-    h.app.git.message = "first, amended".into();
+    h.app.win.git.message = "first, amended".into();
     h.frames(1);
     h.click(h.at_exact("Amend with 1 file"));
     // (The draft typed before Amend: back.)
-    assert!(h.wait_for(15.0, |h| h.app.git.message == "a draft" && h.shows("nothing changed")), "amended: {:?}", h.app.git.message);
+    assert!(h.wait_for(15.0, |h| h.app.win.git.message == "a draft" && h.shows("nothing changed")), "amended: {:?}", h.app.win.git.message);
     assert_eq!(run(&dir, &["log", "--format=%s"]).1, "first, amended\n", "one commit, its message changed");
     assert!(run(&dir, &["show", "--name-only", "--format="]).1.contains("b.txt"), "the file in it");
     assert!(h.wait_for(5.0, |h| h.has("Commit 0 files")), "Amend off after it");
@@ -6572,14 +6654,14 @@ fn a_diff_tab_stages_unstages_and_discards_lines() {
     std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\nFOUR\nfive\n").unwrap();
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
     let root = dir.display().to_string().replace('\\', "/");
-    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.win.side.tab = crate::app::SideTab::Files;
     h.app.set_root("local", &root);
-    h.app.side.tab = crate::app::SideTab::Git;
+    h.app.win.side.tab = crate::app::SideTab::Git;
     assert!(h.wait_for(20.0, |h| h.shows("Changes (1)")), "listed");
     h.click(h.at_exact("a.txt"));
     let texts = |h: &Harness| h.texts.iter().map(|t| t.0.clone()).take(80).collect::<Vec<_>>();
     assert!(h.wait_for(10.0, |h| h.has("TWO") && h.has("Stage hunk") && h.has("Discard hunk\u{2026}")), "its tab and its hunk's buttons: {:?}", texts(&h));
-    let idle = |h: &Harness| h.app.git.repos_busy() == 0;
+    let idle = |h: &Harness| h.app.model.git.repos_busy() == 0;
     // "two" -> "TWO" picked, staged alone.
     h.click(h.at_exact("two"));
     h.click(h.at_exact("TWO"));
@@ -6591,8 +6673,8 @@ fn a_diff_tab_stages_unstages_and_discards_lines() {
     assert_eq!(out(&dir, &["show", ":a.txt"]), "one\nTWO\nthree\nfour\nfive\n");
     // The rest, in the work tree's diff still: discarded at a second press.
     // (Its diff read again first: a press is on what git has now.)
-    let settled = |h: &Harness| h.app.editor.files.iter().filter_map(|f| f.diff.as_ref()).all(|d| d.settled());
-    let toasts = |h: &Harness| h.app.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    let settled = |h: &Harness| h.app.win.editor.tabs.iter().filter_map(|f| f.diff.as_ref()).all(|d| d.settled());
+    let toasts = |h: &Harness| h.app.win.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
     assert!(h.wait_for(15.0, |h| idle(h) && settled(h) && h.has("FOUR") && h.shows("+1") && h.has("Discard hunk\u{2026}")), "the rest: {:?}", texts(&h));
     h.click(h.at_exact("Discard hunk\u{2026}"));
     assert!(h.wait_for(5.0, |h| h.has("Discard: press again")), "armed");
@@ -6642,7 +6724,7 @@ fn diff_tab_finds_selects_and_copies() {
     assert!(h.wait_for(2.0, |h| h.has("2/3")), "{:?}", texts(&h));
     h.key(Key::Escape, Modifiers::NONE);
     assert!(h.wait_for(2.0, |h| !h.has("2/3")), "closed: {:?}", texts(&h));
-    assert!(h.app.editor.files.iter().filter_map(|f| f.diff.as_ref()).all(|d| d.find.is_none()), "its bar gone");
+    assert!(h.app.win.editor.tabs.iter().filter_map(|f| f.diff.as_ref()).all(|d| d.find.is_none()), "its bar gone");
     // Esc in the view (a row clicked) closes the bar too; the arrows
     // scroll it, not moving the keyboard to the tool bar's boxes.
     h.click(h.at_exact("alpha one"));
@@ -6651,7 +6733,7 @@ fn diff_tab_finds_selects_and_copies() {
     h.click(h.at_exact("alpha one"));
     h.key(Key::ArrowUp, Modifiers::NONE);
     h.key(Key::Space, Modifiers::NONE);
-    assert!(!h.app.settings.diff.ignore_space && !h.app.settings.diff.whole_file, "no box pressed");
+    assert!(!h.app.model.settings.diff.ignore_space && !h.app.model.settings.diff.whole_file, "no box pressed");
     h.key(Key::Escape, Modifiers::NONE);
     assert!(h.wait_for(2.0, |h| !h.has("1/3")), "closed from the view: {:?}", texts(&h));
     // A drag from "beta TWO" to the end of "gamma three": their text alone.
@@ -6676,7 +6758,7 @@ fn diff_tab_finds_selects_and_copies() {
     h.key(Key::C, Modifiers::CTRL);
     assert_eq!(h.copied, None, "nothing selected");
     // Side by side: the side the drag began on (the new), not the old.
-    h.app.settings.diff.side_by_side = true;
+    h.app.model.settings.diff.side_by_side = true;
     h.frames(3);
     let r = h.find("beta TWO").unwrap();
     h.drag(egui::pos2(r.left() + 1.0, r.center().y), egui::pos2(r.right() - 1.0, r.center().y + 2.0));
@@ -6685,10 +6767,10 @@ fn diff_tab_finds_selects_and_copies() {
     assert_eq!(h.copied.as_deref(), Some("beta TWO"));
     // A long diff: the middle button's drag moves the view; with "drag
     // scrolls" the left one does, selecting nothing.
-    h.app.settings.diff.side_by_side = false;
+    h.app.model.settings.diff.side_by_side = false;
     let long: String = (0..150).map(|i| format!("row {i:03}\n")).collect();
     std::fs::write(dir.join("a.txt"), format!("alpha one\nbeta TWO\ngamma three\nbeta four\n{long}")).unwrap();
-    let i = h.app.editor.files.iter().position(|f| f.diff.is_some()).unwrap();
+    let i = h.app.win.editor.tabs.iter().position(|f| f.diff.is_some()).unwrap();
     h.app.ask_diff(i);
     assert!(h.wait_for(15.0, |h| h.has("row 010") && !h.has("row 140")), "{:?}", texts(&h));
     let mid = |h: &mut Harness, from: egui::Pos2, to: egui::Pos2| {
@@ -6705,7 +6787,7 @@ fn diff_tab_finds_selects_and_copies() {
     let r = h.find("row 015").unwrap().center();
     mid(&mut h, r, up);
     assert!(h.wait_for(2.0, |h| !h.has("row 001")), "moved by the middle button: {:?}", texts(&h));
-    h.app.settings.diff.drag_scrolls = true;
+    h.app.model.settings.diff.drag_scrolls = true;
     h.frames(2);
     let (a, b) = (h.find("row 020").unwrap().center(), h.find("row 030").unwrap().center());
     h.drag(a, b);
@@ -6715,7 +6797,7 @@ fn diff_tab_finds_selects_and_copies() {
     assert_eq!(h.copied, None, "nothing selected by it");
     // The editor split, both halves showing it: the find bar is the
     // focused one's, what is typed goes in once.
-    h.app.settings.diff.drag_scrolls = false;
+    h.app.model.settings.diff.drag_scrolls = false;
     h.command("split_editor_right");
     h.frames(3);
     assert_eq!(h.texts.iter().filter(|t| t.0 == "row 001").count(), 2, "shown twice: {:?}", texts(&h));
@@ -6723,7 +6805,7 @@ fn diff_tab_finds_selects_and_copies() {
     h.key(Key::F, Modifiers::COMMAND);
     h.type_text("row 00");
     assert!(h.wait_for(2.0, |h| h.has("1/10")), "{:?}", texts(&h));
-    let q = h.app.editor.files.iter().find_map(|f| f.diff.as_ref()?.find.as_ref().map(|f| f.query.clone()));
+    let q = h.app.win.editor.tabs.iter().find_map(|f| f.diff.as_ref()?.find.as_ref().map(|f| f.query.clone()));
     assert_eq!(q.as_deref(), Some("row 00"));
     assert_eq!(h.texts.iter().filter(|t| t.0 == "1/10").count(), 1, "one find bar");
     let _ = std::fs::remove_dir_all(&dir);
@@ -6753,11 +6835,11 @@ fn diff_tabs_preview_keep_and_follow() {
     std::fs::write(dir.join("b/mod.rs"), "two B\n").unwrap();
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
     let root = dir.display().to_string().replace('\\', "/");
-    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.win.side.tab = crate::app::SideTab::Files;
     h.app.set_root("local", &root);
-    h.app.side.tab = crate::app::SideTab::Git;
+    h.app.win.side.tab = crate::app::SideTab::Git;
     assert!(h.wait_for(20.0, |h| h.shows("Changes (2)")), "listed");
-    let tabs = |h: &Harness| h.app.editor.files.iter().filter_map(|f| f.diff.as_ref().map(|d| d.spec.title())).collect::<Vec<_>>();
+    let tabs = |h: &Harness| h.app.win.editor.tabs.iter().filter_map(|f| f.diff.as_ref().map(|d| d.spec.title())).collect::<Vec<_>>();
     h.click(h.at_exact("a/mod.rs"));
     assert!(h.wait_for(10.0, |h| h.has("one A")), "a's diff");
     h.click(h.at_exact("b/mod.rs"));
@@ -6778,20 +6860,20 @@ fn diff_tabs_preview_keep_and_follow() {
     assert!(h.wait_for(15.0, |h| tabs(h).contains(&"Δ a/mod.rs (staged)".to_string()) && h.has("one A")), "followed: {:?}", tabs(&h));
     // The list's keys, once clicked in: ↑ shows the file above (a, staged),
     // Enter opens it, Space unstages it.
-    let shown = |h: &Harness| h.app.editor.files.get(h.app.editor.active).and_then(|f| f.diff.as_ref().map(|d| d.spec.title()));
+    let shown = |h: &Harness| h.app.win.editor.tabs.get(h.app.win.editor.active).and_then(|f| f.diff.as_ref().map(|d| d.spec.title()));
     h.click(h.at_exact("b/mod.rs"));
     assert!(h.wait_for(10.0, |h| shown(h).as_deref() == Some("Δ b/mod.rs")), "b's: {:?}", shown(&h));
     h.key(Key::ArrowUp, Modifiers::NONE);
     assert!(h.wait_for(10.0, |h| shown(h).as_deref() == Some("Δ a/mod.rs (staged)")), "↑: a's: {:?}", shown(&h));
     h.key(Key::Enter, Modifiers::NONE);
-    assert!(h.wait_for(10.0, |h| h.app.editor.files.iter().any(|f| f.diff.is_none() && f.path.ends_with("a/mod.rs"))), "Enter: the file opened");
+    assert!(h.wait_for(10.0, |h| h.app.win.editor.tabs.iter().any(|t| t.diff.is_none() && h.app.model.docs[t.doc].path.ends_with("a/mod.rs"))), "Enter: the file opened");
     h.click(h.at_exact("b/mod.rs"));
     h.key(Key::ArrowUp, Modifiers::NONE);
     assert!(h.wait_for(10.0, |h| shown(h).as_deref() == Some("Δ a/mod.rs (staged)")));
     // Shift+Space is not Space.
     h.key(Key::Space, Modifiers::SHIFT);
     h.frames(3);
-    assert!(h.app.git.repos_busy() == 0, "nothing run");
+    assert!(h.app.model.git.repos_busy() == 0, "nothing run");
     h.key(Key::Space, Modifiers::NONE);
     let staged = |d: &std::path::Path| std::process::Command::new("git").arg("-C").arg(d).args(["diff", "--cached", "--name-only"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     assert!(h.wait_for(15.0, |_| staged(&dir).trim().is_empty()), "Space: unstaged: {}", staged(&dir));
@@ -6823,15 +6905,15 @@ fn the_branches_section_checks_out_renames_stashes_and_deletes() {
     assert!(git(&dir, &["branch", "side"]) && git(&dir, &["tag", "v1"]) && git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]));
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
     let root = dir.display().to_string().replace('\\', "/");
-    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.win.side.tab = crate::app::SideTab::Files;
     h.app.set_root("local", &root);
-    h.app.side.tab = crate::app::SideTab::Git;
+    h.app.win.side.tab = crate::app::SideTab::Git;
     assert!(h.wait_for(20.0, |h| h.has("Branches")), "the Git tab");
     h.click(h.at_exact("Branches"));
     let texts = |h: &Harness| h.texts.iter().map(|t| t.0.clone()).take(80).collect::<Vec<_>>();
     assert!(h.wait_for(15.0, |h| h.has("Branches \u{00b7} 2") && h.has("\u{25cf} main") && h.has("side") && h.has("origin/main") && h.has("v1") && h.has("Stashes \u{00b7} 0")), "listed: {:?}", texts(&h));
-    let said = |h: &Harness| h.app.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
-    let idle = |h: &Harness| h.app.git.repos_busy() == 0;
+    let said = |h: &Harness| h.app.win.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    let idle = |h: &Harness| h.app.model.git.repos_busy() == 0;
     // Checked out from its menu.
     h.right_click(h.at_exact("side"));
     assert!(h.wait_for(5.0, |h| h.has("Check out")), "its menu");
@@ -6900,7 +6982,7 @@ fn the_branches_section_checks_out_renames_stashes_and_deletes() {
     h.app.refs_ask("local", &root);
     assert!(h.wait_for(15.0, |h| h.has("Tags \u{00b7} 2000") && h.has("t0000")), "{:?}", texts(&h));
     h.frames(2);
-    let drawn = h.app.git.refs.values().map(|v| v.drawn).sum::<usize>();
+    let drawn = h.app.win.git.refs.values().map(|v| v.drawn).sum::<usize>();
     assert!((1..200).contains(&drawn), "drawn in sight only: {drawn} rows");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -6932,9 +7014,9 @@ fn the_history_finds_and_shows_commits() {
     assert!(git(&dir, &["merge", "-q", "--no-edit", "side"]) && git(&dir, &["tag", "v1"]));
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
     let root = dir.display().to_string().replace('\\', "/");
-    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.win.side.tab = crate::app::SideTab::Files;
     h.app.set_root("local", &root);
-    h.app.side.tab = crate::app::SideTab::Git;
+    h.app.win.side.tab = crate::app::SideTab::Git;
     assert!(h.wait_for(20.0, |h| h.has("Log")), "the Git tab");
     h.click(h.at_exact("Log"));
     assert!(h.wait_for(15.0, |h| h.shows("the needle commit") && h.shows("on the side") && h.shows("first commit")), "the log: {:?}", h.texts.iter().map(|t| &t.0).take(60).collect::<Vec<_>>());
@@ -6954,7 +7036,7 @@ fn the_history_finds_and_shows_commits() {
     assert!(h.wait_for(15.0, |h| h.shows("the needle commit") && h.has("Branches: current")), "the one checked out again");
     // The list's keys, once clicked in: ↓ the next commit, its changes shown.
     h.click(h.at("the needle commit"));
-    let sel = |h: &Harness| h.app.git.history.values().next().and_then(|x| x.selected.clone());
+    let sel = |h: &Harness| h.app.win.git.history.values().next().and_then(|x| x.selected.clone());
     let needle = sel(&h);
     h.key(Key::ArrowDown, Modifiers::NONE);
     assert!(h.wait_for(5.0, |h| sel(h).is_some() && sel(h) != needle), "↓: the next commit");
@@ -6968,34 +7050,34 @@ fn the_history_finds_and_shows_commits() {
     // Its changes, in a tab.
     let row = h.at("the needle commit");
     h.click(row);
-    assert!(h.wait_for(15.0, |h| h.app.editor.files.iter().any(|f| f.diff.as_ref().is_some_and(|d| matches!(d.spec, crate::diffview::DiffSpec::Commit { .. }) && !d.files.is_empty())) && h.has("two")), "its diff");
+    assert!(h.wait_for(15.0, |h| h.app.win.editor.tabs.iter().any(|f| f.diff.as_ref().is_some_and(|d| matches!(d.spec, crate::diffview::DiffSpec::Commit { .. }) && !d.files.is_empty())) && h.has("two")), "its diff");
     // A branch made there (each step waited for: the diff tab opening
     // moves the list; a failure says git's own words).
-    let said = |h: &Harness| h.app.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    let said = |h: &Harness| h.app.win.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
     h.frames(2);
     h.right_click(h.at("the needle commit"));
     assert!(h.wait_for(5.0, |h| h.has("New branch here…")), "its menu");
     h.click_text("New branch here…");
-    assert!(h.wait_for(5.0, |h| h.app.git.naming.is_some()), "the name asked");
+    assert!(h.wait_for(5.0, |h| h.app.win.git.naming.is_some()), "the name asked");
     h.type_text("from-needle");
-    assert!(h.wait_for(5.0, |h| h.app.git.naming.as_ref().is_some_and(|n| n.name == "from-needle")), "typed");
+    assert!(h.wait_for(5.0, |h| h.app.win.git.naming.as_ref().is_some_and(|n| n.name == "from-needle")), "typed");
     h.click_text("Create");
     assert!(h.wait_for(15.0, |_| out(&dir, &["rev-parse", "--verify", "-q", "refs/heads/from-needle"]).trim().len() >= 40), "made: {} said {:?}", out(&dir, &["branch"]), said(&h));
     // The branch checked out: the log is read again (HEAD moved), and
     // shows it.
-    assert!(h.wait_for(15.0, |h| h.has("● from-needle") && h.shows("the needle commit") && h.app.git.repos_busy() == 0), "the log follows: {:?}", h.texts.iter().map(|t| &t.0).take(40).collect::<Vec<_>>());
+    assert!(h.wait_for(15.0, |h| h.has("● from-needle") && h.shows("the needle commit") && h.app.model.git.repos_busy() == 0), "the log follows: {:?}", h.texts.iter().map(|t| &t.0).take(40).collect::<Vec<_>>());
     h.frames(2);
     // A name git would take for an option: not made.
     h.right_click(h.at("the needle commit"));
     assert!(h.wait_for(5.0, |h| h.has("New tag here…")), "its menu again: {:?}", h.texts.iter().map(|t| &t.0).take(40).collect::<Vec<_>>());
     h.click_text("New tag here…");
-    assert!(h.wait_for(5.0, |h| h.app.git.naming.is_some()));
+    assert!(h.wait_for(5.0, |h| h.app.win.git.naming.is_some()));
     h.type_text("--force");
     h.frames(2);
     assert!(h.shows("does not start with -"), "said");
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(2);
-    assert!(h.app.git.naming.is_none(), "Esc closes it");
+    assert!(h.app.win.git.naming.is_none(), "Esc closes it");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -7030,9 +7112,9 @@ fn git_harder_cases() {
     assert!(git(&dir, &["add", "-N", "n.rs"]));
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
     let root = dir.display().to_string().replace('\\', "/");
-    h.app.side.tab = crate::app::SideTab::Files;
+    h.app.win.side.tab = crate::app::SideTab::Files;
     h.app.set_root("local", &root);
-    h.app.side.tab = crate::app::SideTab::Git;
+    h.app.win.side.tab = crate::app::SideTab::Git;
     assert!(h.wait_for(20.0, |h| h.shows("Untracked (1)") && h.shows("Changes (1)")), "listed: {:?}", h.texts.iter().map(|t| &t.0).take(40).collect::<Vec<_>>());
     let button = |h: &Harness, name: &str, label: &str| {
         let r = h.texts.iter().find(|(t, _)| t == name).map(|(_, r)| *r)?;
@@ -7041,9 +7123,9 @@ fn git_harder_cases() {
     // The other repository: +'d, taken back.
     let p = button(&h, "inner/", "+").expect("+ for the folder");
     h.click(p);
-    assert!(h.wait_for(15.0, |h| h.app.toasts.iter().any(|t| t.text.contains("is another git repository")) && h.app.git.repos_busy() == 0 && !out(&dir, &["ls-files", "-s"]).contains("inner")), "taken back: {} {:?}", out(&dir, &["ls-files", "-s"]), h.app.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>());
+    assert!(h.wait_for(15.0, |h| h.app.win.toasts.iter().any(|t| t.text.contains("is another git repository")) && h.app.model.git.repos_busy() == 0 && !out(&dir, &["ls-files", "-s"]).contains("inner")), "taken back: {} {:?}", out(&dir, &["ls-files", "-s"]), h.app.win.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>());
     // The file added with -N: untracked again, kept.
-    assert!(h.wait_for(10.0, |h| h.app.git.repos_busy() == 0 && h.shows("Untracked (1)") && button(h, "n.rs", "↶").is_some()), "settled");
+    assert!(h.wait_for(10.0, |h| h.app.model.git.repos_busy() == 0 && h.shows("Untracked (1)") && button(h, "n.rs", "↶").is_some()), "settled");
     let u = button(&h, "n.rs", "↶").expect("discard");
     h.click(u);
     assert!(h.wait_for(3.0, |h| button(h, "n.rs", "Discard?").is_some()), "asked first: {:?}", h.texts.iter().map(|t| &t.0).take(40).collect::<Vec<_>>());
@@ -7090,9 +7172,9 @@ fn git_harder_cases() {
     std::fs::write(dir.join("a.txt"), "resolved\n").unwrap();
     let p = button(&h, "a.txt", "+").expect("+ for the conflict");
     h.click(p);
-    assert!(h.wait_for(15.0, |h| !h.shows("Conflicts (") && h.app.git.repos_busy() == 0), "resolved");
+    assert!(h.wait_for(15.0, |h| !h.shows("Conflicts (") && h.app.model.git.repos_busy() == 0), "resolved");
     h.click(h.at_exact("Continue"));
-    assert!(h.wait_for(15.0, |h| !h.shows("in progress") && h.app.git.repos_busy() == 0), "done: {:?}", h.app.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>());
+    assert!(h.wait_for(15.0, |h| !h.shows("in progress") && h.app.model.git.repos_busy() == 0), "done: {:?}", h.app.win.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>());
     assert!(dir.join("b.txt").exists() && out(&dir, &["log", "--oneline", "-3"]).contains("pick two"), "the second applied too: {}", out(&dir, &["log", "--oneline", "-3"]));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -7112,7 +7194,7 @@ fn the_serial_log_viewer_follows_a_growing_log() {
     h.app.open_serial_log(Some("COM95"));
     h.frames(2);
     assert!(h.shows("COM95: no log today yet") && h.shows("no log for today"), "said, not another port's");
-    let p = h.app.panes.get_mut(&id).unwrap();
+    let p = h.app.model.panes.get_mut(&id).unwrap();
     p.exited = false;
     p.serial_log.as_mut().unwrap().write(Dir::Rx, b"boot one\r\nhalf a li");
     h.app.open_serial_log(Some("COM95"));
@@ -7121,7 +7203,7 @@ fn the_serial_log_viewer_follows_a_growing_log() {
     h.click(h.at("search lines"));
     h.type_text("line");
     h.frames(2);
-    let log = h.app.panes.get_mut(&id).unwrap().serial_log.as_mut().unwrap();
+    let log = h.app.model.panes.get_mut(&id).unwrap().serial_log.as_mut().unwrap();
     log.write(Dir::Rx, b"ne ended\r\nanother line\r\n");
     // (It looks again at most a 0.7 s later.)
     assert!(h.wait_for(5.0, |h| h.shows("half a line ended") && h.shows("another line")), "the rest came, found by the search");
@@ -7138,23 +7220,23 @@ fn a_port_opened_again_at_another_speed_keeps_the_first() {
     h.app.open_serial("pi", "/dev/ttyUSB0", 115_200);
     h.frames(2);
     let first = h.app.active_pane_id().unwrap();
-    h.app.panes.get_mut(&first).unwrap().exited = false;
+    h.app.model.panes.get_mut(&first).unwrap().exited = false;
     h.app.open_serial("pi", "/dev/ttyUSB0", 9600);
     h.frames(2);
-    let baud = |h: &Harness, n: &str| h.app.settings.profiles.iter().find(|p| p.name == n).and_then(|p| match p.kind {
+    let baud = |h: &Harness, n: &str| h.app.model.settings.profiles.iter().find(|p| p.name == n).and_then(|p| match p.kind {
         HostKind::Serial { baud, .. } => Some(baud),
         _ => None,
     });
     assert_eq!(baud(&h, "pi:/dev/ttyUSB0"), Some(115_200), "the open tab's speed kept");
     assert_eq!(baud(&h, "pi:/dev/ttyUSB0 @9600"), Some(9600), "the new one a name of its own");
-    assert_eq!(h.app.panes[&first].host, "pi:/dev/ttyUSB0");
+    assert_eq!(h.app.model.panes[&first].host, "pi:/dev/ttyUSB0");
     // Not open any more: the same name, at the speed asked for.
-    h.app.panes.get_mut(&first).unwrap().exited = true;
+    h.app.model.panes.get_mut(&first).unwrap().exited = true;
     h.app.open_serial("pi", "/dev/ttyUSB0", 57_600);
     assert_eq!(baud(&h, "pi:/dev/ttyUSB0"), Some(57_600));
     // An ended console's banner.
     h.app.focus_pane(first);
-    let p = h.app.panes.get_mut(&first).unwrap();
+    let p = h.app.model.panes.get_mut(&first).unwrap();
     (p.held, p.spawn_error) = (false, None);
     h.frames(2);
     assert!(h.texts.iter().any(|(t, _)| t.contains("pi:/dev/ttyUSB0: disconnected (Ctrl+], or the device went away) — Enter: open again")), "{:?}", h.texts.iter().map(|t| &t.0).filter(|t| t.contains("—")).collect::<Vec<_>>());
@@ -7170,28 +7252,28 @@ fn a_port_open_in_this_weft_is_asked_for() {
     h.frames(2);
     let first = h.app.active_pane_id().unwrap();
     // (No port here: as if it had opened.)
-    h.app.panes.get_mut(&first).unwrap().exited = false;
+    h.app.model.panes.get_mut(&first).unwrap().exited = false;
     let mut d = SerialDialog::new();
     d.ports = Some(Ok(vec![PortInfo { port: "COM97".into(), desc: String::new(), holders: Vec::new() }]));
     d.port = "COM97".into();
-    h.app.serial_dialog = Some(d);
+    h.app.win.serial_dialog = Some(d);
     h.frames(2);
     assert!(h.shows("open in this weft: \"COM97\""), "listed as ours");
-    let tabs = h.app.tabs.len();
+    let tabs = h.app.win.tabs.len();
     h.click(h.at("Open"));
     h.frames(2);
-    assert!(h.app.serial_dialog.is_some() && h.app.tabs.len() == tabs, "not opened");
+    assert!(h.app.win.serial_dialog.is_some() && h.app.win.tabs.len() == tabs, "not opened");
     assert!(h.shows("is open in this weft already, in the tab \"COM97\" (a port of this PC opens once)"), "said, naming the tab");
     // A port of this PC opens once: never a second tab for it.
     h.click(h.at("Open"));
     h.frames(2);
-    assert_eq!(h.app.tabs.len(), tabs, "not a second time either");
+    assert_eq!(h.app.win.tabs.len(), tabs, "not a second time either");
     // That tab instead.
     h.app.new_tab("local", None);
     h.frames(2);
     h.click(h.at("Go to that tab"));
     h.frames(2);
-    assert!(h.app.serial_dialog.is_none() && h.app.active_pane_id() == Some(first), "the tab that has it");
+    assert!(h.app.win.serial_dialog.is_none() && h.app.active_pane_id() == Some(first), "the tab that has it");
     // Typed another way (com97, \\.\COM97 on Windows): the same port.
     if cfg!(windows) {
         assert_eq!(crate::serial_ui::port_name(r"\\.\com97"), "COM97");
@@ -7209,20 +7291,20 @@ fn a_serial_console_opened_again_keeps_its_screen() {
     h.app.open_serial("local", "COM94", 115_200);
     h.frames(2);
     let id = h.app.active_pane_id().unwrap();
-    h.app.actions.push(crate::app::Action::Restart(id));
+    h.app.win.actions.push(crate::app::Action::Restart(id));
     h.frames(2);
     assert!(!h.shows("opened again"), "never opened: no line for it");
     {
-        let p = h.app.panes.get_mut(&id).unwrap();
+        let p = h.app.model.panes.get_mut(&id).unwrap();
         // As if it had been open, the device in an app when it went.
         p.serial_opened = true;
         p.term.feed(&mut p.parser, b"U-Boot 2024.01 boot log\r\n\x1b[?1000h\x1b[?2004h");
         assert!(p.term.mouse_mode != 0 && p.term.bracketed_paste);
     }
-    h.app.actions.push(crate::app::Action::Restart(id));
+    h.app.win.actions.push(crate::app::Action::Restart(id));
     h.frames(3);
     assert!(h.shows("U-Boot 2024.01 boot log") && h.shows("opened again"), "the screen kept, a line between");
-    let t = &h.app.panes[&id].term;
+    let t = &h.app.model.panes[&id].term;
     assert!(t.mouse_mode == 0 && !t.bracketed_paste, "the app's modes off");
 }
 
@@ -7233,12 +7315,12 @@ fn a_restored_serial_console_waits_to_be_opened() {
     let serial = json!({"name": "COM96", "kind": "serial", "via": "local", "port": "COM96", "baud": 9600});
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}, serial], "session": [{"t": "Pane", "host": "COM96", "cwd": null}]}));
     h.frames(3);
-    let id = h.app.panes.iter().find(|(_, p)| p.host == "COM96").map(|(id, _)| *id).expect("the session's serial tab");
-    assert!(h.app.panes[&id].held && h.app.panes[&id].pty.is_none(), "not opened");
+    let id = h.app.model.panes.iter().find(|(_, p)| p.host == "COM96").map(|(id, _)| *id).expect("the session's serial tab");
+    assert!(h.app.model.panes[&id].held && h.app.model.panes[&id].pty.is_none(), "not opened");
     assert!(h.shows("COM96: not opened yet (opening it may reset the board)"), "said so");
-    h.app.actions.push(crate::app::Action::Restart(id));
+    h.app.win.actions.push(crate::app::Action::Restart(id));
     h.frames(3);
-    assert!(!h.app.panes[&id].held, "opened on asking (no port here: it says why)");
+    assert!(!h.app.model.panes[&id].held, "opened on asking (no port here: it says why)");
 }
 
 /// A port of this PC another program has open (Linux /proc, macOS lsof):
@@ -7254,17 +7336,17 @@ fn a_local_port_in_use_is_named_and_asked_for() {
     let mut d = SerialDialog::new();
     d.ports = Some(Ok(vec![PortInfo { port: "COM98".into(), desc: "USB UART".into(), holders: vec![(812, "me".into(), "minicom -D COM98".into())] }]));
     d.port = "COM98".into();
-    h.app.serial_dialog = Some(d);
+    h.app.win.serial_dialog = Some(d);
     h.frames(2);
     assert!(h.shows("in use: pid 812 · me · minicom -D COM98"), "who has it");
-    let tabs = h.app.tabs.len();
+    let tabs = h.app.win.tabs.len();
     h.click(h.at("Open"));
     h.frames(2);
-    assert!(h.app.serial_dialog.is_some() && h.app.tabs.len() == tabs, "not opened yet");
+    assert!(h.app.win.serial_dialog.is_some() && h.app.win.tabs.len() == tabs, "not opened yet");
     assert!(h.shows("is open in another program"), "asked");
     h.click(h.at("Open"));
     h.frames(2);
-    assert!(h.app.serial_dialog.is_none() && h.app.tabs.len() == tabs + 1, "opened when pressed again");
+    assert!(h.app.win.serial_dialog.is_none() && h.app.win.tabs.len() == tabs + 1, "opened when pressed again");
 }
 
 /// The editor with a language server (a stand-in in Python, given as the
@@ -7292,23 +7374,23 @@ fn editor_with_a_language_server(host: &str, profiles: serde_json::Value) {
     }));
     if host != "local" {
         h.app.ensure_conn(host);
-        assert!(h.wait_for(120.0, |h| h.app.conns.get(host).is_some_and(|c| c.status == crate::host::ConnStatus::Ready)), "the agent is up");
+        assert!(h.wait_for(120.0, |h| h.app.model.conns.get(host).is_some_and(|c| c.status == crate::host::ConnStatus::Ready)), "the agent is up");
     }
     let path = file.display().to_string().replace('\\', "/");
     h.app.open_file(host, &path, 1);
-    let diags = |h: &Harness| h.app.lsp.diags.get(&(host.to_string(), path.clone())).map(|d| d.iter().map(|d| d.pieces.clone()).collect::<Vec<_>>());
-    assert!(h.wait_for(60.0, |h| diags(h) == Some(vec![vec![(5, 8)]])), "what is wrong: \"bad\" ({:?}; {:?})", diags(&h), h.app.lsp.servers.iter().map(|s| (&s.state, &s.log)).collect::<Vec<_>>());
-    let said = |h: &Harness| h.app.lsp.servers[0].log.iter().any(|l| l.contains(r#"settings: [{"n": 1}]"#));
-    assert!(h.wait_for(20.0, said), "its settings given: {:?}", h.app.lsp.servers[0].log);
-    let s = &h.app.lsp.servers[0];
+    let diags = |h: &Harness| h.app.model.lsp.diags.get(&(host.to_string(), path.clone())).map(|d| d.iter().map(|d| d.pieces.clone()).collect::<Vec<_>>());
+    assert!(h.wait_for(60.0, |h| diags(h) == Some(vec![vec![(5, 8)]])), "what is wrong: \"bad\" ({:?}; {:?})", diags(&h), h.app.model.lsp.servers.iter().map(|s| (&s.state, &s.log)).collect::<Vec<_>>());
+    let said = |h: &Harness| h.app.model.lsp.servers[0].log.iter().any(|l| l.contains(r#"settings: [{"n": 1}]"#));
+    assert!(h.wait_for(20.0, said), "its settings given: {:?}", h.app.model.lsp.servers[0].log);
+    let s = &h.app.model.lsp.servers[0];
     assert_eq!(s.root.replace('\\', "/").to_lowercase(), dir.join("proj").display().to_string().replace('\\', "/").to_lowercase(), "its project's folder");
     assert!(h.wait_for(5.0, |h| h.shows("fake-lsp 1.0") && h.shows("\u{2716} 1")), "the toolbar names it and its problems");
     // Typed: what is wrong as it is now.
-    let idx = h.app.editor.files.iter().position(|f| f.path == path).unwrap();
-    h.app.editor.files[idx].text = "word bad bad\nmore word\n".into();
+    let idx = h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).position(|f| f.path == path).unwrap();
+    h.app.model.docs[h.app.win.editor.tabs[idx].doc].text = "word bad bad\nmore word\n".into();
     assert!(h.wait_for(30.0, |h| diags(h).is_some_and(|d| d.len() == 2)), "changes are sent");
     // A word's definition: the cursor goes to it.
-    let edit_id = egui::Id::new(("editor", idx, path.clone()));
+    let edit_id = h.app.editor_id(idx);
     let cursor = |h: &Harness| TextEdit::load_state(&h.ctx, edit_id).and_then(|s| s.cursor.char_range()).map(|r| r.primary.index);
     let put = |h: &mut Harness, at: usize| {
         let mut st = TextEdit::load_state(&h.ctx, edit_id).unwrap_or_default();
@@ -7334,27 +7416,27 @@ fn editor_with_a_language_server(host: &str, profiles: serde_json::Value) {
     put(&mut h, 18);
     h.frames(2);
     h.key(Key::F12, Modifiers::SHIFT);
-    assert!(h.wait_for(20.0, |h| h.app.side.grep.as_ref().is_some_and(|g| g["note"].as_str().is_some_and(|n| n.starts_with("2 references to word")))), "references listed");
-    let g = h.app.side.grep.clone().unwrap();
+    assert!(h.wait_for(20.0, |h| h.app.win.side.grep.as_ref().is_some_and(|g| g["note"].as_str().is_some_and(|n| n.starts_with("2 references to word")))), "references listed");
+    let g = h.app.win.side.grep.clone().unwrap();
     let rest = |i: usize| g["hits"][i].as_array().map(|a| a[1..].to_vec());
     assert_eq!(rest(0), json!([1, "word bad bad", [[0, 4]]]).as_array().cloned());
     assert_eq!(rest(1), json!([2, "more word", [[5, 9]]]).as_array().cloned());
-    assert!(h.app.side.tab == crate::app::SideTab::Search && h.app.settings.sidebar);
+    assert!(h.app.win.side.tab == crate::app::SideTab::Search && h.app.win.state.sidebar);
     // What it says of a word.
     h.app.lsp_hover(idx, 18);
-    assert!(h.wait_for(20.0, |h| h.app.lsp.hover.as_ref().is_some_and(|x| x.text == "word `word`")), "hover");
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.hover.as_ref().is_some_and(|x| x.text == "word `word`")), "hover");
     // Closed: the server is told. Settings changed but not its: it goes
     // on; its own changed: it is ended.
-    h.app.editor.files.remove(idx);
+    h.app.win.editor.tabs.remove(idx);
     h.frames(3);
-    assert!(h.app.lsp.diags.is_empty());
-    h.app.settings.lsp.langs.insert("go".into(), Default::default());
-    h.app.settings.lsp.langs.get_mut("go").unwrap().command = "gopls-elsewhere".into();
+    assert!(h.app.model.lsp.diags.is_empty());
+    h.app.model.settings.lsp.langs.insert("go".into(), Default::default());
+    h.app.model.settings.lsp.langs.get_mut("go").unwrap().command = "gopls-elsewhere".into();
     h.app.lsp_settings_changed();
-    assert_eq!(h.app.lsp.servers.len(), 1, "another language's settings: it goes on");
-    h.app.settings.lsp.langs.get_mut("python").unwrap().settings = json!({"fake": {"n": 2}});
+    assert_eq!(h.app.model.lsp.servers.len(), 1, "another language's settings: it goes on");
+    h.app.model.settings.lsp.langs.get_mut("python").unwrap().settings = json!({"fake": {"n": 2}});
     h.app.lsp_settings_changed();
-    assert!(h.app.lsp.servers.is_empty());
+    assert!(h.app.model.lsp.servers.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -7377,9 +7459,9 @@ fn a_server_that_ends_is_started_again_five_times_at_most() {
     let path = file.display().to_string().replace('\\', "/");
     h.app.open_file("local", &path, 1);
     let status = |h: &Harness| h.app.lsp_status(0).map(|s| (s.ended, s.words));
-    let crashes = |h: &Harness| h.app.lsp.crashes.values().map(Vec::len).sum::<usize>();
+    let crashes = |h: &Harness| h.app.model.lsp.crashes.values().map(Vec::len).sum::<usize>();
     assert!(h.wait_for(60.0, |h| status(h).is_some_and(|(ended, w)| ended && w.contains("ended 5 times in 3 minutes"))), "said: {:?}", status(&h));
-    assert_eq!((crashes(&h), h.app.lsp.servers.len()), (5, 1), "4 started again, the 5th kept to say why");
+    assert_eq!((crashes(&h), h.app.model.lsp.servers.len()), (5, 1), "4 started again, the 5th kept to say why");
     h.frames(5);
     assert_eq!(crashes(&h), 5, "not started again on its own");
     let sid = h.app.lsp_status(0).and_then(|s| s.sid).unwrap();
@@ -7421,12 +7503,12 @@ fn a_language_without_a_server_says_how_to_get_one() {
     assert!(h.wait_for(20.0, |h| h.app.lsp_status(0).is_some_and(|s| s.ended && s.words.contains("not found: weft-no-such-zls") && s.words.contains("zls from its releases"))), "said: {:?}", h.app.lsp_status(0).map(|s| s.words));
     h.frames(2);
     assert!(h.shows("zls: not found: weft-no-such-zls"), "in the toolbar, why");
-    h.app.settings.lsp.langs.get_mut("zig").unwrap().enabled = Some(false);
-    let before = h.app.settings.clone();
+    h.app.model.settings.lsp.langs.get_mut("zig").unwrap().enabled = Some(false);
+    let before = h.app.model.settings.clone();
     h.app.settings_changed(&before);
     h.app.lsp_settings_changed();
     h.frames(3);
-    assert!(h.app.lsp.servers.is_empty());
+    assert!(h.app.model.lsp.servers.is_empty());
     assert!(h.app.lsp_status(0).is_some_and(|s| s.words.contains("off for Zig")), "{:?}", h.app.lsp_status(0).map(|s| s.words));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -7438,25 +7520,25 @@ fn a_language_without_a_server_says_how_to_get_one() {
 fn a_search_is_replaced_or_stopped() {
     let (mut h, _dir) = tree_harness();
     side_tab(&mut h, "Search");
-    let n = |h: &Harness| h.app.side.grep.as_ref().and_then(|g| g["hits"].as_array().map(|a| a.len())).unwrap_or(usize::MAX);
-    h.app.side.grep_icase = true;
+    let n = |h: &Harness| h.app.win.side.grep.as_ref().and_then(|g| g["hits"].as_array().map(|a| a.len())).unwrap_or(usize::MAX);
+    h.app.win.side.grep_icase = true;
     // Both asked at once: the first's answer surely comes, and is passed over.
-    h.app.side.grep_q = "needle".into();
-    h.app.actions.push(crate::app::Action::Grep);
+    h.app.win.side.grep_q = "needle".into();
+    h.app.win.actions.push(crate::app::Action::Grep);
     h.frames(1);
-    h.app.side.grep_q = "Needle two".into();
-    h.app.actions.push(crate::app::Action::Grep);
-    assert!(h.wait_for(20.0, |h| !h.app.side.grep_busy), "the second came back");
+    h.app.win.side.grep_q = "Needle two".into();
+    h.app.win.actions.push(crate::app::Action::Grep);
+    assert!(h.wait_for(20.0, |h| !h.app.win.side.grep_busy), "the second came back");
     for _ in 0..20 {
         h.frames(1);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(n(&h), 1, "the second's: one line");
-    assert_eq!(h.app.side.grep.as_ref().unwrap()["hits"][0][2].as_str().map(str::trim), Some("// Needle two"));
+    assert_eq!(h.app.win.side.grep.as_ref().unwrap()["hits"][0][2].as_str().map(str::trim), Some("// Needle two"));
     // One going on (as one that takes long): its seconds, and Stop asks it
     // to stop.
-    h.app.side.grep_busy = true;
-    h.app.side.grep_on = Some(("local".into(), std::time::Instant::now() - std::time::Duration::from_secs(12)));
+    h.app.win.side.grep_busy = true;
+    h.app.win.side.grep_on = Some(("local".into(), std::time::Instant::now() - std::time::Duration::from_secs(12)));
     h.frames(1);
     assert!(h.shows("12 s") && h.has("Stop"), "its seconds and Stop");
     h.click_text("Stop");
@@ -7476,20 +7558,20 @@ fn a_right_click_copies_or_pastes() {
     let (mut h, _file) = shell_harness();
     let pane = h.app.active_pane_id().unwrap();
     assert!(h.wait_for(30.0, |h| h.shows("word-98")), "printed");
-    let sent = |h: &mut Harness| String::from_utf8_lossy(&std::mem::take(&mut h.app.panes.get_mut(&pane).unwrap().sent_log)).into_owned();
-    h.app.settings.right_click = crate::app::RightClick::Paste;
+    let sent = |h: &mut Harness| String::from_utf8_lossy(&std::mem::take(&mut h.app.model.panes.get_mut(&pane).unwrap().sent_log)).into_owned();
+    h.app.model.settings.right_click = crate::app::RightClick::Paste;
     // Something selected: copied, and let go; no menu.
     let w = cell(&h, "word-98");
     h.clicks(w, 2);
-    assert!(h.app.panes[&pane].sel.is_some());
+    assert!(h.app.model.panes[&pane].sel.is_some());
     h.copied = None;
     h.right_click(w);
     assert_eq!(h.copied.as_deref(), Some("word-98"), "copied");
-    assert!(h.app.panes[&pane].sel.is_none() && !h.shows("Copy selection"), "let go, no menu");
+    assert!(h.app.model.panes[&pane].sel.is_none() && !h.shows("Copy selection"), "let go, no menu");
     // Nothing selected: the clipboard asked for, and pasted.
     sent(&mut h);
     h.right_click(w);
-    assert!(h.app.panes[&pane].paste_asked.is_some() && !h.shows("Copy selection"), "the clipboard asked for");
+    assert!(h.app.model.panes[&pane].paste_asked.is_some() && !h.shows("Copy selection"), "the clipboard asked for");
     h.frame_held(vec![Event::Paste("from-right-click".into())], Modifiers::NONE);
     h.frames(1);
     assert!(sent(&mut h).contains("from-right-click"), "pasted");
@@ -7500,13 +7582,163 @@ fn a_right_click_copies_or_pastes() {
     assert!(h.shows("Copy selection") && h.has("Paste"), "the menu with Shift");
     let at = h.at_exact("Paste");
     h.click(at);
-    assert!(h.app.panes[&pane].paste_asked.is_some(), "the menu's Paste asks the clipboard");
+    assert!(h.app.model.panes[&pane].paste_asked.is_some(), "the menu's Paste asks the clipboard");
     h.frame_held(vec![Event::Paste("from-the-menu".into())], Modifiers::NONE);
     h.frames(1);
     assert!(sent(&mut h).contains("from-the-menu"), "pasted from the menu");
     // Set to the menu: a right click opens it.
-    h.app.settings.right_click = crate::app::RightClick::Menu;
+    h.app.model.settings.right_click = crate::app::RightClick::Menu;
     h.right_click(w);
     assert!(h.shows("Copy selection"), "the menu");
     assert_eq!(serde_json::from_value::<crate::app::Settings>(json!({})).unwrap().right_click, if cfg!(windows) { crate::app::RightClick::Paste } else { crate::app::RightClick::Menu }, "as the platform's terminals");
+}
+
+#[test]
+fn a_tab_moves_between_windows() {
+    let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "session": [{"t": "Pane", "host": "local", "cwd": null}], "sidebar": false}));
+    h.frames(3);
+    h.app.new_tab("local", None);
+    h.frames(2);
+    assert_eq!(h.app.win.tabs.len(), 2);
+    let moved = h.app.win.tabs[1].active;
+    // The tab menu: the second tab to a new window, its session the same.
+    h.app.move_tab(1, None);
+    h.frames(2);
+    assert_eq!((h.app.win.tabs.len(), h.app.others.len()), (1, 1), "one tab left here, a window made");
+    let no = h.app.others[0].win_no;
+    assert_eq!(h.app.others[0].tabs.len(), 1);
+    assert_eq!(h.app.others[0].tabs[0].active, moved, "the same pane");
+    assert!(h.app.model.panes.contains_key(&moved), "its session goes on");
+    assert_eq!(h.app.window_names().len(), 1, "listed for Move to window");
+    // Drawn as a window of its own: its tab bar, its terminal.
+    h.shown = Some(no);
+    h.frames(3);
+    assert!(h.app.others.iter().any(|w| w.win_no == no) && h.app.win.win_no == 0, "App back to the main window after its frame");
+    // weft's own dialogs (one for all windows) in one window: the main
+    // one here (no window had the keyboard when it opened).
+    h.app.open_settings_window(Default::default());
+    h.frames(2);
+    assert!(!h.has("Settings"), "not in the other window too: {:?}", h.texts.iter().map(|t| t.0.clone()).take(40).collect::<Vec<_>>());
+    h.shown = None;
+    h.frames(2);
+    assert!(h.has("Settings"), "in the main one");
+    h.app.model.settings_window = None;
+    h.shown = Some(no);
+    h.frames(2);
+    // A file opened there goes to its editor, not the main window's.
+    let dir = std::env::temp_dir().join(format!("weft-windows-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("w.txt"), "in the other window\n").unwrap();
+    let path = dir.join("w.txt").display().to_string().replace('\\', "/");
+    h.app.with_win(0, |a| a.open_file("local", &path, 0));
+    let shows = |h: &Harness, w: &crate::window::WindowView| w.editor.tabs.iter().filter(|t| h.app.model.docs[t.doc].path == path).count();
+    assert!(h.wait_for(10.0, |h| shows(h, &h.app.others[0]) == 1 && !h.app.model.docs.iter().any(|(_, d)| d.loading)), "opened there");
+    assert_eq!(shows(&h, &h.app.win), 0, "not in the main window");
+    // Opened again from the main window: a tab here too, on the same
+    // document (one text, saved once; typed in one, seen in both).
+    h.app.open_file("local", &path, 1);
+    assert_eq!((shows(&h, &h.app.win), shows(&h, &h.app.others[0])), (1, 1), "a tab in each");
+    assert_eq!(h.app.model.docs.iter().filter(|(_, d)| d.path == path).count(), 1, "one document");
+    let id = h.app.win.editor.tabs[h.app.win.editor.active].doc;
+    h.app.model.docs[id].text.push_str("typed here
+");
+    assert_eq!(h.app.others[0].editor.tabs.iter().map(|t| h.app.model.docs[t.doc].text.clone()).next().unwrap(), "in the other window
+typed here
+");
+    // Its tab closed here: the document stays, the other window shows it.
+    h.app.model.docs[id].dirty = true;
+    h.app.close_files(h.app.win.editor.active, crate::app::CloseWhich::This);
+    assert!(h.app.model.docs.iter().any(|(i, d)| i == id && d.dirty), "kept, unsaved, for the other window");
+    assert!(!h.app.win.toasts.iter().any(|t| t.text.contains("discarded")), "nothing was discarded");
+    // What its terminal says goes to that window too (a notice: its toast).
+    h.app.handle_term_event(moved, crate::term::TermEvent::Notify("from the other".into()));
+    assert!(h.app.others[0].toasts.iter().any(|t| t.text.contains("from the other")), "its toast");
+    assert!(!h.app.win.toasts.iter().any(|t| t.text.contains("from the other")), "not the main window's");
+    // Its tab back to the main window: the window, empty, closes; the
+    // session goes on. (Its file saved: unsaved, it would be asked about,
+    // another_windows_unsaved_file_is_asked_about_and_saved.)
+    h.app.model.docs[id].dirty = false;
+    h.app.with_win(0, |a| a.move_tab(0, Some(0)));
+    h.shown = None;
+    h.frames(2);
+    assert_eq!((h.app.win.tabs.len(), h.app.others.len()), (2, 0), "back, the window gone");
+    assert!(h.app.model.panes.contains_key(&moved), "still the same session");
+    // Dragged out of the window and let go of: a new window there; onto
+    // another window's tab bar: there, between the tabs it was dropped
+    // between.
+    h.app.drop_tab_at(1, egui::pos2(3000.0, 3000.0), egui::vec2(80.0, 46.0));
+    h.frames(2);
+    assert_eq!((h.app.win.tabs.len(), h.app.others.len()), (1, 1), "a window made");
+    assert_eq!(h.app.others[0].window_place, Some(egui::pos2(2920.0, 2954.0)), "where it was let go of");
+    let other = h.app.others[0].tabs[0].active;
+    h.app.new_tab("local", None);
+    h.frames(2);
+    let third = h.app.win.tabs[1].active;
+    let strip = egui::Rect::from_min_max(egui::pos2(100.0, 50.0), egui::pos2(600.0, 78.0));
+    h.app.others[0].strip_at = Some((strip, vec![egui::Rect::from_min_max(egui::pos2(100.0, 50.0), egui::pos2(260.0, 78.0))]));
+    h.app.drop_tab_at(1, egui::pos2(120.0, 60.0), egui::vec2(80.0, 46.0));
+    h.frames(2);
+    assert_eq!(h.app.others[0].tabs.iter().map(|t| t.active).collect::<Vec<_>>(), vec![third, other], "before the tab it was dropped on the left of");
+    assert_eq!(h.app.others[0].active_tab, 0);
+    // The only tab of the main window stays (its window moves by its title).
+    h.app.drop_tab_at(0, egui::pos2(3000.0, 3000.0), egui::vec2(80.0, 46.0));
+    assert_eq!((h.app.win.tabs.len(), h.app.others.len()), (1, 1));
+    // Both back, the window gone.
+    h.app.with_win(0, |a| {
+        a.move_tab(0, Some(0));
+        a.move_tab(0, Some(0));
+    });
+    h.frames(2);
+    assert_eq!((h.app.win.tabs.len(), h.app.others.len()), (3, 0));
+    h.app.close_pane(third);
+    h.frames(2);
+    // A new window, closed by its ×: its session closed with it.
+    h.app.open_window();
+    h.frames(2);
+    let no = h.app.others[0].win_no;
+    let its = h.app.others[0].tabs[0].active;
+    h.shown = Some(no);
+    h.close_window();
+    h.frames(2);
+    h.shown = None;
+    assert!(h.app.others.is_empty(), "closed");
+    assert!(!h.app.model.panes.contains_key(&its), "its session closed");
+    assert_eq!(h.app.win.tabs.len(), 2, "the main window's tabs as they were");
+    assert!(!h.window_log.iter().any(|c| matches!(c, egui::ViewportCommand::Close)), "weft not closed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn windows_come_back_with_weft() {
+    let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "session": [{"t": "Pane", "host": "local", "cwd": null}], "sidebar": false}));
+    h.frames(3);
+    h.app.new_tab("local", None);
+    h.app.new_tab("local", None);
+    h.frames(2);
+    h.app.move_tab(2, None);
+    h.app.move_tab(1, None);
+    h.frames(2);
+    assert_eq!((h.app.win.tabs.len(), h.app.others.len()), (1, 2));
+    let file = h.dir.join("kept.txt");
+    std::fs::write(&file, "kept\n").unwrap();
+    let path = file.display().to_string().replace('\\', "/");
+    h.app.with_win(1, |a| a.open_file("local", &path, 0));
+    assert!(h.wait_for(10.0, |h| h.app.others[1].editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path == path && !h.app.model.docs[t.doc].loading)));
+    // weft closed and started again: both windows back, each with its
+    // tab and what it had open; the main one as it was.
+    h.restart();
+    assert_eq!((h.app.win.tabs.len(), h.app.others.len()), (1, 2), "both windows back");
+    assert!(h.app.others.iter().all(|w| w.tabs.len() == 1), "a tab each");
+    assert!(h.app.others[1].editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path == path), "its file, in that window");
+    assert!(h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| f.path != path), "not in the main one");
+    // One closed: it does not come back.
+    let no = h.app.others[0].win_no;
+    h.shown = Some(no);
+    h.close_window();
+    h.frames(2);
+    h.shown = None;
+    assert_eq!(h.app.others.len(), 1);
+    h.restart();
+    assert_eq!(h.app.others.len(), 1, "the closed one gone");
 }

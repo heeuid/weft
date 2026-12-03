@@ -199,6 +199,18 @@ TUI 그리드(날실) 사이에 GUI(씨실)를 엮어 넣은 터미널. Rust (`e
 
 구조와 데이터 흐름은 [docs/architecture.md](docs/architecture.md).
 
+## 창 여러 개
+
+- **새 창**: 팔레트의 `New window`(이 PC의 터미널 하나로 열림). 기본 단축키는 없고 Keyboard shortcuts에서 붙일 수 있습니다.
+- **탭 옮기기**:
+  - 탭 우클릭 `Move to new window` / `Move to window ▸`(창 이름은 `Window 2 — 보고 있는 터미널`), 또는 팔레트 `Move this tab to a new window`.
+  - 탭을 창 밖으로 끌어 놓기: 다른 창의 탭바 위면 그 자리에 들어가고, 아무 데나면 놓은 자리에 새 창이 생깁니다. 탭이 다 빠진 창은 닫힙니다(주 창의 마지막 탭은 남습니다).
+  - 옮겨도 터미널은 끊기지 않습니다: 실행 중인 명령, 스크롤백, 원격 연결이 그대로 따라갑니다.
+- 창마다 **따로**: 레이아웃과 사이드 패널, 열린 에디터 탭, 찾기, Git 패널의 입력(커밋 메시지 등), 알림(토스트). 연결, 열린 파일의 내용, 설정은 **모든 창이 함께** 씁니다: 같은 파일을 두 창에서 열면 하나의 문서에 탭이 둘이고, 한쪽의 편집이 다른 쪽에 바로 보입니다.
+- Settings, History, 키 창 같은 weft의 대화 창은 연 창(포커스가 있던 창)에 뜹니다.
+- **닫기**: 다른 창의 ×는 그 창만 닫고 그 창 탭들의 세션을 끝냅니다(그 창에만 있는 저장 안 한 파일, 실행 중인 명령은 묻습니다). 주 창을 닫거나 어느 창에서든 재시작하면 weft 전체가 닫히고, 모든 창의 것을 묻습니다.
+- **다시 열기**: 다음 실행 때 창마다 자리와 크기, 탭이 그대로 돌아옵니다(`state.json`). weft를 한 번 더 실행하면 지금처럼 따로 된 weft가 하나 더 뜹니다.
+
 ## 닫기 전에 묻기, 다시 열기
 
 - **저장 안 한 파일**: 바뀐 내용이 있는 에디터 탭을 닫거나, 그런 파일이 있는 채로 창을 닫거나 재시작하면 묻습니다: `Save and close` / `Close without saving` / `Cancel`(Esc). 메모는 스스로 저장되므로 묻지 않습니다.
@@ -397,7 +409,8 @@ shell/            셸 통합 (bash·zsh·fish·pwsh·sh, OSC 133/7) — 압축 �
 remote/agent.py   python 표준 라이브러리 에이전트 (JSON lines) — stdin으로 전달
 crates/weft-core/ 화면 없이 도는 부분 (GUI 의존성 없음)
   term.rs         VT/xterm 그리드, 절대 줄 번호 스크롤백, 블록, OSC 이벤트
-  host.rs         프로필, 부트스트랩 명령 조립, 에이전트 연결, 로컬 백엔드(파일·프로세스)
+  host/           boot(시작 명령 조립) profile(프로필·셸) conn(에이전트 연결) local_ops(로컬 백엔드)
+  agent.rs        에이전트 요청(타입 있는 Op)
   pty.rs          portable-pty 래퍼 (Windows 프로세스 트리 종료, 콘솔 호스트 닫기)
   find.rs editfind.rs records.rs secret.rs   찾기, 기록, 메모리 속 비밀번호
 crates/weft-draw/ 그리기 공통 (egui): theme.rs fontfix.rs icons.rs highlight.rs md.rs keys.rs
@@ -405,7 +418,7 @@ src/              앱: 상태와 화면 (아래)
 src/app.rs        상태/로직, 레이아웃, 요청/응답, 액션
 src/ui_term.rs    그리드 렌더링 + 블록 크롬 + 입력 + 컴포저/검색
 src/widgets.rs    인라인 위젯
-src/ui_panels.rs  탭/상태바/사이드 패널/에디터/팔레트/연결/토스트
+src/ui_panels/    commands(명령·키) tabbar status layout side/* editor_ui palette dialogs/*(창·메뉴·토스트)
 src/mermaid.rs    다이어그램 렌더링(내장/mmdc)/캐시   src/media.rs  이미지·PDF 보기
 src/fileops.rs confirm.rs transfer.rs   파일 작업, 닫기 전에 묻기, 파일 전송
 src/frame.rs      한 프레임 (창과 테스트가 같은 것을 돌림)   src/testkit.rs regress.rs  화면 테스트

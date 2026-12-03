@@ -31,28 +31,28 @@ impl App {
             None => (".".to_string(), path.to_string()),
         };
         self.git_root_ask_again(host, &dir);
-        self.git.blame_wanted = Some(BlameWanted { host: host.into(), dir, name });
+        self.win.git.blame_wanted = Some(BlameWanted { host: host.into(), dir, name });
         self.blame_wanted_now();
     }
 
     /// The blame asked for, opened once its work tree is known.
     pub fn blame_wanted_now(&mut self) {
-        let Some(w) = self.git.blame_wanted.clone() else { return };
+        let Some(w) = self.win.git.blame_wanted.clone() else { return };
         match self.git_root_known(&w.host, &w.dir) {
             Some(Some((top, prefix))) => {
-                self.git.blame_wanted = None;
+                self.win.git.blame_wanted = None;
                 let rel = format!("{prefix}{}", w.name);
                 self.open_diff(&w.host, &top, DiffSpec::Blame(rel), true);
             }
             Some(None) => {
-                self.git.blame_wanted = None;
+                self.win.git.blame_wanted = None;
                 self.toast(format!("Blame: {} is not in a git work tree", w.name), crate::app::ToastKind::Error);
             }
             // (An error: git's answer to this asking, the old one dropped
             // when it was asked.)
             None => {
                 if let Some(e) = self.git_root_error(&w.host, &w.dir) {
-                    self.git.blame_wanted = None;
+                    self.win.git.blame_wanted = None;
                     self.toast(format!("Blame: {e}"), crate::app::ToastKind::Error);
                 }
             }
@@ -61,14 +61,14 @@ impl App {
 
     /// The blame tab at `idx`.
     pub fn ui_blame(&mut self, ui: &mut Ui, idx: usize) {
-        let mut prefs = self.settings.diff;
+        let mut prefs = self.model.settings.diff;
         let before = prefs;
         let mut reload = false;
         let mut show: Option<DiffSpec> = None;
         let mut open: Option<(String, usize)> = None;
-        let font = FontId::monospace((self.settings.font_size - 1.0).max(9.0));
-        let host = self.editor.files[idx].host.clone();
-        let Some(d) = self.editor.files[idx].diff.as_mut() else { return };
+        let font = FontId::monospace((self.model.settings.font_size - 1.0).max(9.0));
+        let host = self.model.docs[self.win.editor.tabs[idx].doc].host.clone();
+        let Some(d) = self.win.editor.tabs[idx].diff.as_mut() else { return };
         let DiffSpec::Blame(path) = d.spec.clone() else { return };
         let b = d.blame.clone();
         ui.horizontal_wrapped(|ui| {
@@ -166,7 +166,7 @@ impl App {
         });
         if prefs != before {
             let ask = prefs.ignore_space != before.ignore_space;
-            self.settings.diff = prefs;
+            self.model.settings.diff = prefs;
             self.save_settings();
             reload |= ask;
         }

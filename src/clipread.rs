@@ -47,16 +47,16 @@ impl App {
     /// A program asks for the clipboard: asked of the user, one at a time
     /// (another meanwhile gets nothing).
     pub fn ask_clip_read(&mut self, pane: usize, host: String, target: String, bell: bool) {
-        let refused = self.clip_refused.is_some_and(|(p, t)| p == pane && t.elapsed() < REFUSED_FOR);
-        if self.clip_read.is_some() || self.clip_reply.is_some() || refused {
+        let refused = self.model.clip_refused.is_some_and(|(p, t)| p == pane && t.elapsed() < REFUSED_FOR);
+        if self.win.clip_read.is_some() || self.win.clip_reply.is_some() || refused {
             self.send_clip(pane, &answer(&target, bell, ""));
             return;
         }
-        self.clip_read = Some(ClipRead { pane, host, target, bell, at: Instant::now(), quiet: Default::default() });
+        self.win.clip_read = Some(ClipRead { pane, host, target, bell, at: Instant::now(), quiet: Default::default() });
     }
 
     fn send_clip(&mut self, pane: usize, bytes: &[u8]) {
-        if let Some(p) = self.panes.get_mut(&pane) {
+        if let Some(p) = self.model.panes.get_mut(&pane) {
             p.send(bytes);
         }
     }
@@ -64,17 +64,17 @@ impl App {
     /// Before the terminal sees the keys: Enter allows, Esc refuses; and the
     /// clipboard's text, once it comes, goes to the program that asked.
     pub fn clip_read_keys(&mut self, ctx: &egui::Context) {
-        if self.clip_read.as_ref().is_some_and(|r| !self.panes.contains_key(&r.pane)) {
-            self.clip_read = None;
+        if self.win.clip_read.as_ref().is_some_and(|r| !self.model.panes.contains_key(&r.pane)) {
+            self.win.clip_read = None;
         }
-        if let Some(r) = self.clip_read.as_mut() {
+        if let Some(r) = self.win.clip_read.as_mut() {
             match r.quiet.keys(ctx) {
                 Some(crate::modal::Said::Esc) => self.clip_refuse(),
                 Some(crate::modal::Said::Enter) => self.clip_allow(ctx),
                 None => {}
             }
         }
-        let Some(r) = self.clip_reply.as_ref() else { return };
+        let Some(r) = self.win.clip_reply.as_ref() else { return };
         let text = ctx.input_mut(|i| {
             if !unasked_paste(i.modifiers) {
                 return None;
@@ -90,10 +90,10 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(50));
             return;
         }
-        let Some(r) = self.clip_reply.take() else { return };
+        let Some(r) = self.win.clip_reply.take() else { return };
         // A paste asked for meanwhile (F5) waits for the same text: given.
         if let Some(t) = text.as_ref() {
-            let asked = self.panes.iter_mut().find(|(_, p)| p.paste_asked.is_some_and(|a| a.elapsed() < READ_WAIT)).map(|(id, p)| {
+            let asked = self.model.panes.iter_mut().find(|(_, p)| p.paste_asked.is_some_and(|a| a.elapsed() < READ_WAIT)).map(|(id, p)| {
                 p.paste_asked = None;
                 *id
             });
@@ -111,24 +111,24 @@ impl App {
     }
 
     fn clip_allow(&mut self, ctx: &egui::Context) {
-        let Some(mut r) = self.clip_read.take() else { return };
+        let Some(mut r) = self.win.clip_read.take() else { return };
         r.at = Instant::now();
-        self.clip_reply = Some(r);
+        self.win.clip_reply = Some(r);
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-        self.focus_term = true;
+        self.win.focus_term = true;
     }
 
     fn clip_refuse(&mut self) {
-        let Some(r) = self.clip_read.take() else { return };
-        self.clip_refused = Some((r.pane, Instant::now()));
+        let Some(r) = self.win.clip_read.take() else { return };
+        self.model.clip_refused = Some((r.pane, Instant::now()));
         self.send_clip(r.pane, &answer(&r.target, r.bell, ""));
         self.toast(format!("{}: the clipboard was not given", r.host), ToastKind::Info);
-        self.focus_term = true;
+        self.win.focus_term = true;
     }
 
     /// The question, while one is asked.
     pub fn ui_clip_read(&mut self, ctx: &egui::Context) {
-        let Some(r) = self.clip_read.as_mut() else { return };
+        let Some(r) = self.win.clip_read.as_mut() else { return };
         r.quiet.shown();
         let ready = r.quiet.ready(ctx);
         let host = r.host.clone();

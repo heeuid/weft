@@ -157,7 +157,7 @@ What the numbers don't show:
 
 | What | Test |
 |---|---|
-| Default keys valid and distinct | `ui_panels::tests::default_keys_are_valid_and_distinct`, `keys::tests::*` |
+| Default keys valid and distinct | `ui_panels::commands::tests::default_keys_are_valid_and_distinct`, `keys::tests::*` |
 | Alt+1…9, Ctrl+Tab / Ctrl+Shift+Tab | `regress::tab_keys` |
 | Split panes resize from the keyboard: Alt+Shift+arrow moves the nearest border that way by 5%, stops at 10%/90%, says when there is none, takes other keys, kept with the session; with no split the keys are the shell's | `regress::split_panes_resize_from_the_keyboard` |
 | The same host on two ports (`-p 22008`, `-p 22024`) is two profiles, each ssh with its own port; typed again, the same one; an old profile named by the host alone is found by its options | `weft_core::host::tests::one_host_on_two_ports_is_two_profiles` |
@@ -210,18 +210,21 @@ What the numbers don't show:
 | The Git tab's History: the log with the branch checked out and a tag, found by its message; a commit clicked shows its changes in a tab; its menu makes a branch there (each step waited for, git's words said on failure); the log follows HEAD moving; a name git would take for an option is refused; Esc closes the naming window | `regress::the_history_finds_and_shows_commits` |
 | A diff's lines as shown: a CRLF file's \r not (a change of the line ending alone said), a minified line cut past 10,000 characters | `gitdiff::tests::a_line_is_shown_as_read` |
 | A list's keys (the Changes, the Log): a move from nothing to the first, kept inside; scrolled into view only when out of it | `gitui::tests::a_list_moves_by_its_keys` |
-| Each command is in one of the menu's groups, none empty (Look's commands not under Git) | `ui_panels::tests::every_command_has_its_group` |
+| Each command is in one of the menu's groups, none empty (Look's commands not under Git) | `ui_panels::commands::tests::every_command_has_its_group` |
 | weft's git takes a path as it is: discarding b[1].txt leaves b1.txt alone (as a pattern it threw both away), a name starting ":" is a name | `host::tests::git_paths_are_taken_as_they_are` |
 | git where the files are: Files marks changes and says the branch and how many; the Git tab shows a diff, stages, commits, discards only when asked twice; an agent's git says the same | `regress::git_changes_are_shown_staged_and_committed` |
 | Serial log plain text: escapes left out, backspaces applied, Ctrl keys sent shown as ^C | `serial_log::tests::plain_text_leaves_out_escapes` |
 | The serial log writer keeps a character cut in two by a read whole; its file name and title | `serial_log::tests::the_writer_keeps_characters_whole` |
 | A serial log view as text, with times and > before what was sent; which way each choice shows | `serial_log::tests::a_view_as_text` |
-| Ctrl+Shift+Z is redo in a text field | `ui_panels::tests::redo_key_stays_with_a_text_field` |
-| Tab drag reorder; narrow tab rows; which tabs a tab's menu closes | `ui_panels::tests::dragged_tab_lands_between_tabs`, `narrow_tab_rows_keep_the_open_tab`, `app::close_tests::*` |
+| Ctrl+Shift+Z is redo in a text field | `ui_panels::commands::tests::redo_key_stays_with_a_text_field` |
+| Tab drag reorder; narrow tab rows; which tabs a tab's menu closes | `ui_panels::tabbar::tests::dragged_tab_lands_between_tabs`, `narrow_tab_rows_keep_the_open_tab`, `app::close_tests::*` |
 | Palette reopens full height, at the top | `regress::palette_reopens_full_height_at_the_top` |
-| Palette: fuzzy by default; text, glob, regex; mode kept | `ui_panels::tests::the_palette_matches_fuzzy_text_glob_or_regex`, `regress::the_palette_is_fuzzy_and_its_mode_is_kept` |
+| Palette: fuzzy by default; text, glob, regex; mode kept | `ui_panels::palette::tests::the_palette_matches_fuzzy_text_glob_or_regex`, `regress::the_palette_is_fuzzy_and_its_mode_is_kept` |
 | Version in Help and About; the version line; CHANGELOG has it | `regress::the_version_is_shown`, `version::tests::the_version_line` |
 | Display test: its pages fit, open from Help, show their lines; the logo in pixels | `display_test::tests::the_pages_fit_their_terminal`, `regress::the_display_test_window_shows_its_pages` |
+| A file changed only in another window: its last tab closing asks ("Close this window?", a terminal kept), weft's "Save and close" saves it there | `regress::another_windows_unsaved_file_is_asked_about_and_saved` |
+| A memo typed in a window just before it closes is written | `regress::a_memo_in_a_closing_window_is_written` |
+| A restart chosen in another window asks about every window's unsaved files, in that window | `regress::a_restart_from_another_window_asks_about_every_window` |
 | Closing weft with unsaved files asks, then closes | `regress::closing_weft_with_unsaved_files_asks` |
 | A restart brings back what was open | `regress::a_restart_brings_back_what_was_open` |
 | The timed save writes state.json only when something changed | `regress::the_timed_save_writes_only_changes` |
@@ -330,8 +333,8 @@ What the numbers don't show:
 | Dialogs fit a small window | `regress::dialogs_fit_a_small_window` |
 | Esc closes every dialog, menu and picker; it goes to what has the keyboard (the shell, a composer or the palette on top) | `regress::every_dialog_closes_on_escape`, `regress::escape_goes_to_what_has_the_keyboard` |
 | The composer sends on Enter (its text then its Enter, not asked about as a paste, bracketed or not); Tab completes | `regress::the_composer_sends_on_enter`, `app::tests::completion_lcp_then_cycle` |
-| A memo is typed and saved by its button; its tab is named after its first line; the list, newest first | `regress::a_memo_is_typed_and_saved`, `ui_panels::tests::memo_tab_is_named_after_the_first_line`, `app::tests::memo_list_newest_first_with_titles` |
-| Privacy: "never" reads 0 while typed in | `ui_panels::tests::never_reads_zero_once_clicked` |
+| A memo is typed and saved by its button; its tab is named after its first line; the list, newest first | `regress::a_memo_is_typed_and_saved`, `ui_panels::editor_ui::tests::memo_tab_is_named_after_the_first_line`, `app::tests::memo_list_newest_first_with_titles` |
+| Privacy: "never" reads 0 while typed in | `ui_panels::dialogs::records_window::tests::never_reads_zero_once_clicked` |
 | Restart: a newer weft lights the button | `regress::a_newer_weft_offers_a_restart` |
 
 ## Panels and layout
@@ -344,7 +347,7 @@ What the numbers don't show:
 | The editor's Tabs list shows every open tab by kind (files, git) and every memo, one search, a click goes to the tab | `regress::the_tabs_list_shows_each_kind_and_goes_to_a_tab` |
 | A border dragged changes only the two panels beside it (terminal | side dragged, the editor left of the terminal changed too) | `app::layout_tests::a_border_moves_its_two_panels_only` |
 | Split side panels / editors; old settings load | `app::layout_tests::a_second_editor_beside_the_first`, `settings_from_before_split_panels_still_load`, `ui_term::tests::dragging_a_pane_header_moves_the_pane` (second editor by its grip) |
-| Side panels following the terminal | `ui_panels::tests::side_panels_that_follow_the_terminal_follow_it` |
+| Side panels following the terminal | `ui_panels::layout::tests::side_panels_that_follow_the_terminal_follow_it` |
 | Files follows the terminal that has the keyboard: a click on a tab, Alt+number, Ctrl+Shift+Tab, the tab left after one is closed, a click in a pane of a split; switched on it goes there at once, switched off it stays (a tab click left it in the folder of the tab before) | `regress::files_follow_the_terminal_that_has_the_keyboard` |
 | Side panels and editors split, without overlapping | `regress::panels_split` |
 
@@ -364,12 +367,14 @@ What the numbers don't show:
 | Tree like the agent | `host::tests::tree_lists_names_like_the_agent` |
 | The filter's name list, nearest first: at the limit a folder next to the root is kept however big a deep one is; a link to a folder is gone into, a link back up not gone round; local and agent alike | `host::tests::tree_lists_the_nearest_first_and_through_links` |
 | Transfer ops; any host to any host; no overwrite | `host::tests::transfer_ops_copy_a_folder_in_chunks`, `transfer::tests::*` |
-| History search | `ui_panels::tests::history_search` |
+| History search | `ui_panels::side::history::tests::history_search` |
 | The Files filter: fuzzy and regex (said when it can't be read), a click selects, a double click or Enter opens, the menu copies the path and shows the file in the tree | `regress::the_files_filter_finds_names` |
 | The Search tab (from the » menu of a narrow panel): matches by file, ignore case, a click opens at the line, the menus copy path:line and the line, and show the file in Files | `regress::the_search_tab_finds_text_in_files` |
 | The Search tab's controls are inside a narrow side panel (the Search button was cut off at its edge) | `regress::the_search_tab_finds_text_in_files` |
 | A right click in a terminal set to copy / paste (the default on Windows): copies the selection and lets it go, pastes the clipboard when nothing is selected; Shift+right-click opens the menu, whose Paste pastes (into the terminal, not the menu's button); set to menu: the menu | `regress::a_right_click_copies_or_pastes` |
 | A search stops: by Stop or the next search, with what it found; this PC's on a thread of its own (a whole home folder's held up Files and opening files for a minute); a stop of another search leaves the one going on alone; the agent's by rg, grep or Python, one asked before but started after stopped at once | `host::tests::a_search_is_stopped` |
+| Windows: a terminal tab moves to a new window and back (Move to new window / Move to window), its session the same; a window left with no tab closes; a tab dragged out of the window opens a new window where it is let go of, onto another window's tab bar it goes there between the tabs it was dropped between, the only tab of the main window stays; a file opened in another window opens in its editor; opened again from the main window it is shown there, not copied; what a terminal there says (a notice) shows there; another window's × closes it and its sessions, not weft; weft's own dialogs (Settings) show in one window, not in each | `regress::a_tab_moves_between_windows` |
+| Windows come back with weft: closed and started again, the other windows open again, each with its tabs and its files (kept in the main window's place in state.json); one closed before does not come back | `regress::windows_come_back_with_weft` |
 | Two searches at once: the second's shown, the first's answer passed over; one going on shows its seconds and Stop, which asks its host | `regress::a_search_is_replaced_or_stopped` |
 | The Commands tab: newest first, how each ended, a click goes to it, copy command and output. History: what was recorded, found by text, in the output when asked, opened with its output; Records… | `regress::the_commands_and_history_tabs` |
 | New folder, new file, rename, delete (this PC) | `host::tests::file_operations`, `fileops::tests::parents_and_names` |
@@ -380,6 +385,11 @@ What the numbers don't show:
 | The hint beside a dragged file leaves its row readable | `transfer::tests::the_drop_hint_leaves_its_row_readable` |
 | Procs on this PC: list and kill; in its panel | `host::tests::local_processes_list_and_kill`, `regress::procs_lists_this_pc` |
 | A process list from another host is dropped | `app::tests::a_process_list_from_another_host_is_dropped` |
+| The structure holds (architecture.md 0.2/0.3/0.6): weft-core has no egui, the model draws nothing, egui ids carry the window, requests are typed, weft closes by its main window | `structure::weft_core_draws_nothing`, `the_model_does_not_draw`, `egui_ids_carry_the_window`, `requests_are_typed`, `weft_closes_by_its_main_window` (Close to the main window) |
+| Agent requests are typed (`agent::Op`); their JSON is what the agent has always read | `agent::tests::ops_are_the_agents_json` |
+| A window's ids, tab bar state and search numbers are its own | `app::tests::a_windows_own_state_is_its_own` |
+| App-wide notices in the window last focused, a terminal's in its window | `app::tests::notices_go_to_their_window` |
+| An answer goes to the window that asked; that window closed: a save kept, a panel's list dropped | `app::tests::an_answer_goes_to_the_window_that_asked` |
 
 ## Editor and markdown
 
@@ -395,7 +405,7 @@ What the numbers don't show:
 | Tables: fit the width, wrap in columns, rows' source | `md::tests::tables_hide_pipes_and_align_columns`, `a_wide_table_wraps_inside_its_columns` |
 | Unsaved / saved / copied marks; Rich ⇄ Source; Read mode | `regress::editor_marks_buttons_and_read_mode` |
 | Double-click selects a word (Hangul, line ends) | `widgets::word_tests::*` |
-| Memos never ask to overwrite their own save | `ui_panels::tests::memos_never_conflict_with_their_own_saves` |
+| Memos never ask to overwrite their own save | `ui_panels::editor_ui::tests::memos_never_conflict_with_their_own_saves` |
 | Find / replace | `editfind::tests::*` |
 | Syntax colours: many languages, a changed line gives what the whole file gives, find marks; speed (ignored) | `highlight::tests::*` |
 | Hidden images leave the GPU | `regress::hidden_images_leave_the_gpu` |
@@ -415,11 +425,11 @@ What the numbers don't show:
 | Ctrl+V given to a full-screen program ("auto") with text copied: said once a run where pasting is | `regress::ctrl_v_given_to_a_full_screen_program_is_said_once` |
 | Keyboard shortcuts: a click on a key opens its menu (who gets it, remove), Esc closes the menu only, the × removes; a key that types is not taken and says why; the search has the keyboard on opening | `regress::the_keys_window_asks_before_it_removes` |
 | Toasts: kept while hovered, a click closes one, an error stays until clicked (notes make room first), a note goes | `regress::toasts_stay_while_read` |
-| Mac defaults: Alt+digit tabs are ⌘+digit, the composer is ⌘⇧., Ctrl is ⌘ (⌃Tab stays) | `ui_panels::tests::a_mac_gets_its_own_keys` |
-| A key that types (a letter, Shift+letter, Enter, an arrow) is not bound alone; F keys, Insert and Shift with a key that types no character (Shift+PageUp, Shift+Enter) can be | `ui_panels::tests::a_key_that_types_is_not_bound_alone` |
+| Mac defaults: Alt+digit tabs are ⌘+digit, the composer is ⌘⇧., Ctrl is ⌘ (⌃Tab stays) | `ui_panels::commands::tests::a_mac_gets_its_own_keys` |
+| A key that types (a letter, Shift+letter, Enter, an arrow) is not bound alone; F keys, Insert and Shift with a key that types no character (Shift+PageUp, Shift+Enter) can be | `ui_panels::commands::tests::a_key_that_types_is_not_bound_alone` |
 | Each of weft's keys says who gets it in a terminal (settings "keys": a list, or each key with "weft"/"program"/"auto"): a key given to the program reaches it and its command does not run; paste's Ctrl+V is "auto" by default, "program" ^V at a prompt, "weft" a paste in vim; a key taken off paste is the program's; paste on F5 asks the clipboard; ⌘ keys stay weft's; outside a terminal the keys are weft's | `regress::each_key_says_who_gets_it_in_a_terminal` |
 | Ctrl and ⌘ are two keys; a Mac's defaults have ⌘ for Ctrl (settings read as written); "Cmd+" read and written | `keys::tests::ctrl_and_cmd_are_two_keys`, `keys::tests::parse_and_label` |
-| Table cells: letters, a cell, a block; Ctrl+C; the menu | `ui_panels::tests::a_table_selection_copies_letters_a_cell_or_a_block`, `regress::table_cells_select_and_copy` |
+| Table cells: letters, a cell, a block; Ctrl+C; the menu | `ui_panels::editor_ui::tests::a_table_selection_copies_letters_a_cell_or_a_block`, `regress::table_cells_select_and_copy` |
 | Closing an unsaved file asks: save, drop, cancel, off | `regress::closing_an_unsaved_file_asks` |
 | Saving then closing asks about what changed meanwhile; Cancel closes nothing later | `regress::saving_then_closing_asks_about_what_changed_meanwhile` |
 | A save finds its file after a rename | `app::tests::a_save_finds_its_file_after_a_rename` |

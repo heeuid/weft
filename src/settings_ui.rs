@@ -93,13 +93,13 @@ fn host_kind(k: &HostKind) -> String {
 impl App {
     pub fn open_settings_window(&mut self, page: Page) {
         let text = self.advanced_text();
-        self.settings_window = Some(SettingsWindow { page, shown: text.clone(), text, ..Default::default() });
+        self.model.settings_window = Some(SettingsWindow { page, shown: text.clone(), text, ..Default::default() });
     }
 
     /// What Advanced shows: settings.json without the session; while the
     /// file is not valid, the file as it is (to be fixed, session and all).
     fn advanced_text(&self) -> String {
-        self.settings_bad.clone().unwrap_or_else(|| editable_json(&self.settings))
+        self.model.settings_bad.clone().unwrap_or_else(|| editable_json(&self.model.settings))
     }
 
     /// Settings from settings.json's text: what it names replaces what is
@@ -115,7 +115,7 @@ impl App {
         }
         let given: Vec<String> = o.keys().cloned().collect();
         // weft's own part, as it is.
-        if let Ok(Value::Object(now)) = serde_json::to_value(&self.settings) {
+        if let Ok(Value::Object(now)) = serde_json::to_value(&self.model.settings) {
             for k in STATE_KEYS {
                 if let Some(x) = now.get(k) {
                     o.insert(k.to_string(), x.clone());
@@ -130,10 +130,10 @@ impl App {
                 notes.push(format!("\"{k}\" is not a setting of weft's: left out"));
             }
         }
-        if new.console_host != self.settings.console_host || new.renderer != self.settings.renderer {
+        if new.console_host != self.model.settings.console_host || new.renderer != self.model.settings.renderer {
             notes.push("the console host and the graphics backend are read as weft starts: from the next start".into());
         }
-        let old = std::mem::replace(&mut self.settings, new);
+        let old = std::mem::replace(&mut self.model.settings, new);
         self.settings_changed(&old);
         Ok(notes)
     }
@@ -141,15 +141,15 @@ impl App {
     /// What a change of settings needs besides the value: fonts loaded,
     /// keys bound, the password vault told, Files told whether to follow.
     pub fn settings_changed(&mut self, old: &Settings) {
-        let s = &self.settings;
+        let s = &self.model.settings;
         let fonts = s.term_font != old.term_font || s.icon_font != old.icon_font;
         let listed = (s.show_hidden, s.show_ignored) != (old.show_hidden, old.show_ignored);
         let keys = s.keys != old.keys;
         let vault = serde_json::to_value(s.passwords).ok() != serde_json::to_value(old.passwords).ok();
         let follow = (s.follow_cwd != old.follow_cwd).then_some(s.follow_cwd);
         let lsp = s.lsp != old.lsp;
-        crate::records::set_switches(&self.settings.records);
-        crate::host::set_pythons(&self.settings.remote_python);
+        crate::records::set_switches(&self.model.settings.records);
+        crate::host::set_pythons(&self.model.settings.remote_python);
         if lsp {
             self.lsp_settings_changed();
         }
@@ -157,24 +157,24 @@ impl App {
             self.apply_fonts();
         }
         if listed {
-            self.dir_cache.clear();
+            self.model.dir_cache.clear();
         }
         if keys {
             self.rebuild_keys();
         }
         if vault {
-            self.secrets.configure(self.settings.passwords);
+            self.model.secrets.configure(self.model.settings.passwords);
         }
         if let Some(f) = follow {
-            self.side.follow = f;
-            for v in self.side_views.values_mut() {
+            self.win.side.follow = f;
+            for v in self.win.side_views.values_mut() {
                 v.follow = f;
             }
         }
     }
 
     pub fn ui_settings_window(&mut self, ctx: &egui::Context) {
-        let Some(mut w) = self.settings_window.take() else { return };
+        let Some(mut w) = self.model.settings_window.take() else { return };
         // An unedited Advanced text follows the settings as they change.
         let now = self.advanced_text();
         if w.text == w.shown && now != w.shown {
@@ -182,7 +182,7 @@ impl App {
             w.shown = now;
         }
         let mut open = true;
-        let before = self.settings.clone();
+        let before = self.model.settings.clone();
         crate::widgets::dialog(ctx, "Settings", vec2(620.0, 560.0)).open(&mut open).resizable(true).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 for (page, label) in [(Page::General, "General"), (Page::Hosts, "Hosts"), (Page::Lsp, "Language servers"), (Page::Advanced, "Advanced (settings.json)")] {
@@ -193,7 +193,7 @@ impl App {
             });
             ui.separator();
             // settings.json not valid: said, with the way out.
-            if self.settings_bad.is_some() {
+            if self.model.settings_bad.is_some() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("settings.json has an error: weft goes on with the settings it has and saves nothing to the file. Once it is fixed (under Advanced, or in any editor), the file's settings are used: what is changed here meanwhile is not kept. Or").color(theme::warn()));
                     if ui.button("write weft's settings over it").clicked() {
@@ -211,7 +211,7 @@ impl App {
         });
         // Changed here: taken up at once, saved when let go (a slider held
         // changes every frame).
-        if editable_json(&self.settings) != editable_json(&before) {
+        if editable_json(&self.model.settings) != editable_json(&before) {
             self.settings_changed(&before);
             w.unsaved = true;
         }
@@ -220,7 +220,7 @@ impl App {
             self.save_settings();
         }
         if open {
-            self.settings_window = Some(w);
+            self.model.settings_window = Some(w);
         } else if w.unsaved {
             self.save_settings();
         }
@@ -236,7 +236,7 @@ impl App {
         };
         let mut open_cmd: Option<crate::ui_panels::Cmd> = None;
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let s = &mut self.settings;
+            let s = &mut self.model.settings;
             head(ui, "Look");
             egui::Grid::new("settings-look").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
                 ui.label("Theme");
@@ -368,15 +368,15 @@ impl App {
     fn settings_hosts(&mut self, ui: &mut egui::Ui, w: &mut SettingsWindow) {
         ui.label(RichText::new("Hosts weft keeps: ssh hosts connected to, serial consoles opened. Forget one to take it off the lists (one a tab uses: close the tab first).").size(12.0).color(theme::text_dim()));
         ui.add_space(6.0);
-        if self.settings.profiles.is_empty() {
+        if self.model.settings.profiles.is_empty() {
             ui.label(RichText::new("none yet").color(theme::text_faint()));
             return;
         }
-        let in_use: Vec<String> = self.panes.values().map(|p| p.host.clone()).collect();
+        let in_use: Vec<String> = self.model.panes.values().map(|p| p.host.clone()).collect();
         let mut forget: Option<String> = None;
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("settings-hosts").num_columns(3).striped(true).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
-                for p in &self.settings.profiles {
+                for p in &self.model.settings.profiles {
                     ui.label(RichText::new(&p.name).strong());
                     let mut kind = host_kind(&p.kind);
                     if in_use.contains(&p.name) {
@@ -401,8 +401,8 @@ impl App {
             });
         });
         if let Some(name) = forget {
-            self.settings.profiles.retain(|p| p.name != name);
-            self.settings.remote_shells.remove(&name);
+            self.model.settings.profiles.retain(|p| p.name != name);
+            self.model.settings.remote_shells.remove(&name);
             w.forget = None;
             self.toast(format!("{name} forgotten"), ToastKind::Info);
         }
@@ -420,21 +420,21 @@ impl App {
                 // settings as they are now (an edit outside taken first;
                 // a host kept meanwhile, a theme picked: not undone).
                 self.poll_prefs_now();
-                let text = match (as_weft_reads(&w.shown), as_weft_reads(&w.text), self.settings_bad.is_none()) {
+                let text = match (as_weft_reads(&w.shown), as_weft_reads(&w.text), self.model.settings_bad.is_none()) {
                     (Some(base), Some(mine), true) => {
-                        let mut now = as_weft_reads(&editable_json(&self.settings)).unwrap_or_default();
+                        let mut now = as_weft_reads(&editable_json(&self.model.settings)).unwrap_or_default();
                         merge_changed(Some(&base), &mine, &mut now);
                         serde_json::to_string(&Value::Object(now)).unwrap_or_default()
                     }
                     _ => w.text.clone(),
                 };
-                let old = self.settings.clone();
+                let old = self.model.settings.clone();
                 match self.apply_settings_text(&text) {
                     Ok(notes) => {
                         // Saved: what changed, over the file as it is; over a
                         // file that was not valid, all of it (fixed here),
                         // with the hosts tabs use.
-                        if self.settings_bad.is_some() {
+                        if self.model.settings_bad.is_some() {
                             self.keep_hosts_in_use(&old);
                             self.settings_take_over();
                         } else {

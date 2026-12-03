@@ -101,12 +101,12 @@ fn scenes() {
     h.frames(3);
     save(&mut h, "02-terminal-search");
     h.key(Key::Escape, Modifiers::NONE);
-    h.app.panes.values_mut().for_each(|p| p.search = None);
+    h.app.model.panes.values_mut().for_each(|p| p.search = None);
     h.command("composer");
     h.type_text("git status");
     h.frames(3);
     save(&mut h, "03-composer");
-    h.app.panes.values_mut().for_each(|p| p.composer = None);
+    h.app.model.panes.values_mut().for_each(|p| p.composer = None);
     h.command("split_right");
     h.command("split_down");
     h.frames(20);
@@ -147,13 +147,13 @@ fn scenes() {
     let mut h = Harness::new(base(json!({})));
     settle(&mut h);
     h.app.open_file("local", &format!("{root}/src/main.rs"), 1);
-    h.wait_for(30.0, |h| h.shows("HashMap") && h.app.editor.files.iter().all(|f| !f.loading));
+    h.wait_for(30.0, |h| h.shows("HashMap") && h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading));
     // Syntax colours arrive from a thread: give them a moment.
     std::thread::sleep(std::time::Duration::from_millis(1500));
     h.frames(10);
     save(&mut h, "15-editor-source");
     h.app.open_file("local", &format!("{root}/docs/notes.md"), 1);
-    h.wait_for(30.0, |h| h.shows("Notes") && h.app.editor.files.iter().all(|f| !f.loading));
+    h.wait_for(30.0, |h| h.shows("Notes") && h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| !f.loading));
     std::thread::sleep(std::time::Duration::from_millis(1500));
     h.frames(10);
     save(&mut h, "16-markdown-rich");

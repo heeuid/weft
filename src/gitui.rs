@@ -10,7 +10,7 @@
 use crate::app::{App, Pending};
 use crate::theme;
 use egui::{Color32, RichText, ScrollArea, TextEdit, Ui};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -116,7 +116,33 @@ pub fn into_view(to: usize, view: (usize, usize), view_h: f32, row_h: f32) -> Op
 }
 
 #[derive(Default)]
-pub struct GitState {
+/// What weft knows of git, the same for every window (docs/architecture.md
+/// 0.1.1): the work trees of folders, their state, what a command of ours
+/// left to do. In `model.git`.
+pub struct GitData {
+    /// Each work tree's branches, tags and stashes, by (host, top).
+    pub refs: HashMap<(String, String), crate::gitrefs_ui::RefsData>,
+    /// A folder's work tree, by (host, folder): its top and the folder's
+    /// place in it; None, in none.
+    roots: HashMap<(String, String), Option<(String, String)>>,
+    /// When a folder's work tree is to be asked for (again): asked and
+    /// not answered yet, then once its answer could be lost; not to be told
+    /// then, a few seconds on. None: not to be asked.
+    asked_roots: HashMap<(String, String), Instant>,
+    /// Why a folder's work tree could not be told (git missing there, an
+    /// ownership it does not trust): said, and asked again later.
+    root_errors: HashMap<(String, String), String>,
+    /// Each work tree's state, by (host, top).
+    repos: HashMap<(String, String), Repo>,
+    /// A conflict's file taken from one side: staged (resolved) once that
+    /// is done (host, work tree, what, path).
+    then_add: Option<(String, String, String, String)>,
+}
+
+/// A window's Git tab: what it shows and what is typed and pressed in it.
+/// In `win.git`.
+#[derive(Default)]
+pub struct GitView {
     /// The commit message to be given the keyboard (git_commit from a menu).
     pub focus_message: bool,
     /// The Changes list's row gone to by its keys (path, staged): kept
@@ -131,20 +157,6 @@ pub struct GitState {
     pub history: HashMap<(String, String), crate::gitlog_ui::History>,
     /// A branch or a tag being named.
     pub naming: Option<crate::gitlog_ui::Naming>,
-    /// Each work tree's branches, tags and stashes, by (host, top).
-    pub refs: HashMap<(String, String), crate::gitrefs_ui::RefsView>,
-    /// A folder's work tree, by (host, folder): its top and the folder's
-    /// place in it; None, in none.
-    roots: HashMap<(String, String), Option<(String, String)>>,
-    /// When a folder's work tree is to be asked for (again): asked and
-    /// not answered yet, then once its answer could be lost; not to be told
-    /// then, a few seconds on. None: not to be asked.
-    asked_roots: HashMap<(String, String), Instant>,
-    /// Why a folder's work tree could not be told (git missing there, an
-    /// ownership it does not trust): said, and asked again later.
-    root_errors: HashMap<(String, String), String>,
-    /// Each work tree's state, by (host, top).
-    repos: HashMap<(String, String), Repo>,
     /// The Git tab's commit message.
     pub message: String,
     /// A file (its work tree's top, its path) whose changes Discard was
@@ -166,9 +178,8 @@ pub struct GitState {
     amend_last: Option<String>,
     /// A blame asked for, its work tree not known yet (crate::blame_ui).
     pub blame_wanted: Option<crate::blame_ui::BlameWanted>,
-    /// A conflict's file taken from one side: staged (resolved) once that
-    /// is done (host, work tree, what, path).
-    then_add: Option<(String, String, String, String)>,
+    /// Each work tree's Branches section, by (host, top).
+    pub refs: HashMap<(String, String), crate::gitrefs_ui::RefsView>,
 }
 
 #[derive(Default)]
@@ -194,7 +205,7 @@ struct Repo {
 }
 
 /// A folder's work tree as Files shows it.
-pub struct GitView {
+pub struct FolderGit {
     /// The folder Files shows, and its place in the work tree.
     dir: String,
     prefix: String,
@@ -202,7 +213,7 @@ pub struct GitView {
     pub status: Arc<Status>,
 }
 
-impl GitView {
+impl FolderGit {
     /// The work tree's path for a path under the folder shown.
     pub fn rel(&self, path: &str) -> Option<String> {
         let r = rel_in(&self.dir, path)?;
@@ -255,7 +266,7 @@ pub fn mark_meaning(m: char) -> &'static str {
 }
 
 #[cfg(test)]
-impl GitState {
+impl GitData {
     /// How many work trees have a command of ours running.
     pub fn repos_busy(&self) -> usize {
         self.repos.values().filter(|r| r.busy.is_some()).count()
@@ -266,7 +277,7 @@ impl App {
     /// The state of `paths` in the work tree `top` as last asked, to tell a
     /// change by (crate::diffview).
     pub fn git_seen(&self, host: &str, top: &str, paths: &[String]) -> String {
-        self.git.repos.get(&(host.to_string(), top.to_string())).and_then(|r| r.status.as_ref()).map(|s| crate::diffview::seen_of(s, paths)).unwrap_or_default()
+        self.model.git.repos.get(&(host.to_string(), top.to_string())).and_then(|r| r.status.as_ref()).map(|s| crate::diffview::seen_of(s, paths)).unwrap_or_default()
     }
 }
 
@@ -290,17 +301,17 @@ impl App {
     /// had.
     fn git_root(&mut self, host: &str, dir: &str) -> Option<(String, String)> {
         let key = (host.to_string(), dir.trim_end_matches('/').to_string());
-        let next = self.git.asked_roots.get(&key).copied();
-        let known = self.git.roots.get(&key).cloned();
+        let next = self.model.git.asked_roots.get(&key).copied();
+        let known = self.model.git.roots.get(&key).cloned();
         let again = match (next, &known) {
             (None, None) => true,
             (Some(t), _) => Instant::now() >= t,
             _ => false,
         };
         if again {
-            self.git.asked_roots.insert(key.clone(), Instant::now() + LOST);
+            self.model.git.asked_roots.insert(key.clone(), Instant::now() + LOST);
             let args: Vec<&str> = git::ROOT_ARGS.to_vec();
-            self.request(host, json!({"op": "git", "dir": dir, "args": args}), Pending::GitRoot { dir: key.1.clone() });
+            self.request(host, weft_core::agent::Op::Git { dir: dir.to_string(), args: weft_core::agent::strings(args), input: None }, Pending::GitRoot { dir: key.1.clone() });
         }
         known.flatten()
     }
@@ -311,46 +322,46 @@ impl App {
         if let Some(r) = self.git_root(host, dir) {
             return Some(Some(r));
         }
-        self.git.roots.get(&(host.to_string(), dir.trim_end_matches('/').to_string())).cloned()
+        self.model.git.roots.get(&(host.to_string(), dir.trim_end_matches('/').to_string())).cloned()
     }
 
     /// Amend unticked: the message typed before it put back. The last
     /// commit's, edited, is kept when nothing was typed before; else the
     /// typed one wins (that edit said gone).
     fn amend_off(&mut self) {
-        let saved = std::mem::take(&mut self.git.amend_saved);
-        let edited = self.git.amend_last.as_ref().is_some_and(|l| *l != self.git.message) && !self.git.message.trim().is_empty();
+        let saved = std::mem::take(&mut self.win.git.amend_saved);
+        let edited = self.win.git.amend_last.as_ref().is_some_and(|l| *l != self.win.git.message) && !self.win.git.message.trim().is_empty();
         if !edited || !saved.trim().is_empty() {
             if edited {
                 self.toast("Amend off: the message typed before it is back (the last commit's, edited, is not kept)".to_string(), crate::app::ToastKind::Info);
             }
-            self.git.message = saved;
+            self.win.git.message = saved;
         }
-        (self.git.amend, self.git.amend_last) = (None, None);
+        (self.win.git.amend, self.win.git.amend_last) = (None, None);
     }
 
     /// `dir`'s work tree asked of git again now (a blame asked for: an
     /// old error, or "none" from before a git init, not taken as said).
     pub fn git_root_ask_again(&mut self, host: &str, dir: &str) {
         let key = (host.to_string(), dir.trim_end_matches('/').to_string());
-        self.git.root_errors.remove(&key);
-        if self.git.roots.get(&key).is_some_and(|r| r.is_none()) {
-            self.git.roots.remove(&key);
+        self.model.git.root_errors.remove(&key);
+        if self.model.git.roots.get(&key).is_some_and(|r| r.is_none()) {
+            self.model.git.roots.remove(&key);
         }
-        self.git.asked_roots.remove(&key);
+        self.model.git.asked_roots.remove(&key);
     }
 
     /// Why `dir`'s work tree could not be told, if it could not.
     pub fn git_root_error(&self, host: &str, dir: &str) -> Option<String> {
-        self.git.root_errors.get(&(host.to_string(), dir.trim_end_matches('/').to_string())).cloned()
+        self.model.git.root_errors.get(&(host.to_string(), dir.trim_end_matches('/').to_string())).cloned()
     }
 
     /// The state of the work tree `dir` is in, kept fresh while asked for.
-    pub fn git_status_at(&mut self, host: &str, dir: &str) -> Option<GitView> {
+    pub fn git_status_at(&mut self, host: &str, dir: &str) -> Option<FolderGit> {
         let (top, prefix) = self.git_root(host, dir)?;
         let key = (host.to_string(), top.clone());
-        let focused = self.ctx.input(|i| i.focused);
-        let repo = self.git.repos.entry(key.clone()).or_default();
+        let focused = self.model.ctx.input(|i| i.focused);
+        let repo = self.model.git.repos.entry(key.clone()).or_default();
         let every = FRESH.max(repo.took * 5);
         let stale = repo.at.is_none_or(|t| t.elapsed() >= every);
         // Lost answers: asked again, buttons back.
@@ -366,15 +377,15 @@ impl App {
             self.git_refresh(host, &top);
         }
         if focused {
-            self.ctx.request_repaint_after(every);
+            self.model.ctx.request_repaint_after(every);
         }
-        let repo = self.git.repos.get(&key)?;
+        let repo = self.model.git.repos.get(&key)?;
         let status = repo.status.clone()?;
-        Some(GitView { dir: dir.trim_end_matches('/').to_string(), prefix, top, status })
+        Some(FolderGit { dir: dir.trim_end_matches('/').to_string(), prefix, top, status })
     }
 
     pub fn git_refresh(&mut self, host: &str, top: &str) {
-        let repo = self.git.repos.entry((host.to_string(), top.to_string())).or_default();
+        let repo = self.model.git.repos.entry((host.to_string(), top.to_string())).or_default();
         // Not while a command of ours runs there: the state read meanwhile
         // could be from before it ends (shown, and a click landed on a row
         // that moved); its end asks again.
@@ -385,19 +396,19 @@ impl App {
         repo.stale = false;
         let git_dir = repo.git_dir.clone();
         let args: Vec<&str> = git::STATUS_ARGS.to_vec();
-        self.request(host, json!({"op": "git", "dir": top, "args": args}), Pending::GitStatus { top: top.to_string() });
+        self.request(host, weft_core::agent::Op::Git { dir: top.into(), args: weft_core::agent::strings(args), input: None }, Pending::GitStatus { top: top.to_string() });
         // A merge, a rebase… in progress: the names in its git folder.
         if let Some(d) = git_dir {
-            self.request(host, json!({"op": "list", "path": d, "hidden": true}), Pending::GitUnderway { top: top.to_string() });
+            self.request(host, weft_core::agent::Op::List { path: d.to_string(), hidden: true, ignored: None, mode: false }, Pending::GitUnderway { top: top.to_string() });
         }
     }
 
     /// Folders listed anew (Files' refresh): their work trees are asked
     /// for again (what was known shown meanwhile).
     pub fn git_forget(&mut self, host: &str) {
-        let keys: Vec<_> = self.git.roots.keys().filter(|(h, _)| h == host).cloned().collect();
+        let keys: Vec<_> = self.model.git.roots.keys().filter(|(h, _)| h == host).cloned().collect();
         for k in keys {
-            self.git.asked_roots.insert(k, Instant::now());
+            self.model.git.asked_roots.insert(k, Instant::now());
         }
     }
 
@@ -405,7 +416,7 @@ impl App {
     /// after it.
     /// A command of ours running in that work tree, if one is.
     pub fn git_busy(&self, host: &str, top: &str) -> Option<String> {
-        self.git.repos.get(&(host.to_string(), top.to_string())).and_then(|r| r.busy.as_ref().map(|b| b.0.clone()))
+        self.model.git.repos.get(&(host.to_string(), top.to_string())).and_then(|r| r.busy.as_ref().map(|b| b.0.clone()))
     }
 
     /// A command of ours there under way (`what`), or none now: the
@@ -414,24 +425,24 @@ impl App {
     /// kept to put back when unticked).
     pub fn on_git_last_message(&mut self, host: &str, top: String, ok: bool, r: &Value) {
         let _ = host;
-        if self.git.amend.as_deref() != Some(top.as_str()) || self.git.amend_last.is_some() {
+        if self.win.git.amend.as_deref() != Some(top.as_str()) || self.win.git.amend_last.is_some() {
             return;
         }
         if ok && r["code"].as_i64() == Some(0) {
             let last = r["out"].as_str().unwrap_or("").replace("\r\n", "\n").trim_end().to_string();
             // (Typed on meanwhile: theirs kept.)
-            if self.git.message == self.git.amend_saved {
-                self.git.message = last.clone();
+            if self.win.git.message == self.win.git.amend_saved {
+                self.win.git.message = last.clone();
             }
-            self.git.amend_last = Some(last);
+            self.win.git.amend_last = Some(last);
         } else {
-            self.git.amend = None;
+            self.win.git.amend = None;
             self.toast("Amend: the last commit's message could not be read".to_string(), crate::app::ToastKind::Error);
         }
     }
 
     pub fn git_set_busy(&mut self, host: &str, top: &str, what: Option<&str>) {
-        let repo = self.git.repos.entry((host.to_string(), top.to_string())).or_default();
+        let repo = self.model.git.repos.entry((host.to_string(), top.to_string())).or_default();
         repo.busy = what.map(|w| (w.to_string(), Instant::now()));
     }
 
@@ -448,15 +459,12 @@ impl App {
     }
 
     fn git_run(&mut self, host: &str, top: &str, what: &str, args: Vec<String>, input: Option<String>) {
-        let repo = self.git.repos.entry((host.to_string(), top.to_string())).or_default();
+        let repo = self.model.git.repos.entry((host.to_string(), top.to_string())).or_default();
         repo.busy = Some((what.to_string(), Instant::now()));
         if repo.asking.is_some() {
             repo.stale = true;
         }
-        let mut req = json!({"op": "git", "dir": top, "args": args});
-        if let Some(text) = input {
-            req["input"] = Value::String(text);
-        }
+        let req = weft_core::agent::Op::Git { dir: top.into(), args, input };
         self.request(host, req, Pending::GitDone { top: top.to_string(), what: what.to_string() });
     }
 
@@ -468,33 +476,33 @@ impl App {
         match pending {
             Pending::GitRoot { dir } => {
                 let key = (host.to_string(), dir);
-                self.git.asked_roots.remove(&key);
+                self.model.git.asked_roots.remove(&key);
                 if ok && code == 0 {
                     let root = git::parse_root(&out);
                     if let (Some((top, _)), Some(d)) = (&root, git::git_dir_of(&out)) {
-                        self.git.repos.entry((host.to_string(), top.clone())).or_default().git_dir = Some(d);
+                        self.model.git.repos.entry((host.to_string(), top.clone())).or_default().git_dir = Some(d);
                     }
-                    self.git.roots.insert(key.clone(), root);
-                    self.git.root_errors.remove(&key);
+                    self.model.git.roots.insert(key.clone(), root);
+                    self.model.git.root_errors.remove(&key);
                 } else if ok && git::not_a_repo(&said) {
                     // Asked again now and then (a git init or a clone in a
                     // terminal there).
-                    self.git.roots.insert(key.clone(), None);
-                    self.git.root_errors.remove(&key);
-                    self.git.asked_roots.insert(key, Instant::now() + Duration::from_secs(30));
+                    self.model.git.roots.insert(key.clone(), None);
+                    self.model.git.root_errors.remove(&key);
+                    self.model.git.asked_roots.insert(key, Instant::now() + Duration::from_secs(30));
                 } else {
                     // git missing there, an ownership it does not trust, the
                     // agent not there yet: said, asked again later (not
                     // taken for "in no work tree").
                     let why = if ok { said.lines().last().unwrap_or("git failed").to_string() } else { err };
-                    self.git.root_errors.insert(key.clone(), why);
-                    self.git.asked_roots.insert(key, Instant::now() + Duration::from_secs(10));
+                    self.model.git.root_errors.insert(key.clone(), why);
+                    self.model.git.asked_roots.insert(key, Instant::now() + Duration::from_secs(10));
                 }
                 self.blame_wanted_now();
             }
             Pending::GitStatus { top } => {
                 let key = (host.to_string(), top.clone());
-                let repo = self.git.repos.entry(key.clone()).or_default();
+                let repo = self.model.git.repos.entry(key.clone()).or_default();
                 repo.took = repo.asking.map(|t| t.elapsed()).unwrap_or_default();
                 repo.asking = None;
                 repo.at = Some(Instant::now());
@@ -523,24 +531,24 @@ impl App {
                 }
             }
             Pending::GitDone { top, what } => {
-                if let Some(repo) = self.git.repos.get_mut(&(host.to_string(), top.clone())) {
+                if let Some(repo) = self.model.git.repos.get_mut(&(host.to_string(), top.clone())) {
                     repo.busy = None;
                 }
                 self.diffs_again(host, &top);
-                let sent = if what == "commit" || what == "amend" { self.git.committing.take() } else { None };
+                let sent = if what == "commit" || what == "amend" { self.win.git.committing.take() } else { None };
                 if ok && code == 0 {
                     let draft = if what == "amend" {
-                        (self.git.amend, self.git.amend_last) = (None, None);
-                        std::mem::take(&mut self.git.amend_saved)
+                        (self.win.git.amend, self.win.git.amend_last) = (None, None);
+                        std::mem::take(&mut self.win.git.amend_saved)
                     } else {
                         String::new()
                     };
-                    if let Some((_, _, _, path)) = self.git.then_add.take_if(|(h, t, w, _)| h == host && *t == top && *w == what) {
+                    if let Some((_, _, _, path)) = self.model.git.then_add.take_if(|(h, t, w, _)| h == host && *t == top && *w == what) {
                         self.git_run(host, &top, &format!("resolve {path}"), vec!["add".into(), "--".into(), path], None);
                         return;
                     }
-                    if sent.is_some_and(|m| m == self.git.message) {
-                        self.git.message = draft;
+                    if sent.is_some_and(|m| m == self.win.git.message) {
+                        self.win.git.message = draft;
                     }
                     // Another repository in a folder staged (git adds it as
                     // a bare commit, with a warning only): taken back.
@@ -563,7 +571,7 @@ impl App {
                     } else {
                         err
                     };
-                    self.git.then_add.take_if(|(h, t, w, _)| h == host && *t == top && *w == what);
+                    self.model.git.then_add.take_if(|(h, t, w, _)| h == host && *t == top && *w == what);
                     let hint = if what != "commit" && what != "amend" {
                         ""
                     } else if said.contains("No secret key") || said.contains("secret key not available") || said.contains("no default secret key") {
@@ -586,19 +594,19 @@ impl App {
                     return;
                 }
                 // rebase-apply: git am's or a rebase's, told by what is in it.
-                let git_dir = self.git.repos.get(&key).and_then(|r| r.git_dir.clone());
+                let git_dir = self.model.git.repos.get(&key).and_then(|r| r.git_dir.clone());
                 if let (true, Some(d)) = (names.iter().any(|n| n == "rebase-apply"), git_dir) {
-                    self.request(host, json!({"op": "list", "path": format!("{}/rebase-apply", d.trim_end_matches('/')), "hidden": true}), Pending::GitUnderwayApply { top, names });
+                    self.request(host, weft_core::agent::Op::List { path: format!("{}/rebase-apply", d.trim_end_matches('/')), hidden: true, ignored: None, mode: false }, Pending::GitUnderwayApply { top, names });
                     return;
                 }
-                if let Some(repo) = self.git.repos.get_mut(&key) {
+                if let Some(repo) = self.model.git.repos.get_mut(&key) {
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     repo.underway = Underway::of(&names, &[]);
                 }
             }
             Pending::GitUnderwayApply { top, names } => {
                 let apply: Vec<&str> = r["entries"].as_array().map(|a| a.iter().filter_map(|e| e["n"].as_str()).collect()).unwrap_or_default();
-                if let Some(repo) = self.git.repos.get_mut(&(host.to_string(), top)) {
+                if let Some(repo) = self.model.git.repos.get_mut(&(host.to_string(), top)) {
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     repo.underway = Underway::of(&names, &apply);
                 }
@@ -609,12 +617,12 @@ impl App {
 
     /// The Git side tab: the work tree of the folder Files shows.
     pub fn ui_git(&mut self, ui: &mut Ui) {
-        let Some((host, dir)) = self.side.root.clone() else {
+        let Some((host, dir)) = self.win.side.root.clone() else {
             ui.label(RichText::new("open a folder in Files first").color(theme::text_faint()));
             return;
         };
         let Some(view) = self.git_status_at(&host, &dir) else {
-            let none = self.git.roots.get(&(host.clone(), dir.trim_end_matches('/').to_string())).is_some_and(|r| r.is_none());
+            let none = self.model.git.roots.get(&(host.clone(), dir.trim_end_matches('/').to_string())).is_some_and(|r| r.is_none());
             let msg = match self.git_root_error(&host, &dir) {
                 Some(e) => format!("git could not tell: {e}"),
                 None if none => format!("{dir} is not in a git work tree"),
@@ -624,21 +632,21 @@ impl App {
             return;
         };
         let (top, st) = (view.top.clone(), view.status.clone());
-        let repo = self.git.repos.get(&(host.clone(), top.clone()));
+        let repo = self.model.git.repos.get(&(host.clone(), top.clone()));
         let busy = repo.and_then(|r| r.busy.clone());
         let error = repo.and_then(|r| r.error.clone());
         let cut = repo.is_some_and(|r| r.cut);
         let underway = repo.and_then(|r| r.underway);
-        if self.git.discard.as_ref().is_some_and(|(_, _, t)| t.elapsed() > ARMED) {
-            self.git.discard = None;
+        if self.win.git.discard.as_ref().is_some_and(|(_, _, t)| t.elapsed() > ARMED) {
+            self.win.git.discard = None;
         }
-        if self.git.stage_conflicts.is_some_and(|t| t.elapsed() > ARMED) {
-            self.git.stage_conflicts = None;
+        if self.win.git.stage_conflicts.is_some_and(|t| t.elapsed() > ARMED) {
+            self.win.git.stage_conflicts = None;
         }
-        if self.git.abort.is_some_and(|t| t.elapsed() > ARMED) {
-            self.git.abort = None;
+        if self.win.git.abort.is_some_and(|t| t.elapsed() > ARMED) {
+            self.win.git.abort = None;
         }
-        if busy.is_some() || self.git.discard.is_some() || self.git.stage_conflicts.is_some() || self.git.abort.is_some() {
+        if busy.is_some() || self.win.git.discard.is_some() || self.win.git.stage_conflicts.is_some() || self.win.git.abort.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         // The branch and how far from its upstream.
@@ -679,7 +687,7 @@ impl App {
                 let why = if b == "commit" || b == "amend" { "a signing key's passphrase window may be open, or a hook still at work" } else { "a hook may still be at work" };
                 ui.label(RichText::new(format!("{b}: {}s so far ({why})", since.elapsed().as_secs())).size(11.5).color(theme::warn()));
                 if ui.small_button("stop waiting").on_hover_text("the buttons back now; git still runs there until it ends (2 minutes at most), its answer said when it comes").clicked() {
-                    if let Some(r) = self.git.repos.get_mut(&(host.clone(), top.clone())) {
+                    if let Some(r) = self.model.git.repos.get_mut(&(host.clone(), top.clone())) {
                         r.busy = None;
                     }
                 }
@@ -694,22 +702,22 @@ impl App {
                 (Section::History, "Log", "the log: its graph, find a commit, see its changes"),
                 (Section::Refs, "Branches", "branches, remote branches, tags and stashes: check out, make, rename, delete; stash and apply"),
             ] {
-                if ui.selectable_label(self.git.section == s, RichText::new(label).size(12.5)).on_hover_text(tip).clicked() {
+                if ui.selectable_label(self.win.git.section == s, RichText::new(label).size(12.5)).on_hover_text(tip).clicked() {
                     // The branches read again on coming to them (a fetch,
                     // a stash or a tag made in a terminal moves no HEAD).
-                    if s == Section::Refs && self.git.section != s {
+                    if s == Section::Refs && self.win.git.section != s {
                         self.refs_changed(&host, &top);
                     }
-                    self.git.section = s;
+                    self.win.git.section = s;
                 }
             }
         });
-        if self.git.section == crate::gitlog_ui::Section::History {
+        if self.win.git.section == crate::gitlog_ui::Section::History {
             ui.separator();
             self.ui_git_history(ui, &host, &top);
             return;
         }
-        if self.git.section == crate::gitlog_ui::Section::Refs {
+        if self.win.git.section == crate::gitlog_ui::Section::Refs {
             ui.separator();
             self.ui_git_refs(ui, &host, &top, st.files.is_empty());
             return;
@@ -736,21 +744,21 @@ impl App {
                     let mut input = None;
                     // A merge's own message, if one was typed (a cherry-pick's
                     // or a revert's --continue goes on to their next commits).
-                    if u == Underway::Merge && !self.git.message.trim().is_empty() {
+                    if u == Underway::Merge && !self.win.git.message.trim().is_empty() {
                         a = vec!["commit".into(), "-F".into(), "-".into()];
-                        input = Some(self.git.message.clone());
-                        self.git.committing = Some(self.git.message.clone());
+                        input = Some(self.win.git.message.clone());
+                        self.win.git.committing = Some(self.win.git.message.clone());
                     }
                     let what = if input.is_some() { "commit" } else { "continue" };
                     self.git_run(&host, &top, what, a, input);
                 }
-                let armed = self.git.abort.is_some();
+                let armed = self.win.git.abort.is_some();
                 if !sequence && ui.add_enabled(busy.is_none(), egui::Button::new(RichText::new(if armed { "Abort?" } else { "Abort" }).color(if armed { theme::error() } else { theme::text_dim() })).small()).on_hover_text(format!("git {} --abort: back to before it (press again within 5 s)", u.word())).clicked() {
                     if armed {
-                        self.git.abort = None;
+                        self.win.git.abort = None;
                         self.git_run(&host, &top, "abort", vec![u.word().into(), "--abort".into()], None);
                     } else {
-                        self.git.abort = Some(Instant::now());
+                        self.win.git.abort = Some(Instant::now());
                     }
                 }
             });
@@ -768,39 +776,39 @@ impl App {
         let untracked: Vec<FileStatus> = st.files.iter().filter(|f| f.untracked).cloned().collect();
         let conflicts: Vec<FileStatus> = st.files.iter().filter(|f| f.conflict).cloned().collect();
         let msg_id = ui.make_persistent_id("git-message");
-        if std::mem::take(&mut self.git.focus_message) {
+        if std::mem::take(&mut self.win.git.focus_message) {
             ui.memory_mut(|m| m.request_focus(msg_id));
         }
         // The commit keys (Keyboard shortcuts: git_commit), exactly as
         // bound: Ctrl+Alt+Enter is not Ctrl+Enter.
-        let commit_keys = self.keymap.iter().find(|(c, _)| *c == crate::ui_panels::Cmd::GitCommit).map(|(_, k)| k.clone()).unwrap_or_default();
+        let commit_keys = self.model.keymap.iter().find(|(c, _)| *c == crate::ui_panels::Cmd::GitCommit).map(|(_, k)| k.clone()).unwrap_or_default();
         let commit_label = commit_keys.first().map(|k| k.label()).unwrap_or_else(|| "no key".into());
         let ctrl_enter = ui.memory(|m| m.has_focus(msg_id))
             && ui.input_mut(|i| {
                 let at = i.events.iter().position(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if commit_keys.iter().any(|s| s.matches(*key, *modifiers))));
                 at.map(|p| i.events.remove(p)).is_some()
             });
-        ui.add(TextEdit::multiline(&mut self.git.message).id(msg_id).hint_text(format!("commit message (the first line a short summary) · {commit_label}: commit")).desired_rows(2).desired_width(f32::INFINITY));
+        ui.add(TextEdit::multiline(&mut self.win.git.message).id(msg_id).hint_text(format!("commit message (the first line a short summary) · {commit_label}: commit")).desired_rows(2).desired_width(f32::INFINITY));
         let mut act: Option<(String, Vec<String>, Option<String>)> = None;
         let s = |v: &[&str]| -> Vec<String> { v.iter().map(|x| x.to_string()).collect() };
         // Amend: for this work tree only (ticked in another, it is off, the
         // message typed before it put back).
-        if self.git.amend.as_ref().is_some_and(|t| *t != top) {
+        if self.win.git.amend.as_ref().is_some_and(|t| *t != top) {
             self.amend_off();
         }
-        let amend = self.git.amend.as_deref() == Some(top.as_str());
+        let amend = self.win.git.amend.as_deref() == Some(top.as_str());
         let no_head = st.oid.is_empty() || st.oid == "(initial)";
         let mut amend_to: Option<bool> = None;
         ui.horizontal_wrapped(|ui| {
             let n = staged.len();
-            let can = (amend || n > 0) && !self.git.message.trim().is_empty() && busy.is_none() && underway.is_none() && !(amend && self.git.amend_last.is_none());
+            let can = (amend || n > 0) && !self.win.git.message.trim().is_empty() && busy.is_none() && underway.is_none() && !(amend && self.win.git.amend_last.is_none());
             let tip = if underway.is_some() {
                 "a merge or a rebase is in progress: Continue above"
-            } else if amend && self.git.amend_last.is_none() {
+            } else if amend && self.win.git.amend_last.is_none() {
                 "reading the last commit's message"
             } else if !amend && n == 0 {
                 "nothing staged: + a file below first"
-            } else if self.git.message.trim().is_empty() {
+            } else if self.win.git.message.trim().is_empty() {
                 "write a message first"
             } else if amend {
                 "the last commit made again: this message, and what is staged added to it (its key in the message: Keyboard shortcuts, git_commit)"
@@ -813,11 +821,11 @@ impl App {
                 (false, n) => format!("Commit {n} file{}", if n == 1 { "" } else { "s" }),
             };
             if ui.add_enabled(can, egui::Button::new(label)).on_hover_text(tip).on_disabled_hover_text(tip).clicked() || ctrl_enter && can {
-                self.git.committing = Some(self.git.message.clone());
+                self.win.git.committing = Some(self.win.git.message.clone());
                 act = Some(if amend {
-                    ("amend".into(), s(&["commit", "--amend", "-F", "-"]), Some(self.git.message.clone()))
+                    ("amend".into(), s(&["commit", "--amend", "-F", "-"]), Some(self.win.git.message.clone()))
                 } else {
-                    ("commit".into(), s(&["commit", "-F", "-"]), Some(self.git.message.clone()))
+                    ("commit".into(), s(&["commit", "-F", "-"]), Some(self.win.git.message.clone()))
                 });
             }
             let mut on = amend;
@@ -829,11 +837,11 @@ impl App {
             if (!unstaged.is_empty() || !untracked.is_empty() || !conflicts.is_empty()) && ui.add_enabled(free, egui::Button::new("Stage all").small()).on_hover_text("git add -A: every change and new file").clicked() {
                 // Conflicts too: asked first (staged, they are taken as
                 // resolved, markers and all).
-                if conflicts.is_empty() || self.git.stage_conflicts.is_some() {
-                    self.git.stage_conflicts = None;
+                if conflicts.is_empty() || self.win.git.stage_conflicts.is_some() {
+                    self.win.git.stage_conflicts = None;
                     act = Some(("stage all".into(), s(&["add", "-A"]), None));
                 } else {
-                    self.git.stage_conflicts = Some(Instant::now());
+                    self.win.git.stage_conflicts = Some(Instant::now());
                 }
             }
             if !staged.is_empty() && ui.add_enabled(free, egui::Button::new("Unstage all").small()).on_hover_text("keep the changes, staged none").clicked() {
@@ -842,10 +850,10 @@ impl App {
         });
         match amend_to {
             Some(true) => {
-                self.git.amend = Some(top.clone());
-                self.git.amend_saved = self.git.message.clone();
-                self.git.amend_last = None;
-                self.request(&host, json!({"op": "git", "dir": top, "args": ["log", "-1", "--format=%B"]}), Pending::GitLastMessage { top: top.clone() });
+                self.win.git.amend = Some(top.clone());
+                self.win.git.amend_saved = self.win.git.message.clone();
+                self.win.git.amend_last = None;
+                self.request(&host, weft_core::agent::Op::Git { dir: top.clone(), args: weft_core::agent::strings(["log", "-1", "--format=%B"]), input: None }, Pending::GitLastMessage { top: top.clone() });
             }
             Some(false) => self.amend_off(),
             None => {}
@@ -857,7 +865,7 @@ impl App {
                 ui.label(RichText::new(format!("the last commit is on {up} already: amended, pushing it needs a force push (others may have it)")).size(11.5).color(theme::warn()));
             }
         }
-        if self.git.stage_conflicts.is_some() {
+        if self.win.git.stage_conflicts.is_some() {
             ui.label(RichText::new(format!("{} file(s) in conflict: Stage all again takes them as resolved, markers and all", conflicts.len())).size(11.5).color(theme::warn()));
         }
         if st.files.is_empty() {
@@ -867,7 +875,7 @@ impl App {
         let mut open: Option<String> = None;
         let list_h = ui.available_height().max(80.0);
         // The diff in sight: its file marked in the list.
-        let in_sight = self.editor.files.get(self.editor.active).filter(|f| self.editor.visible && f.host == host).and_then(|f| f.diff.as_ref()).filter(|d| d.top == top).map(|d| d.spec.clone());
+        let in_sight = self.win.editor.tabs.get(self.win.editor.active).filter(|t| self.win.editor.visible && self.model.docs[t.doc].host == host).and_then(|t| t.diff.as_ref()).filter(|d| d.top == top).map(|d| d.spec.clone());
         // Each group's title, then its files: only the rows in sight drawn
         // (twenty thousand changes held the window).
         let groups = [("Conflicts", &conflicts, false), ("Staged", &staged, true), ("Changes", &unstaged, false), ("Untracked", &untracked, false)];
@@ -883,12 +891,12 @@ impl App {
         let spec_at = |r: usize| rows[r].1.filter(|_| !folder_at(r)).map(|i| diff_spec_of(&groups[rows[r].0].1[i], groups[rows[r].0].2));
         let key_at = |r: usize| rows[r].1.map(|i| (groups[rows[r].0].1[i].path.clone(), groups[rows[r].0].2));
         let cur = file_rows.iter().position(|&r| spec_at(r).is_some() && spec_at(r) == in_sight).or_else(|| {
-            let c = self.git.files_cursor.clone()?;
+            let c = self.win.git.files_cursor.clone()?;
             file_rows.iter().position(|&r| key_at(r).as_ref() == Some(&c)).or_else(|| file_rows.iter().position(|&r| key_at(r).is_some_and(|k| k.0 == c.0)))
         });
         let mut to_row = None;
-        let page = self.git.files_view.1.saturating_sub(self.git.files_view.0).saturating_sub(2);
-        let behind = self.esc_windows != 0;
+        let page = self.win.git.files_view.1.saturating_sub(self.win.git.files_view.0).saturating_sub(2);
+        let behind = self.win.esc_windows != 0;
         match list_key(ui, list_id, page, behind) {
             Some(ListKey::Enter) => {
                 if let Some(&r) = cur.and_then(|c| file_rows.get(c)) {
@@ -913,16 +921,16 @@ impl App {
                 if let Some(t) = list_to(cur, file_rows.len(), k) {
                     to_row = Some(file_rows[t]);
                     show = spec_at(file_rows[t]);
-                    self.git.files_cursor = key_at(file_rows[t]);
+                    self.win.git.files_cursor = key_at(file_rows[t]);
                 }
             }
             None => {}
         }
         let mut area = ScrollArea::vertical().id_salt("git-files").max_height(list_h).auto_shrink([false, true]);
-        if let Some(o) = to_row.and_then(|r| into_view(r, self.git.files_view, self.git.files_view_h, row_h)) {
+        if let Some(o) = to_row.and_then(|r| into_view(r, self.win.git.files_view, self.win.git.files_view_h, row_h)) {
             area = area.vertical_scroll_offset(o);
         }
-        let mut view = self.git.files_view;
+        let mut view = self.win.git.files_view;
         let out = area.show_rows(ui, row_h - ui.spacing().item_spacing.y, rows.len(), |ui, range| {
             view = (range.start, range.end);
             for &(gi, row) in &rows[range] {
@@ -947,7 +955,7 @@ impl App {
                         let r = ui.selectable_label(shown, RichText::new(weft_core::shown(&name)).size(12.5)).on_hover_text(tip);
                         if r.clicked() {
                             ui.memory_mut(|m| m.request_focus(list_id));
-                            self.git.files_cursor = Some((f.path.clone(), staged_list));
+                            self.win.git.files_cursor = Some((f.path.clone(), staged_list));
                         }
                         if r.clicked() && !folder {
                             show = Some(spec);
@@ -973,7 +981,7 @@ impl App {
                                 // submodule (its own commits: in it, in a
                                 // terminal).
                                 if !folder && !f.submodule {
-                                    let armed = self.git.discard.as_ref().is_some_and(|(t, p, _)| *t == top && *p == f.path);
+                                    let armed = self.win.git.discard.as_ref().is_some_and(|(t, p, _)| *t == top && *p == f.path);
                                     let label = if armed { "Discard?" } else { "↶" };
                                     let tip = if f.untracked {
                                         "delete this new file (press again within 5 s)"
@@ -987,7 +995,7 @@ impl App {
                                     let b = ui.small_button(RichText::new(label).color(if armed { theme::error() } else { theme::text_dim() })).on_hover_text(tip);
                                     if b.clicked() {
                                         if armed {
-                                            self.git.discard = None;
+                                            self.win.git.discard = None;
                                             act = Some(if f.untracked {
                                                 (format!("delete {}", f.path), s(&["clean", "-f", "-q", "--", &f.path]), None)
                                             } else if f.intent_to_add() {
@@ -997,7 +1005,7 @@ impl App {
                                                 (format!("discard {}", f.path), s(&["checkout", "-q", "--", &f.path]), None)
                                             });
                                         } else {
-                                            self.git.discard = Some((top.clone(), f.path.clone(), Instant::now()));
+                                            self.win.git.discard = Some((top.clone(), f.path.clone(), Instant::now()));
                                         }
                                     }
                                 }
@@ -1021,7 +1029,7 @@ impl App {
                                             (format!("resolve {} as {word}", f.path), s(&["rm", "-q", "--", &f.path]), None)
                                         } else {
                                             let what = format!("use {word} for {}", f.path);
-                                            self.git.then_add = Some((host.clone(), top.clone(), what.clone(), f.path.clone()));
+                                            self.model.git.then_add = Some((host.clone(), top.clone(), what.clone(), f.path.clone()));
                                             (what, s(&["checkout", side, "--", &f.path]), None)
                                         });
                                     }
@@ -1038,7 +1046,7 @@ impl App {
         if has_keys {
             ui.painter().rect_stroke(out.inner_rect, 3.0, egui::Stroke::new(1.0_f32, theme::tint(theme::accent(), 120)), egui::StrokeKind::Inside);
         }
-        (self.git.files_view, self.git.files_view_h) = (view, out.inner_rect.height());
+        (self.win.git.files_view, self.win.git.files_view_h) = (view, out.inner_rect.height());
         if let Some((what, args, input)) = act {
             self.git_run(&host, &top, &what, args, input);
         }
@@ -1053,8 +1061,8 @@ impl App {
     /// Fetch, pull or push in a terminal of `host` at its prompt (they may
     /// ask for a password or a key's passphrase, and print as they go).
     fn git_in_terminal(&mut self, host: &str, top: &str, cmd: &str) {
-        let at_prompt = |a: &App, id: usize| a.panes.get(&id).is_some_and(|p| p.host == host && p.term.at_prompt() && !p.exited);
-        let id = self.active_pane_id().filter(|id| at_prompt(self, *id)).or_else(|| self.panes.keys().copied().find(|id| at_prompt(self, *id)));
+        let at_prompt = |a: &App, id: usize| a.model.panes.get(&id).is_some_and(|p| p.host == host && p.term.at_prompt() && !p.exited);
+        let id = self.active_pane_id().filter(|id| at_prompt(self, *id)).or_else(|| self.model.panes.keys().copied().find(|id| at_prompt(self, *id)));
         match id {
             Some(id) => {
                 let line = format!("git -C {} {cmd}", self.quote_in(id, top));
@@ -1097,7 +1105,7 @@ mod tests {
         assert_eq!(rel_in("/home/u/proj", "/home/u"), None);
         // Files shows a link into the work tree's src/: its paths are the
         // work tree's.
-        let v = GitView { dir: "/home/u/link".into(), prefix: "src/".into(), top: "/srv/proj".into(), status: Arc::new(git::parse_status("1 .M N... 100644 100644 100644 a b src/a.rs\0")) };
+        let v = FolderGit { dir: "/home/u/link".into(), prefix: "src/".into(), top: "/srv/proj".into(), status: Arc::new(git::parse_status("1 .M N... 100644 100644 100644 a b src/a.rs\0")) };
         assert_eq!(v.rel("/home/u/link/a.rs").as_deref(), Some("src/a.rs"));
         assert_eq!(v.mark("/home/u/link/a.rs", false), Some('M'));
     }
