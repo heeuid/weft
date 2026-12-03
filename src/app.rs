@@ -1604,6 +1604,11 @@ pub struct SideState {
     /// The search's matcher, made once (its results decided and marked by it).
     pub grep_matcher: Option<std::sync::Arc<crate::find::Matcher>>,
     pub grep_busy: bool,
+    /// The last search's number: the answer of one before it (stopped,
+    /// or slower) is not shown.
+    pub grep_job: u64,
+    /// The search going on: its host and when it started (Stop, its time).
+    pub grep_on: Option<(String, Instant)>,
     pub grep: Option<Value>,
     pub procs: Option<Result<Vec<Value>, String>>,
     pub procs_at: Option<Instant>,
@@ -1931,7 +1936,11 @@ pub enum Pending {
     Complete { pane: usize },
     Procs,
     Sys,
-    Grep,
+    /// The search of that number.
+    Grep(u64),
+    /// Stop asked of a search (nothing to do with its answer: the search's
+    /// own comes, with what it found).
+    GrepStop,
     Kill,
     Tree { root: String, shown: (bool, bool) },
     Cwd { pane: usize },
@@ -2039,6 +2048,7 @@ pub enum Action {
     ClosePane(usize),
     Restart(usize),
     Grep,
+    GrepStop,
     Procs,
     Kill(i64, &'static str),
     Save(usize),
@@ -2356,6 +2366,8 @@ impl App {
                 grep_ran: None,
                 grep_matcher: None,
                 grep_busy: false,
+                grep_job: 0,
+                grep_on: None,
                 grep: None,
                 procs: None,
                 procs_at: None,
@@ -4220,6 +4232,14 @@ impl App {
         }
     }
 
+    /// Stop the search going on: its host answers it with what it found so
+    /// far ("stopped"), shown unless another was asked since.
+    pub(crate) fn grep_stop(&mut self) {
+        if let Some((host, _)) = self.side.grep_on.clone() {
+            self.request(&host, json!({"op": "grep_stop", "job": self.side.grep_job}), Pending::GrepStop);
+        }
+    }
+
     fn handle_response(&mut self, host: &str, r: Value) {
         let Some(id) = r.get("id").and_then(|v| v.as_u64()) else { return };
         let Some(pending) = self.pending.remove(&(host.to_string(), id)) else { return };
@@ -4375,8 +4395,13 @@ impl App {
                     self.sys.insert(host.into(), r);
                 }
             }
-            Pending::Grep => {
+            Pending::GrepStop => {}
+            Pending::Grep(job) => {
+                if job != self.side.grep_job {
+                    return;
+                }
                 self.side.grep_busy = false;
+                self.side.grep_on = None;
                 if ok {
                     // Every line a host found is matched here again, by
                     // weft's own matcher: a host's rg, grep or Python only
@@ -4614,6 +4639,9 @@ impl App {
                             continue;
                         }
                     };
+                    self.grep_stop();
+                    self.side.grep_job += 1;
+                    self.side.grep_on = Some((host.clone(), Instant::now()));
                     self.side.grep_busy = true;
                     self.side.grep = None;
                     self.side.grep_ran = Some((mode, self.side.grep_q.clone(), self.side.grep_icase));
@@ -4622,13 +4650,14 @@ impl App {
                     // whole ones, for weft to decide (this PC's decides itself:
                     // "match").
                     let wide = m.exact_on_grep();
-                    let req = json!({"op": "grep", "pattern": pattern, "path": root,
+                    let req = json!({"op": "grep", "job": self.side.grep_job, "pattern": pattern, "path": root,
                                      "icase": icase, "regex": regex, "hidden": self.side.grep_hidden, "ignored": self.side.grep_ignored,
                                      "limit": GREP_SHOWN, "scan": if wide { GREP_SCAN } else { GREP_SHOWN }, "line_max": if wide { 4000 } else { 400 },
                                      "match": {"mode": mode, "query": self.side.grep_q, "case": !self.side.grep_icase}});
                     self.side.grep_matcher = Some(std::sync::Arc::new(m));
-                    self.request(&host, req, Pending::Grep);
+                    self.request(&host, req, Pending::Grep(self.side.grep_job));
                 }
+                Action::GrepStop => self.grep_stop(),
                 Action::Procs => {
                     let host = self.active_host();
                     self.side.procs_host = host.clone();

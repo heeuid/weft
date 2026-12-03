@@ -16,7 +16,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::UNIX_EPOCH;
 
@@ -1112,15 +1114,38 @@ impl Conn {
                 let (tx, requests) = mpsc::channel::<Value>();
                 let (answers, rx) = mpsc::channel::<Value>();
                 thread::spawn(move || {
+                    // The search going on: its job and what stops it.
+                    let searching: Arc<Mutex<(Value, Arc<AtomicBool>)>> = Arc::new(Mutex::new((Value::Null, Arc::new(AtomicBool::new(false)))));
                     // In order, as they were asked; ends when the Conn goes.
                     for req in requests {
-                        // git on a thread of its own: a commit waiting on a
-                        // hook or a key, a big work tree's status, held up
-                        // every other answer here (Files, opening a file).
-                        if req["op"] == "git" {
+                        // Stops that search (not one started since).
+                        if req["op"] == "grep_stop" {
+                            let now = searching.lock().unwrap_or_else(|p| p.into_inner());
+                            if now.0 == req["job"] {
+                                now.1.store(true, Ordering::Relaxed);
+                            }
+                            drop(now);
+                            if answers.send(json!({"id": req["id"].clone(), "ok": true})).is_err() {
+                                break;
+                            }
+                            wake();
+                            continue;
+                        }
+                        // git and a search on a thread of their own: a commit
+                        // waiting on a hook or a key, a big work tree's status,
+                        // a search of a whole home folder held up every other
+                        // answer here (Files, opening a file). A search stops
+                        // the one before it.
+                        if req["op"] == "git" || req["op"] == "grep" {
+                            let stop = Arc::new(AtomicBool::new(false));
+                            if req["op"] == "grep" {
+                                let mut now = searching.lock().unwrap_or_else(|p| p.into_inner());
+                                now.1.store(true, Ordering::Relaxed);
+                                *now = (req["job"].clone(), stop.clone());
+                            }
                             let (answers, wake) = (answers.clone(), wake.clone());
                             thread::spawn(move || {
-                                let mut res = local_op(&req);
+                                let mut res = local_op_until(&req, &stop);
                                 res["id"] = req["id"].clone();
                                 let _ = answers.send(res);
                                 wake();
@@ -1560,6 +1585,11 @@ fn hidden_by(meta: impl FnOnce() -> Option<std::fs::Metadata>, name: &str, show_
 }
 
 fn local_op(req: &Value) -> Value {
+    local_op_until(req, &AtomicBool::new(false))
+}
+
+/// `local_op`, a search stopped when `stop` is set (with what it found so far).
+fn local_op_until(req: &Value, stop: &AtomicBool) -> Value {
     let s = |k: &str| req.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let result: Result<Value, String> = (|| match req.get("op").and_then(|v| v.as_str()).unwrap_or("") {
         "hello" => Ok(local_hello()),
@@ -1666,7 +1696,7 @@ fn local_op(req: &Value) -> Value {
             }).filter(|m| m.exact_on_grep());
             // (Ignored files searched unless asked not to, as before.)
             let ignored = req.get("ignored").and_then(|v| v.as_bool()).unwrap_or(true);
-            local_grep(&s("path"), &s("pattern"), flag("icase"), flag("regex"), flag("hidden"), ignored, exact.as_ref(), num("limit", 500), num("line_max", 400))
+            local_grep(&s("path"), &s("pattern"), flag("icase"), flag("regex"), flag("hidden"), ignored, exact.as_ref(), num("limit", 500), num("line_max", 400), stop)
         }
         "git" => local_git(req),
         "tree" => Ok(local_tree(
@@ -2091,13 +2121,13 @@ fn local_tree(root: &str, hidden: bool, ignored: bool, limit: usize) -> Value {
 /// git ignores unless `ignored` (only in a repository, as git does), and its
 /// searcher (it searched all of a workspace's build output, one file after
 /// another, read whole: 100 s where ripgrep takes 0.2). The hits sorted by
-/// file and line, whichever thread found them.
+/// file and line, whichever thread found them. Set, `stop` ends it with
+/// what was found ("stopped": a whole home folder read from the disk the
+/// first time takes a minute or more).
 #[allow(clippy::too_many_arguments)]
-fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool, ignored: bool, exact: Option<&crate::find::Matcher>, limit: usize, line_max: usize) -> Result<Value, String> {
+fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool, ignored: bool, exact: Option<&crate::find::Matcher>, limit: usize, line_max: usize, stop: &AtomicBool) -> Result<Value, String> {
     use grep_matcher::LineTerminator;
     use grep_searcher::{BinaryDetection, SearcherBuilder, sinks::Bytes};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Mutex;
     let pat = if regex { pattern.to_string() } else { regex::escape(pattern) };
     // Lines as text.lines() gives them: ^ and $ at each line's ends (as
     // ripgrep, always multi-line), a \r before the \n no part of the line
@@ -2125,7 +2155,7 @@ fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool,
         let (hits, full, failed) = (&hits, &full, &failed);
         let mut searcher = SearcherBuilder::new().binary_detection(BinaryDetection::quit(0)).line_terminator(LineTerminator::crlf()).line_number(true).build();
         Box::new(move |e| {
-            if full.load(Ordering::Relaxed) {
+            if full.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
                 return ignore::WalkState::Quit;
             }
             let Ok(e) = e else { return ignore::WalkState::Continue };
@@ -2141,7 +2171,8 @@ fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool,
                 if exact.filter(|m| m.exact_on_grep()).is_none_or(|m| !m.find_in(line).is_empty()) {
                     found.push((path.clone(), n, line.chars().take(line_max).collect()));
                 }
-                Ok(found.len() < limit)
+                // (A big file left at once when stopped.)
+                Ok(found.len() < limit && !stop.load(Ordering::Relaxed))
             }));
             if let Err(err) = r {
                 if err.kind() != std::io::ErrorKind::NotFound && err.kind() != std::io::ErrorKind::PermissionDenied && err.raw_os_error().is_none() {
@@ -2169,7 +2200,7 @@ fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool,
     let truncated = hits.len() >= limit;
     hits.truncate(limit);
     let hits: Vec<Value> = hits.into_iter().map(|(p, n, t)| json!([p, n, t])).collect();
-    Ok(json!({"root": root, "pattern": pattern, "hits": hits, "truncated": truncated}))
+    Ok(json!({"root": root, "pattern": pattern, "hits": hits, "truncated": truncated, "stopped": stop.load(Ordering::Relaxed)}))
 }
 
 #[cfg(test)]
@@ -2290,7 +2321,7 @@ XDG_DOWNLOAD_DIR=\"$HOME/다운로드\"
         let search = |mode: MatchMode, q: &str, icase: bool, hidden| -> Vec<String> {
             let m = Matcher::build(mode, q, Target::Line, Some(!icase)).unwrap();
             let (p, regex, icase) = m.grep();
-            let v = local_grep(&root, &p, icase, regex, hidden, true, Some(&m), 500, 400).unwrap();
+            let v = local_grep(&root, &p, icase, regex, hidden, true, Some(&m), 500, 400, &AtomicBool::new(false)).unwrap();
             let mut l: Vec<String> = v["hits"].as_array().unwrap().iter().map(|h| h[2].as_str().unwrap().to_string()).collect();
             l.sort();
             l
@@ -2315,7 +2346,7 @@ XDG_DOWNLOAD_DIR=\"$HOME/다운로드\"
         std::fs::write(d.join("a.c"), "void Start(int x);\nStart here\nrestart(\n").unwrap();
         let root = d.display().to_string();
         let lines = |p: &str, icase, rx| -> Result<Vec<String>, String> {
-            let v = local_grep(&root, p, icase, rx, false, true, None, 500, 400)?;
+            let v = local_grep(&root, p, icase, rx, false, true, None, 500, 400, &AtomicBool::new(false))?;
             Ok(v["hits"].as_array().unwrap().iter().map(|h| h[2].as_str().unwrap().to_string()).collect())
         };
         assert_eq!(lines("Start(", false, false).unwrap(), ["void Start(int x);"], "text: ( is a character");
@@ -2324,6 +2355,84 @@ XDG_DOWNLOAD_DIR=\"$HOME/다운로드\"
         assert_eq!(lines("start here", true, false).unwrap(), ["Start here"], "ignore case");
         assert!(lines("Start(", false, true).unwrap_err().contains("bad regex"), "an unclosed group is an error, not zero hits");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A search stops: by its stop, with what it found (none read once
+    /// stopped); this PC's on a thread of its own, a stop of another search
+    /// leaving the one going on alone, the next request answered meanwhile.
+    /// The agent's the same, by rg, grep or Python: one asked before but
+    /// started after the one going on is stopped at once.
+    #[test]
+    fn a_search_is_stopped() {
+        let d = std::env::temp_dir().join(format!("weft-grep-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("a.txt"), "needle one\n").unwrap();
+        std::fs::write(d.join("sub/b.txt"), "a needle two\n").unwrap();
+        let root = d.display().to_string().replace('\\', "/");
+        let stop = AtomicBool::new(true);
+        let v = local_grep(&root, "needle", false, false, false, true, None, 500, 400, &stop).unwrap();
+        assert_eq!((v["stopped"].as_bool(), v["hits"].as_array().unwrap().len()), (Some(true), 0), "stopped: none read");
+        let v = local_grep(&root, "needle", false, false, false, true, None, 500, 400, &AtomicBool::new(false)).unwrap();
+        assert_eq!((v["stopped"].as_bool(), v["hits"].as_array().unwrap().len()), (Some(false), 2));
+
+        let data = std::env::temp_dir().join(format!("weft-grep-stop-data-{}", std::process::id()));
+        let mut conn = Conn::open(Profile::local(), &DataDir::at(data.clone()), || {}, None);
+        let ask = |conn: &mut Conn, req: Value| conn.request(req);
+        let first = ask(&mut conn, json!({"op": "grep", "job": 1, "path": root, "pattern": "needle"}));
+        let second = ask(&mut conn, json!({"op": "grep", "job": 2, "path": root, "pattern": "needle"}));
+        let stop_first = ask(&mut conn, json!({"op": "grep_stop", "job": 1}));
+        let list = ask(&mut conn, json!({"op": "list", "path": root}));
+        let mut got = std::collections::HashMap::new();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while got.len() < 4 && std::time::Instant::now() < end {
+            for r in conn.poll() {
+                got.insert(r["id"].as_u64().unwrap(), r);
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(got.len(), 4, "all answered: {got:?}");
+        assert_eq!(got[&stop_first]["ok"], true);
+        assert_eq!(got[&list]["ok"], true, "a listing answered too");
+        assert_eq!(got[&second]["stopped"], false, "the stop of the first leaves the second alone");
+        assert_eq!(got[&second]["hits"].as_array().unwrap().len(), 2);
+        assert_eq!(got[&first]["ok"], true, "the first answered (stopped by the second, or done before it)");
+
+        // The agent: each way it searches.
+        let agent_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../remote").replace('\\', "/");
+        let code = format!(
+            r#"
+import sys, threading
+sys.dont_write_bytecode = True
+sys.path.insert(0, {agent_dir:?})
+import agent
+root = {root:?}
+stop = threading.Event(); stop.set()
+assert agent._grep_python(root, "needle", False, False, 500, stop=stop) == [], "python: none read"
+assert len(agent._grep_python(root, "needle", False, False, 500)) == 2
+import shutil
+rg = shutil.which("rg")
+if rg:
+    assert agent._grep_rg(rg, root, "needle", False, False, True, 500, 400, stop) == [], "rg: killed"
+if agent._grep_kind():
+    assert agent._grep_grep(root, "needle", False, False, True, 500, 400, stop) in ([], None), "grep: killed"
+r = agent.op_grep({{"job": 5, "path": root, "pattern": "needle"}})
+assert r["stopped"] is False and len(r["hits"]) == 2, r
+assert agent._searching[0] == 5
+r = agent.op_grep({{"job": 4, "path": root, "pattern": "needle"}})
+assert r["stopped"] is True and agent._searching[0] == 5, "an older one started late: stopped at once"
+agent.op_grep_stop({{"job": 4}})
+assert not agent._searching[1].is_set(), "the stop of another leaves it"
+agent.op_grep_stop({{"job": 5}})
+assert agent._searching[1].is_set(), "its own stop"
+print("agent ok")
+"#
+        );
+        let out = Command::new(crate::pty::tests::python()).args(["-c", &code]).stdin(Stdio::null()).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("agent ok"), "{}", String::from_utf8_lossy(&out.stderr));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[cfg(windows)]
@@ -4446,3 +4555,4 @@ mod loopback {
         assert!(r["entries"].as_array().unwrap().iter().any(|e| e["n"] == "Cargo.toml"));
     }
 }
+

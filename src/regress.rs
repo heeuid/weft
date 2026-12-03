@@ -7144,3 +7144,39 @@ fn a_local_port_in_use_is_named_and_asked_for() {
     h.frames(2);
     assert!(h.app.serial_dialog.is_none() && h.app.tabs.len() == tabs + 1, "opened when pressed again");
 }
+
+/// Two searches one after the other: what the second found is shown, the
+/// first's answer (stopped, or there first) not over it. While one goes
+/// on: its seconds and Stop, which asks its host to stop it.
+#[test]
+fn a_search_is_replaced_or_stopped() {
+    let (mut h, _dir) = tree_harness();
+    side_tab(&mut h, "Search");
+    let n = |h: &Harness| h.app.side.grep.as_ref().and_then(|g| g["hits"].as_array().map(|a| a.len())).unwrap_or(usize::MAX);
+    h.app.side.grep_icase = true;
+    // Both asked at once: the first's answer surely comes, and is passed over.
+    h.app.side.grep_q = "needle".into();
+    h.app.actions.push(crate::app::Action::Grep);
+    h.frames(1);
+    h.app.side.grep_q = "Needle two".into();
+    h.app.actions.push(crate::app::Action::Grep);
+    assert!(h.wait_for(20.0, |h| !h.app.side.grep_busy), "the second came back");
+    for _ in 0..20 {
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(n(&h), 1, "the second's: one line");
+    assert_eq!(h.app.side.grep.as_ref().unwrap()["hits"][0][2].as_str().map(str::trim), Some("// Needle two"));
+    // One going on (as one that takes long): its seconds, and Stop asks it
+    // to stop.
+    h.app.side.grep_busy = true;
+    h.app.side.grep_on = Some(("local".into(), std::time::Instant::now() - std::time::Duration::from_secs(12)));
+    h.frames(1);
+    assert!(h.shows("12 s") && h.has("Stop"), "its seconds and Stop");
+    h.click_text("Stop");
+    // (As every request to it, in this PC's log.)
+    let logged = || {
+        std::fs::read_dir(h.dir.join("logs")).into_iter().flatten().flatten().any(|e| std::fs::read_to_string(e.path()).unwrap_or_default().contains("\"op\":\"grep_stop\""))
+    };
+    assert!(logged(), "the stop asked of its host");
+}

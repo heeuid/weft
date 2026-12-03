@@ -16,6 +16,15 @@ Added
   the tab's close menu.
 
 Fixed
+- **A long search held everything up and could not be stopped.** Search
+  in a whole home folder (150 000 files, a minute and more read from
+  the disk the first time) kept Files, opening and saving files on this
+  PC waiting until it was done, and searching again only queued another
+  behind it. A search on this PC now runs on its own; while one goes
+  on, its seconds and a Stop button show (what was found so far is
+  kept, "stopped"), and a new search stops the one before it, on this
+  PC and on a remote host (rg, grep or the agent's Python alike). The
+  answer of a search replaced by another is no longer shown over it.
 - **Hidden files turned off were still found** by typing in Files (a
   `.claude` or `.git` folder's names): the names found with them on
   were kept for a minute and used again. Now the search lists names

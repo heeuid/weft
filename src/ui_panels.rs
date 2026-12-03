@@ -3206,6 +3206,16 @@ impl App {
             }
             if self.side.grep_busy {
                 ui.spinner();
+                // How long, and Stop: a whole home folder read from the disk
+                // takes a minute or more the first time.
+                if let Some((_, since)) = &self.side.grep_on {
+                    let secs = since.elapsed().as_secs();
+                    ui.label(RichText::new(format!("{secs} s")).size(11.5).color(theme::text_faint()));
+                    if ui.small_button("Stop").on_hover_text("stop searching: what was found so far is shown").clicked() {
+                        self.actions.push(Action::GrepStop);
+                    }
+                    ui.ctx().request_repaint_after(Duration::from_millis(500));
+                }
             }
         });
         ui.separator();
@@ -3213,7 +3223,14 @@ impl App {
         let hits = res["hits"].as_array().cloned().unwrap_or_default();
         // The matched part of each line gets the find background.
         let base = res["root"].as_str().unwrap_or("").replace('\\', "/");
-        ui.label(RichText::new(format!("{} matches{}", hits.len(), if res["truncated"].as_bool().unwrap_or(false) { " (truncated)" } else { "" })).size(11.5).color(theme::text_dim()));
+        let more = if res["stopped"].as_bool().unwrap_or(false) {
+            " (stopped: found before it was)"
+        } else if res["truncated"].as_bool().unwrap_or(false) {
+            " (truncated)"
+        } else {
+            ""
+        };
+        ui.label(RichText::new(format!("{} matches{more}", hits.len())).size(11.5).color(theme::text_dim()));
         // How a remote host searched when not with ripgrep (slower, or
         // why not with its grep).
         if let Some(note) = res["note"].as_str() {
