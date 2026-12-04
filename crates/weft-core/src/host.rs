@@ -788,6 +788,15 @@ print(json.dumps(out))
         assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some("not a regular file")));
     }
 
+    /// A panic making an answer is answered as an error: the request isn't
+    /// left without one (waiting for good) and the thread goes on.
+    #[test]
+    fn a_panic_is_answered_as_an_error() {
+        let r = local_ops::guarded(|| panic!("bug {}", 7));
+        assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some("internal error: bug 7")));
+        assert_eq!(local_ops::guarded(|| json!({"ok": true}))["ok"], true);
+    }
+
     #[test]
     fn local_backend_roundtrip() {
         let dir = std::env::temp_dir().join(format!("weft-test-{}", std::process::id()));

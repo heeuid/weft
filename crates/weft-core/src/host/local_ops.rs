@@ -232,6 +232,20 @@ pub(in crate::host) fn local_op(req: &Value) -> Value {
 
 /// `local_op`, a search stopped when `stop` is set (with what it found so far).
 pub(in crate::host) fn local_op_until(req: &Value, stop: &AtomicBool) -> Value {
+    guarded(|| local_op_inner(req, stop))
+}
+
+/// An answer, whatever happens making it: a panic (a bug, on a path no test
+/// took) is answered as an error, instead of the request never answered
+/// and its thread gone (the panic itself is in weft's log: main's hook).
+pub(in crate::host) fn guarded(f: impl FnOnce() -> Value) -> Value {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
+        let what = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
+        json!({"ok": false, "error": format!("internal error: {what}")})
+    })
+}
+
+fn local_op_inner(req: &Value, stop: &AtomicBool) -> Value {
     let s = |k: &str| req.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let result: Result<Value, String> = (|| match req.get("op").and_then(|v| v.as_str()).unwrap_or("") {
         "hello" => Ok(local_hello()),

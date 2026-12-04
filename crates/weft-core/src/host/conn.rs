@@ -310,7 +310,16 @@ impl Conn {
         let mut logs = Vec::new();
         let mut exited = false;
         match &mut self.backend {
-            Backend::Local { rx, .. } => out.extend(rx.try_iter()),
+            Backend::Local { rx, .. } => {
+                // A failure in its log, as an agent's answers all are (the
+                // window may say nothing of it: a completion, a stat).
+                for v in rx.try_iter() {
+                    if v.get("ok") == Some(&Value::Bool(false)) {
+                        logs.push(format!("<- {}", truncate_for_log(&v.to_string())));
+                    }
+                    out.push(v);
+                }
+            }
             Backend::Remote { rx, .. } => {
                 while let Ok(msg) = rx.try_recv() {
                     match msg {
