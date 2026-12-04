@@ -116,14 +116,14 @@ fn mmdc(ctx: &egui::Context) -> Option<PathBuf> {
     // it), look again in a background thread at most every 5 s, so installing
     // it takes effect without restarting weft and the UI never waits on disk.
     static FOUND: Mutex<(Option<PathBuf>, Option<std::time::Instant>)> = Mutex::new((None, None));
-    let mut f = FOUND.lock().unwrap();
+    let mut f = FOUND.lock().unwrap_or_else(|p| p.into_inner());
     if f.0.is_none() && f.1.map(|t| t.elapsed() > std::time::Duration::from_secs(5)).unwrap_or(true) {
         // Far future while the search runs, so only one runs at a time.
         f.1 = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let found = mmdc_candidates().into_iter().next();
-            let mut f = FOUND.lock().unwrap();
+            let mut f = FOUND.lock().unwrap_or_else(|p| p.into_inner());
             f.1 = Some(std::time::Instant::now());
             if found.is_some() {
                 f.0 = found;
@@ -181,7 +181,7 @@ fn load_png(ctx: &egui::Context, path: &Path, name: &str) -> Result<(egui::Textu
 /// The diagram for `source`: starts rendering it on first use.
 pub fn status(ctx: &egui::Context, cache_dir: &Path, source: &str, dark: bool, renderer: &Renderer) -> Status {
     let k = key(source, dark, renderer.engine());
-    let mut st = store().lock().unwrap();
+    let mut st = store().lock().unwrap_or_else(|p| p.into_inner());
     // Collect finished renders.
     for (fk, res) in std::mem::take(&mut st.finished) {
         let entry = match res.and_then(|p| load_png(ctx, &p, &format!("mermaid-{fk:x}"))) {
@@ -230,11 +230,14 @@ pub fn status(ctx: &egui::Context, cache_dir: &Path, source: &str, dark: bool, r
     st.entries.insert(k, Entry::Rendering);
     let (dir, src, ctx2) = (cache_dir.to_path_buf(), source.to_string(), ctx.clone());
     std::thread::spawn(move || {
-        let res = match &cli {
+        // A panic rendering (a bug, a diagram no test had) is this
+        // diagram's failure, not one shown "Rendering" for good.
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &cli {
             Some(mmdc) => render(mmdc, &dir, k, &src, dark),
             None => render_builtin(&dir, k, &src, dark),
-        };
-        store().lock().unwrap().finished.push((k, res));
+        }))
+        .unwrap_or_else(|_| Err("mermaid: the renderer failed (weft's log has why)".into()));
+        store().lock().unwrap_or_else(|p| p.into_inner()).finished.push((k, res));
         GENERATION.fetch_add(1, Ordering::Relaxed);
         ctx2.request_repaint();
     });
@@ -271,14 +274,59 @@ fn render(mmdc: &Path, dir: &Path, k: u64, source: &str, dark: bool) -> Result<P
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let out = cmd.output().map_err(|e| format!("mmdc: {e}"))?;
+    let out = output_within(cmd, std::time::Duration::from_secs(60));
     let _ = std::fs::remove_file(&input);
+    let out = out?;
     if !out.status.success() || !output.is_file() {
         let err = decode(if out.stderr.iter().any(|c| !c.is_ascii_whitespace()) { &out.stderr } else { &out.stdout });
         let line = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("render failed");
         return Err(format!("mermaid: {}", line.trim()));
     }
     Ok(output)
+}
+
+/// `cmd`'s output, unless it takes longer than `limit`: then it is ended
+/// with all it started (mmdc runs a headless browser, which can hang), and
+/// the diagram fails instead of showing "Rendering" for good.
+fn output_within(mut cmd: std::process::Command, limit: std::time::Duration) -> Result<std::process::Output, String> {
+    use std::process::Stdio;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("mmdc: {e}"))?;
+    let tree = crate::pty::Tree::owned(child.id());
+    // Both read as they come: a full pipe stops the program writing it.
+    let (out, err) = (read_all(child.stdout.take()), read_all(child.stderr.take()));
+    let end = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Ok(None) => {
+                if !tree.kill() {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+                return Err(format!("mermaid: no picture in {} s (mmdc ended)", limit.as_secs()));
+            }
+            Err(e) => return Err(format!("mmdc: {e}")),
+        }
+    };
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+}
+
+/// All of a pipe, read on a thread of its own.
+fn read_all<R: std::io::Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut v = Vec::new();
+        if let Some(mut r) = r {
+            let _ = r.read_to_end(&mut v);
+        }
+        v
+    })
 }
 
 /// SVG options with the system fonts, built once (loading them takes ~30 ms,
@@ -422,6 +470,23 @@ mod win {
 
 #[cfg(test)]
 mod tests {
+    /// A renderer that hangs (mmdc's headless browser) is ended at its
+    /// limit and the diagram fails; one that ends is read whole.
+    #[test]
+    fn a_renderer_that_hangs_is_ended() {
+        let py = if cfg!(windows) { "python" } else { "python3" };
+        let mut slow = std::process::Command::new(py);
+        slow.args(["-c", "import time; time.sleep(30)"]);
+        let start = std::time::Instant::now();
+        let r = super::output_within(slow, std::time::Duration::from_secs(1));
+        assert_eq!(r.err().as_deref(), Some("mermaid: no picture in 1 s (mmdc ended)"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        let mut quick = std::process::Command::new(py);
+        quick.args(["-c", "import sys; sys.stdout.write('x' * 200000); sys.stderr.write('e')"]);
+        let out = super::output_within(quick, std::time::Duration::from_secs(20)).unwrap();
+        assert_eq!((out.stdout.len(), out.stderr.as_slice()), (200000, &b"e"[..]));
+    }
+
     /// A weft started before Node.js was installed (node missing from its own
     /// PATH) still runs npm's mmdc.cmd, which calls `node`: the PATH comes from
     /// the registry. Needs node on the system/user PATH; a fake mmdc.cmd stands
