@@ -135,7 +135,7 @@ impl Matcher {
         // (crlf: . never takes a line's \r, nor $ comes after it: an
         // editor's text keeps them. Not where a \r is asked for: \r$ finds
         // the CRLF lines, and crlf puts no $ between \r and \n.)
-        let regex = |pat: &str, icase: bool| RegexBuilder::new(pat).case_insensitive(icase).multi_line(true).crlf(!pat.contains("\\r") && !pat.contains('\r')).build().map_err(|e| e.to_string().lines().last().unwrap_or("bad regex").trim().to_string());
+        let regex = |pat: &str, icase: bool| RegexBuilder::new(pat).case_insensitive(icase).multi_line(true).crlf(!asks_cr(pat)).build().map_err(|e| e.to_string().lines().last().unwrap_or("bad regex").trim().to_string());
         let path_whole = |q: &str| target == Target::Line || q.contains('/');
         let (kind, full_path) = match mode {
             MatchMode::Text => (Kind::Contains(regex(&regex::escape(query), any_case.unwrap_or(true))?), path_whole(query)),
@@ -259,6 +259,35 @@ impl Matcher {
     pub fn target(&self) -> Target {
         self.target
     }
+}
+
+/// Does a regex ask for a carriage return (\r, \x0d, \x{D}, \u{d} or
+/// the character itself)? Escape by escape: \\r is a \ and an r.
+fn asks_cr(pat: &str) -> bool {
+    let mut cs = pat.chars().peekable();
+    while let Some(c) = cs.next() {
+        match c {
+            '\r' => return true,
+            '\\' => match cs.next() {
+                Some('r') => return true,
+                Some(k @ ('x' | 'u' | 'U')) => {
+                    let digits: String = if cs.peek() == Some(&'{') {
+                        cs.next();
+                        cs.by_ref().take_while(|&d| d != '}').collect()
+                    } else {
+                        let n = if k == 'x' { 2 } else if k == 'u' { 4 } else { 8 };
+                        (0..n).map_while(|_| cs.next_if(char::is_ascii_hexdigit)).collect()
+                    };
+                    if u32::from_str_radix(digits.trim(), 16) == Ok(13) {
+                        return true;
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    false
 }
 
 /// A glob as a regex found anywhere in a line: * any run of characters
@@ -705,6 +734,9 @@ mod tests {
         assert!(Matcher::build(MatchMode::Glob, "[z-a]", Target::Line, None).is_err(), "a range going down");
         // \r asked for: the CRLF lines (no crlf reading then).
         assert_eq!(all(MatchMode::Regex, "\\r$"), ["\r"], "the CRLF line");
+        assert_eq!(all(MatchMode::Regex, "\\x0d$"), ["\r"], "\\x0d is one");
+        assert_eq!(all(MatchMode::Regex, "\\u{D}$"), ["\r"], "\\u{{D}} is one");
+        assert_eq!(all(MatchMode::Regex, "o\\\\r|status$"), ["status"], "\\\\r is a \\ and an r: CRLF read");
         // A line matches as grep's (the Search tab's): an empty match too.
         let ml = |mode, q: &str, s: &str| Matcher::build(mode, q, Target::Line, None).unwrap().matches(s).is_some();
         assert!(ml(MatchMode::Regex, "^$", "") && !ml(MatchMode::Regex, "^$", "a line") && ml(MatchMode::Text, "", "a line"));

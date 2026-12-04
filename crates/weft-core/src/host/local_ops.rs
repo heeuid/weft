@@ -198,9 +198,11 @@ pub(in crate::host) fn local_git(req: &Value) -> Result<Value, String> {
     }
     drop(stdout);
     let status = child.wait().map_err(|e| e.to_string());
+    // Done once its stderr is read too: a hook that ignored the asking
+    // holds it (git sends a hook's output there), and is made to end.
+    let stderr = errs.join().unwrap_or_default();
     done.store(true, std::sync::atomic::Ordering::SeqCst);
     let status = status?;
-    let stderr = errs.join().unwrap_or_default();
     if killed.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(json!({"code": -1, "out": "", "err": "stopped after 2 minutes: it waited for something (a hook, a signing key's passphrase): run it in a terminal", "cut": false}));
     }

@@ -4,7 +4,6 @@
 
 pub use crate::find::MatchMode;
 use crate::find::{Matcher, Target};
-use regex::NoExpand;
 
 /// What the bar found: byte ranges, or why the query can't be read.
 type Found = Result<Vec<(usize, usize)>, String>;
@@ -87,18 +86,29 @@ impl FindBar {
 
     /// Replace every match; returns how many.
     pub fn replace_all(&self, text: &mut String) -> Result<usize, String> {
-        if self.query.is_empty() {
+        let n = self.matches(text)?.len();
+        if n == 0 {
             return Ok(0);
         }
         let matcher = self.matcher()?;
         let re = matcher.regex().ok_or("replacing works in text and regex modes")?;
-        // As many as are replaced: an empty match too (^ puts something
-        // before each line; it was counted none and nothing was done).
-        let n = re.find_iter(text).count();
-        if n == 0 {
-            return Ok(0);
-        }
-        *text = if self.mode == MatchMode::Regex { re.replace_all(text, self.replace.as_str()).into_owned() } else { re.replace_all(text, NoExpand(&self.replace)).into_owned() };
+        // The matches found and counted only: an empty one (x* between two
+        // letters) is none, as it is not shown (it was replaced, uncounted).
+        let regex_mode = self.mode == MatchMode::Regex;
+        *text = re
+            .replace_all(text, |caps: &regex::Captures| {
+                let all = caps.get(0).map_or("", |m| m.as_str());
+                if all.is_empty() {
+                    String::new()
+                } else if regex_mode {
+                    let mut s = String::new();
+                    caps.expand(&self.replace, &mut s);
+                    s
+                } else {
+                    self.replace.clone()
+                }
+            })
+            .into_owned();
         Ok(n)
     }
 }
@@ -193,12 +203,11 @@ mod tests {
         assert_eq!(b.replace_all(&mut t).unwrap(), 1);
         assert_eq!(t, "bar[1] bar[2] $1 bar[3]");
         assert_eq!(char_index(&t, t.find("$1").unwrap()), 14);
-        // ^: before each line, each counted.
-        let mut t = "a\nb".to_string();
-        let mut b = bar("^", true, true);
-        b.replace = "// ".into();
-        assert_eq!(b.replace_all(&mut t).unwrap(), 2);
-        assert_eq!(t, "// a\n// b");
+        // The matches counted, replaced: no empty one between (x* in "axb").
+        let mut t = "axb".to_string();
+        let mut b = bar("x*", true, true);
+        b.replace = "Y".into();
+        assert_eq!((b.replace_all(&mut t).unwrap(), t.as_str()), (1, "aYb"));
         assert_eq!(line_of("a\nb\nc", 4), 3);
     }
 }

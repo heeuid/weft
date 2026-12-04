@@ -40,8 +40,9 @@ Fixed
   server stayed. It is now made to end two seconds after it is asked;
   so is git stopped at its time limit, and a language server's own
   helpers end with it (they were left running).
-- **Replace all with an empty match did nothing**: `^` replaced with
-  `// ` now puts it before each line, and the count is what was replaced.
+- **Replace all also replaced empty matches between the ones found**
+  (`x*` in "axb" gave "YaYbY", counted one): only the matches found and
+  counted are replaced.
 - **Find in scrollback went to the oldest hit first.** The newest (the
   bottom one) is now shown as you type, Enter goes up to older ones and
   Shift+Enter down, as VS Code's and iTerm's; an up arrow next to the
