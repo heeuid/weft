@@ -7461,6 +7461,22 @@ fn editor_with_a_language_server(host: &str, profiles: serde_json::Value) {
     assert_eq!(cursor(&h), Some(18));
     h.key(Key::F12, Modifiers::NONE);
     assert!(h.wait_for(20.0, |h| cursor(h) == Some(0)), "F12: to its definition: {:?}", cursor(&h));
+    // Go back (Ctrl+Alt+-): where it was asked from; Go forward
+    // (Ctrl+Shift+-): to the definition again; nothing more back: said.
+    h.key(Key::Minus, Modifiers::CTRL | Modifiers::ALT);
+    assert!(h.wait_for(5.0, |h| cursor(h) == Some(18)), "back: {:?}", cursor(&h));
+    h.key(Key::Minus, Modifiers::CTRL | Modifiers::SHIFT);
+    assert!(h.wait_for(5.0, |h| cursor(h) == Some(0)), "forward: {:?}", cursor(&h));
+    assert_eq!((h.app.win.lsp.back.len(), h.app.win.lsp.forward.len()), (1, 0));
+    // A right click on the text: the server's actions; Go to definition
+    // from there, on the word clicked (the cursor put on it).
+    h.frames(2);
+    let line = h.at("more word");
+    h.right_click(line + egui::vec2(20.0, 0.0));
+    assert!(h.shows("Find references") && h.shows("Go back"), "the menu");
+    h.click_text("Go to definition");
+    assert!(h.wait_for(20.0, |h| cursor(h) == Some(0)), "from the menu: {:?}", cursor(&h));
+    assert_eq!(h.app.win.lsp.back.last().map(|s| s.line), Some(1), "back to the line clicked");
     // F8 / Shift+F8: from problem to problem ("bad" at 5 and 9), round
     // from the last to the first.
     for (shift, at) in [(false, 5), (false, 9), (false, 5), (true, 9)] {

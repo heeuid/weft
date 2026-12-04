@@ -212,6 +212,8 @@ pub enum LspDo {
     References,
     /// The next problem after the cursor (true), or the one before.
     Problem(bool),
+    /// Go back (true) or forward again (no server needed).
+    Nav(bool),
     Restart(u64),
     Settings,
 }
@@ -249,10 +251,28 @@ pub struct LspView {
     probe: Option<Probe>,
     /// A place to put the cursor once its file is read.
     jump: Option<(String, String, u32, u32, Encoding)>,
+    /// Where a definition was asked from (pushed on `back` once it is
+    /// gone to); the places to go back to, and forward to again.
+    from: Option<Spot>,
+    pub back: Vec<Spot>,
+    pub forward: Vec<Spot>,
     listing: Option<Listing>,
     /// Lines of this PC's files for a listing, read on a thread.
     local_lines: Option<std::sync::mpsc::Receiver<(u64, LineTexts)>>,
 }
+
+/// A place in a file, for Go back / Go forward: its line and column in
+/// characters (kept as such: the file may be closed, or changed, by then).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    pub host: String,
+    pub path: String,
+    pub line: u32,
+    pub col: u32,
+}
+
+/// How many places Go back keeps (the oldest let go of).
+const NAV_KEPT: usize = 50;
 
 fn norm(path: &str, windows: bool) -> String {
     let p = path.replace('\\', "/");
@@ -885,6 +905,10 @@ impl App {
                     }
                     Want::Definition => {
                         let places = lsp::places(&r, windows);
+                        // Gone from here: Go back comes back to it.
+                        if let Some(from) = self.win.lsp.from.take().filter(|_| !places.is_empty()) {
+                            self.nav_push(from);
+                        }
                         match places.len() {
                             0 => self.toast(format!("{name}: no definition found here"), ToastKind::Info),
                             1 => self.lsp_jump(&host, &places[0], enc),
@@ -1102,6 +1126,7 @@ impl App {
         }
         self.lsp_sync(idx);
         let Some((sid, p, _)) = self.lsp_at(idx, at) else { return };
+        self.win.lsp.from = self.spot_at(idx, at);
         self.lsp_ask(sid, "textDocument/definition", p, Want::Definition);
     }
 
@@ -1261,11 +1286,58 @@ impl App {
 }
 
 impl App {
+    /// Where the cursor of the editor's tab `idx` is (or `at`), as a Spot.
+    fn spot_at(&self, idx: usize, at: Option<usize>) -> Option<Spot> {
+        let f = self.tab_doc(idx)?;
+        let at = at.or_else(|| egui::TextEdit::load_state(&self.model.ctx, crate::app::editor_id(self.win.win_no, idx, &f.path)).and_then(|st| st.cursor.char_range()).map(|r| r.primary.index)).unwrap_or(0);
+        let before: Vec<char> = f.text.chars().take(at).collect();
+        let line = before.iter().filter(|&&c| c == '\n').count() as u32;
+        let col = before.iter().rev().take_while(|&&c| c != '\n').count() as u32;
+        Some(Spot { host: f.host.clone(), path: f.path.clone(), line, col })
+    }
+
+    /// The editor's tab shown (and focused) in this window.
+    fn shown_tab(&self) -> Option<usize> {
+        let shown = self.win.editor.visible.then(|| self.win.editor_shows.get(&self.win.editor_focus).cloned()).flatten()?;
+        self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).position(|f| f.host == shown.0 && f.path == shown.1)
+    }
+
+    /// A place gone from: Go back comes back to it (and forward is
+    /// forgotten, as in a browser).
+    fn nav_push(&mut self, s: Spot) {
+        let v = &mut self.win.lsp;
+        if v.back.last() != Some(&s) {
+            v.back.push(s);
+        }
+        if v.back.len() > NAV_KEPT {
+            v.back.remove(0);
+        }
+        v.forward.clear();
+    }
+
+    /// Go back (or forward again) to where a definition was asked from;
+    /// where the cursor is now kept for the other way.
+    pub fn nav(&mut self, back: bool) {
+        let to = if back { self.win.lsp.back.pop() } else { self.win.lsp.forward.pop() };
+        let Some(to) = to else {
+            self.toast(if back { "nothing to go back to (Go to definition leaves a place to come back to)" } else { "nothing to go forward to" }, crate::app::ToastKind::Info);
+            return;
+        };
+        if let Some(here) = self.shown_tab().and_then(|i| self.spot_at(i, None)) {
+            let other = if back { &mut self.win.lsp.forward } else { &mut self.win.lsp.back };
+            other.push(here);
+            if other.len() > NAV_KEPT {
+                other.remove(0);
+            }
+        }
+        self.open_file(&to.host, &to.path, to.line as usize + 1);
+        self.win.lsp.jump = Some((to.host, to.path, to.line, to.col, Encoding::Utf32));
+    }
+
     /// A key (or the palette) asking the server of the file the editor
     /// shows; said when that file has none.
     pub fn lsp_key(&mut self, d: LspDo) {
-        let shown = self.win.editor.visible.then(|| self.win.editor_shows.get(&self.win.editor_focus).cloned()).flatten();
-        let Some(idx) = shown.and_then(|(h, p)| self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).position(|f| f.host == h && f.path == p)) else {
+        let Some(idx) = self.shown_tab() else {
             self.toast("no file in the editor to ask a language server about", crate::app::ToastKind::Info);
             return;
         };
@@ -1281,6 +1353,7 @@ impl App {
             LspDo::Definition(at) => self.lsp_definition(idx, at),
             LspDo::References => self.lsp_references(idx),
             LspDo::Restart(sid) => self.lsp_restart(sid),
+            LspDo::Nav(back) => self.nav(back),
             LspDo::Settings => self.open_settings_window(crate::settings_ui::Page::Lsp),
             LspDo::Problem(next) => {
                 let Some(f) = self.tab_doc(idx) else { return };
@@ -1446,7 +1519,7 @@ pub fn underline(ui: &egui::Ui, galley: &egui::Galley, origin: egui::Pos2, font:
 
 /// The editor's toolbar entry: the server's name and state, its menu, and
 /// the file's problems (a click: the next one).
-pub fn toolbar(ui: &mut egui::Ui, st: &LspStatus, act: &mut Option<LspDo>) {
+pub fn toolbar(ui: &mut egui::Ui, st: &LspStatus, can_back: bool, act: &mut Option<LspDo>) {
     let (dot, color) = if st.ended {
         ("\u{25cb}", theme::text_faint())
     } else if st.busy || !st.ready {
@@ -1471,6 +1544,10 @@ pub fn toolbar(ui: &mut egui::Ui, st: &LspStatus, act: &mut Option<LspDo>) {
         }
         if ui.add_enabled(st.ready, egui::Button::new("Find references").shortcut_text("Shift+F12")).clicked() {
             *act = Some(LspDo::References);
+            ui.close_menu();
+        }
+        if ui.add_enabled(can_back, egui::Button::new("Go back").shortcut_text("Ctrl+Alt+-")).clicked() {
+            *act = Some(LspDo::Nav(true));
             ui.close_menu();
         }
         if ui.add_enabled(st.errors + st.warnings > 0 || !st.diags.is_empty(), egui::Button::new("Next problem").shortcut_text("F8")).clicked() {

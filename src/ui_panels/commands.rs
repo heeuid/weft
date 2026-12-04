@@ -16,6 +16,9 @@ pub(crate) enum Cmd {
     References,
     NextProblem,
     PrevProblem,
+    /// Back to where Go to definition was asked from, and forward again.
+    GoBack,
+    GoForward,
     GitCommit,
     CursorStyle,
     MarkdownBreaks,
@@ -141,6 +144,8 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::References, "references", "Editor: the references of the word at the cursor, in Search (language server)", &["Shift+F12"]),
     (Cmd::NextProblem, "next_problem", "Editor: the next problem the language server found", &["F8"]),
     (Cmd::PrevProblem, "prev_problem", "Editor: the previous problem the language server found", &["Shift+F8"]),
+    (Cmd::GoBack, "go_back", "Editor: back to where Go to definition was asked from (the mouse's back button too)", &["Ctrl+Alt+-"]),
+    (Cmd::GoForward, "go_forward", "Editor: forward again after Go back (the mouse's forward button too)", &["Ctrl+Shift+-"]),
     (Cmd::GitCommit, "git_commit", "Git: commit what is staged (in the commit message)", &["Ctrl+Enter"]),
     (Cmd::Copy, "copy", "Copy the selection (in a terminal; nothing selected, Ctrl+C is ^C there)", &["Ctrl+C", "Ctrl+Shift+C"]),
     (Cmd::Paste, "paste", "Paste into the terminal (bracketed paste)", &["Ctrl+V", "Ctrl+Shift+V", "Shift+Insert"]),
@@ -266,7 +271,7 @@ pub(in crate::ui_panels) fn default_pass(id: &str, key: &str) -> KeyPass {
         "next_change" | "prev_change" => KeyPass::Program,
         // The editor's (VS Code's keys): F12 and F8 are a program's in a
         // terminal (mc's F8 deletes).
-        "definition" | "references" | "next_problem" | "prev_problem" => KeyPass::Program,
+        "definition" | "references" | "next_problem" | "prev_problem" | "go_back" | "go_forward" => KeyPass::Program,
         // Taken in the commit message only (Ctrl+Enter is the program's).
         "git_commit" => KeyPass::Program,
         _ => KeyPass::Weft,
@@ -311,7 +316,7 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
         | Cmd::Reconnect
         | Cmd::CursorStyle
         | Cmd::LocalShell(_) => "Terminal",
-        Cmd::Sidebar | Cmd::Editor | Cmd::PanelSplit(..) | Cmd::Hidden | Cmd::History | Cmd::NewMemo | Cmd::Memos | Cmd::OpenMemo | Cmd::Definition | Cmd::References | Cmd::NextProblem | Cmd::PrevProblem => "Panels, files and memos",
+        Cmd::Sidebar | Cmd::Editor | Cmd::PanelSplit(..) | Cmd::Hidden | Cmd::History | Cmd::NewMemo | Cmd::Memos | Cmd::OpenMemo | Cmd::Definition | Cmd::References | Cmd::NextProblem | Cmd::PrevProblem | Cmd::GoBack | Cmd::GoForward => "Panels, files and memos",
         Cmd::GitView | Cmd::NextChange | Cmd::PrevChange | Cmd::GitCommit => "Git",
         Cmd::FontUp
         | Cmd::FontDown
@@ -416,6 +421,8 @@ impl App {
             Cmd::References => self.lsp_key(crate::lsp_app::LspDo::References),
             Cmd::NextProblem => self.lsp_key(crate::lsp_app::LspDo::Problem(true)),
             Cmd::PrevProblem => self.lsp_key(crate::lsp_app::LspDo::Problem(false)),
+            Cmd::GoBack => self.nav(true),
+            Cmd::GoForward => self.nav(false),
             // Its key is taken in the commit message (gitui); from a menu,
             // the message to write it in.
             Cmd::GitCommit => {

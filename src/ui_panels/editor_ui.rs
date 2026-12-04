@@ -918,7 +918,7 @@ impl App {
                         open_find = true;
                     }
                 if let Some(st) = &lsp_st {
-                    crate::lsp_app::toolbar(ui, st, &mut lsp_do);
+                    crate::lsp_app::toolbar(ui, st, !self.win.lsp.back.is_empty(), &mut lsp_do);
                 }
                 if f.loading {
                     ui.spinner();
@@ -1205,6 +1205,9 @@ impl App {
         let lsp_diags = lsp_st.as_ref().map(|st| st.diags.clone()).filter(|d| !d.is_empty());
         let mut lsp_pointer: Option<usize> = None;
         let mut lsp_click: Option<usize> = None;
+        let mut menu_do: Option<crate::lsp_app::LspDo> = None;
+        let mut nav: Option<bool> = None;
+        let can_back = !self.win.lsp.back.is_empty();
         let t = &mut self.win.editor.tabs[idx];
         let f = &mut self.model.docs[t.doc];
         if crate::media::is_image(&f.path) || crate::media::is_pdf(&f.path) {
@@ -1319,6 +1322,57 @@ impl App {
                 if resp.changed() {
                     changed = true;
                 }
+                // The mouse's back / forward buttons over the text.
+                if resp.hovered() {
+                    ui.input(|i| {
+                        if i.pointer.button_pressed(egui::PointerButton::Extra1) {
+                            nav = Some(true);
+                        } else if i.pointer.button_pressed(egui::PointerButton::Extra2) {
+                            nav = Some(false);
+                        }
+                    });
+                }
+                // A right click: the language server's actions on the word
+                // there (the cursor put on it first, unless it is in the
+                // selection, as in VS Code).
+                if let Some(st) = &lsp_st {
+                    if resp.secondary_clicked() {
+                        if let Some(at) = lsp_pointer {
+                            let mut es = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
+                            let inside = es.cursor.char_range().is_some_and(|r| {
+                                let (a, b) = (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index));
+                                a <= at && at < b
+                            });
+                            if !inside {
+                                es.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+                                es.store(ui.ctx(), edit_id);
+                            }
+                        }
+                    }
+                    resp.context_menu(|ui| {
+                        ui.set_min_width(220.0);
+                        if !st.ready {
+                            ui.label(RichText::new(format!("{}: {}", st.name, st.words)).size(11.5).color(theme::text_dim()));
+                            ui.separator();
+                        }
+                        if ui.add_enabled(st.ready, egui::Button::new("Go to definition").shortcut_text("F12")).clicked() {
+                            menu_do = Some(crate::lsp_app::LspDo::Definition(None));
+                            ui.close_menu();
+                        }
+                        if ui.add_enabled(st.ready, egui::Button::new("Find references").shortcut_text("Shift+F12")).clicked() {
+                            menu_do = Some(crate::lsp_app::LspDo::References);
+                            ui.close_menu();
+                        }
+                        if ui.add_enabled(can_back, egui::Button::new("Go back").shortcut_text("Ctrl+Alt+-")).clicked() {
+                            nav = Some(true);
+                            ui.close_menu();
+                        }
+                        if ui.add_enabled(!st.diags.is_empty(), egui::Button::new("Next problem").shortcut_text("F8")).clicked() {
+                            menu_do = Some(crate::lsp_app::LspDo::Problem(true));
+                            ui.close_menu();
+                        }
+                    });
+                }
                 if let Some(l) = goto {
                     let idx_char: usize = f.text.split('\n').take(l.saturating_sub(1)).map(|s| s.chars().count() + 1).sum();
                     if let Some(mut st) = TextEdit::load_state(ui.ctx(), edit_id) {
@@ -1340,6 +1394,12 @@ impl App {
         }
         if lsp_st.is_some() {
             self.lsp_pointer(ui, idx, if changed { None } else { lsp_pointer }, lsp_click);
+        }
+        if let Some(d) = menu_do {
+            self.lsp_do(idx, d);
+        }
+        if let Some(back) = nav {
+            self.nav(back);
         }
         // A match picked in the find bar: select it.
         if let Some((a, b)) = self.win.editor.select.take() {

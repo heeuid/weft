@@ -5,6 +5,19 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## Unreleased
+
+Added
+- **Go back after Go to definition.** Ctrl+Alt+- goes back to where the
+  definition was asked from, Ctrl+Shift+- forward again (VS Code's keys
+  on Linux: Alt+Left is the pane's); the mouse's back and forward buttons
+  over the editor too. Each window keeps its own 50 places.
+- **A right-click menu in the editor.** On a word: Go to definition, Find
+  references, Go back, Next problem (the cursor put on the word first,
+  as in VS Code). The toolbar's server menu has Go back too.
+- Help has a Language servers section (what they do, the keys, where
+  to set them, what clangd needs).
+
 ## 0.17.2
 
 Fixed
