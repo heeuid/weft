@@ -612,6 +612,7 @@ impl App {
             self.request(host, weft_core::agent::Op::LspStart { sid, root: root.to_string(), cmds: r.cmds.clone() }, Pending::Lsp(Asked::Start { sid }));
         }
         if let State::Ended(why) = &s.state {
+            self.model.data.log(&format!("lsp {} [{host}] {root}: {why}", lang.id));
             let why = format!("weft: {why}");
             s.say(why);
         }
@@ -708,7 +709,9 @@ impl App {
         if !last.is_empty() {
             why = format!("{why}: {}", last.into_iter().rev().collect::<Vec<_>>().join(" / "));
         }
+        let said = format!("lsp {} [{}] {}: ended: {why}", s.lang.id, s.host, s.root);
         s.state = State::Ended(why);
+        self.model.data.log(&said);
         self.lsp_forget_docs(sid);
     }
 

@@ -444,9 +444,17 @@ pub(in crate::host) fn spawn_agent(argv: &[String], env: &[(String, String)], wa
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
-            if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                let _ = tx.send(AgentMsg::Line(v));
-                wake();
+            match serde_json::from_str::<Value>(&line) {
+                Ok(v) => {
+                    let _ = tx.send(AgentMsg::Line(v));
+                    wake();
+                }
+                Err(_) if !line.trim().is_empty() => {
+                    let cut: String = line.chars().take(300).collect();
+                    let _ = tx.send(AgentMsg::Stderr(format!("(on stdout, not an answer) {cut}")));
+                    wake();
+                }
+                Err(_) => {}
             }
         }
         let _ = tx.send(AgentMsg::Exit);
