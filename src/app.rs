@@ -1701,6 +1701,9 @@ pub struct Document {
     pub conflict: bool,
     /// When it was last saved (a moment of "✓").
     pub saved_at: Option<Instant>,
+    /// A memo whose last write failed: unsaved like any file (its tab asks
+    /// before it closes), not "saved by itself".
+    pub memo_failed: bool,
     pub error: Option<String>,
     /// Raw bytes of a non-text file (images are shown, not edited).
     pub bytes: Option<std::sync::Arc<Vec<u8>>>,
@@ -1725,6 +1728,7 @@ impl Document {
             saving_of: None,
             conflict: false,
             saved_at: None,
+            memo_failed: false,
             error: None,
             bytes: None,
         }
@@ -3456,12 +3460,20 @@ impl App {
                         f.mtime = Some(crate::host::mtime_of(&md));
                     }
                     f.conflict = false;
+                    f.memo_failed = false;
                 }
-                Err(e) => failed.push(format!("{}: {e}", f.path)),
+                // Said once (the next try comes in 0.7 s, and again), in
+                // the window typed in; kept unsaved, so closing it asks.
+                Err(e) => {
+                    if !f.memo_failed {
+                        failed.push(format!("{}: {e}", f.path));
+                    }
+                    f.memo_failed = true;
+                }
             }
         }
         for e in failed {
-            self.toast(format!("memo not saved — {e}"), ToastKind::Error);
+            self.notify(format!("memo not saved — {e} (it stays open: closing it asks first)"), ToastKind::Error);
         }
     }
 
@@ -4337,7 +4349,16 @@ impl App {
                 if ok && host == "local" && path.replace('\\', "/") == self.model.data.path("settings.json").display().to_string().replace('\\', "/") {
                     self.model.prefs_checked = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or(self.model.prefs_checked);
                 }
-                let Some(f) = self.model.docs.find(host, |p| p == path).map(|id| &mut self.model.docs[id]) else { return };
+                let Some(f) = self.model.docs.find(host, |p| p == path).map(|id| &mut self.model.docs[id]) else {
+                    // Its tab closed meanwhile (no question asked, or "Close
+                    // anyway"): a failure is still said, not dropped.
+                    if !ok {
+                        self.toast(format!("{path}: not saved: {err} (its tab was closed: what it had is gone)"), ToastKind::Error);
+                    } else if r["conflict"].as_bool().unwrap_or(false) {
+                        self.toast(format!("{path}: not saved: changed on disk meanwhile (its tab was closed: what it had is gone)"), ToastKind::Error);
+                    }
+                    return;
+                };
                 f.saving = false;
                 if !ok {
                     self.toast(format!("save failed: {err}"), ToastKind::Error);
@@ -5028,6 +5049,45 @@ mod tests {
         assert_eq!(stops.len(), 1, "one stop, the closed window's");
         let log = std::fs::read_dir(h.app.model.data.root.join("logs")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("agent-local")).map(|e| std::fs::read_to_string(e.path()).unwrap_or_default()).collect::<String>();
         assert!(log.contains(r#""job":7"#) && log.contains("grep_stop"), "{log}");
+    }
+
+    /// A memo that can't be written (its folder gone, a full disk) is not
+    /// "saved by itself": said once, and closing its tab asks first
+    /// instead of losing what it has. Written again: closes as ever.
+    #[test]
+    fn a_memo_not_written_asks_before_it_closes() {
+        let mut h = crate::testkit::Harness::new(json!({}));
+        h.app.new_memo();
+        let i = h.app.win.editor.tabs.len() - 1;
+        let path = h.app.tab_doc(i).unwrap().path.clone();
+        // Its path a folder now: no write can go there.
+        let _ = std::fs::remove_file(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        let f = h.app.tab_doc_mut(i).unwrap();
+        (f.text, f.dirty) = ("keep this".into(), true);
+        h.app.flush_memos();
+        h.app.flush_memos();
+        let said = h.app.win.toasts.iter().filter(|t| t.text.starts_with("memo not saved")).count();
+        assert_eq!(said, 1, "said once");
+        h.app.ask_close_files(i, CloseWhich::This);
+        assert!(h.app.win.confirm.is_some(), "asked first");
+        assert_eq!(h.app.tab_doc(i).map(|f| f.text.as_str()), Some("keep this"));
+        // Writable again: written, and closed without a question.
+        h.app.win.confirm = None;
+        std::fs::remove_dir_all(&path).unwrap();
+        h.app.ask_close_files(i, CloseWhich::This);
+        assert!(h.app.win.confirm.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep this");
+    }
+
+    /// A save that fails after its tab was closed is still said.
+    #[test]
+    fn a_failed_save_of_a_closed_tab_is_said() {
+        use crate::model::{Origin, Request};
+        let mut h = crate::testkit::Harness::new(json!({}));
+        h.app.model.pending.insert(("local".into(), 51), Request { sent: Instant::now(), origin: Origin { win: h.app.win.win_no }, what: Pending::Save { path: "/d/gone.txt".into() } });
+        h.app.handle_response("local", json!({"id": 51, "ok": false, "error": "No space left on device"}));
+        assert!(h.app.win.toasts.iter().any(|t| t.text == "/d/gone.txt: not saved: No space left on device (its tab was closed: what it had is gone)"));
     }
 
     /// weft ended on a panic: the next start says so, once, with where.

@@ -46,9 +46,9 @@ pub struct AfterSave {
 
 impl App {
     /// The file would lose changes when closed (memos save themselves,
-    /// scratch buffers are not files).
+    /// unless their last write failed; scratch buffers are not files).
     fn unsaved(&self, f: &Document) -> bool {
-        f.dirty && !f.scratch && !self.is_memo(f)
+        f.dirty && !f.scratch && (!self.is_memo(f) || f.memo_failed)
     }
 
     /// What is running in a pane that closing it would end: a command the
@@ -83,6 +83,8 @@ impl App {
 
     /// Close editor tabs, asking first when changes would be lost.
     pub fn ask_close_files(&mut self, at: usize, which: CloseWhich) {
+        // Memos written now: one that can't be is asked about.
+        self.flush_memos();
         let unsaved = if self.model.settings.confirm_unsaved { self.unsaved_among(at, which) } else { Vec::new() };
         let Some(f) = self.tab_doc(at) else { return };
         if unsaved.is_empty() {
@@ -136,6 +138,8 @@ impl App {
     }
 
     pub fn may_quit(&mut self, restart: bool) -> bool {
+        // Memos written now: one that can't be is asked about.
+        self.flush_memos();
         if self.model.quit_confirmed {
             return true;
         }
