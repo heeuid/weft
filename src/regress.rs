@@ -7471,12 +7471,40 @@ fn editor_with_a_language_server(host: &str, profiles: serde_json::Value) {
     // A right click on the text: the server's actions; Go to definition
     // from there, on the word clicked (the cursor put on it).
     h.frames(2);
-    let line = h.at("more word");
-    h.right_click(line + egui::vec2(20.0, 0.0));
+    // The text drawn as one block of 3 rows ("word bad bad", "more word",
+    // ""), monospace: the middle of character k of row r.
+    let block = h.find("more word").unwrap();
+    let char_at = |r: f32, k: f32| egui::pos2(block.min.x + (k + 0.5) * block.width() / 12.0, block.min.y + (r + 0.5) * block.height() / 3.0);
+    // On the "o" of "more word"'s "word" (13 + 6).
+    let on_word = char_at(1.0, 6.0);
+    h.right_click(on_word);
     assert!(h.shows("Find references") && h.shows("Go back"), "the menu");
+    assert_eq!(cursor(&h), Some(19), "the cursor put on the word clicked");
     h.click_text("Go to definition");
     assert!(h.wait_for(20.0, |h| cursor(h) == Some(0)), "from the menu: {:?}", cursor(&h));
-    assert_eq!(h.app.win.lsp.back.last().map(|s| s.line), Some(1), "back to the line clicked");
+    assert_eq!(h.app.win.lsp.back.last().map(|s| (s.line, s.col)), Some((1, 6)), "back to where it was clicked");
+    // The pointer resting on a word: what the server says, in a box that
+    // stays where it came while the pointer goes over it (to read, scroll,
+    // copy), and goes a moment after the pointer is on neither; Esc too.
+    h.hover(on_word);
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.is_positive())), "hover shown");
+    // (Its first frame only measures it: where it is, from the next.)
+    h.frames(3);
+    let rect = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    h.hover(rect.center());
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    h.frames(3);
+    assert!(h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.min == rect.min), "kept, where it was, with the pointer over it");
+    h.hover(rect.right_bottom() + egui::vec2(200.0, 200.0));
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    h.frames(3);
+    assert!(h.app.win.lsp.shown.is_none(), "gone once the pointer is elsewhere");
+    h.hover(on_word);
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.is_some()), "shown again");
+    h.key(Key::Escape, Modifiers::NONE);
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    h.frames(3);
+    assert!(h.app.win.lsp.shown.is_none(), "Esc: gone, and not back on the same word");
     // F8 / Shift+F8: from problem to problem ("bad" at 5 and 9), round
     // from the last to the first.
     for (shift, at) in [(false, 5), (false, 9), (false, 5), (true, 9)] {

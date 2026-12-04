@@ -203,6 +203,8 @@ struct Probe {
     word: (usize, usize),
     since: Instant,
     asked: bool,
+    /// Its hover closed by Esc: not shown again till another word.
+    dismissed: bool,
 }
 
 /// What the editor asks of its file's server.
@@ -256,9 +258,28 @@ pub struct LspView {
     from: Option<Spot>,
     pub back: Vec<Spot>,
     pub forward: Vec<Spot>,
+    /// What is shown for a word, where: it stays while the pointer is on
+    /// the word or over it (to read, scroll and copy it), a moment after.
+    pub shown: Option<Shown>,
     listing: Option<Listing>,
     /// Lines of this PC's files for a listing, read on a thread.
     local_lines: Option<std::sync::mpsc::Receiver<(u64, LineTexts)>>,
+}
+
+/// The hover shown: fixed where it came, kept while the pointer is on its
+/// word or over it, gone a moment after it is on neither (or with Esc).
+pub struct Shown {
+    panel: egui::Id,
+    host: String,
+    path: String,
+    word: (usize, usize),
+    anchor: egui::Pos2,
+    problems: Vec<(Severity, String)>,
+    hover: Option<String>,
+    /// Where it was drawn last (the pointer over it keeps it).
+    pub rect: egui::Rect,
+    /// When the pointer left both.
+    left: Option<Instant>,
 }
 
 /// A place in a file, for Go back / Go forward: its line and column in
@@ -1386,12 +1407,18 @@ impl App {
         }
         let Some(f) = self.win.editor.tabs.get(idx).map(|t| &self.model.docs[t.doc]) else { return };
         let panel = ui.id();
-        // (What was said stays until the pointer rests on another word: it
-        // is shown only while on its own.)
+        // Esc: the hover shown goes (till the pointer is on another word).
+        if self.win.lsp.shown.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.win.lsp.shown = None;
+            if let Some(p) = self.win.lsp.probe.as_mut() {
+                p.dismissed = true;
+            }
+        }
         let Some(at) = at else {
             if self.win.lsp.probe.as_ref().is_some_and(|p| p.panel == panel) {
                 self.win.lsp.probe = None;
             }
+            self.keep_shown(ui, panel, None);
             return;
         };
         let mine = |p: &Probe| p.panel == panel && p.host == f.host && p.path == f.path;
@@ -1400,7 +1427,7 @@ impl App {
         let word = still.unwrap_or_else(|| crate::widgets::word_at(&f.text, at));
         let same = still.is_some() || self.win.lsp.probe.as_ref().is_some_and(|p| mine(p) && p.word == word && word.0 < word.1);
         if !same {
-            self.win.lsp.probe = Some(Probe { panel, host: f.host.clone(), path: f.path.clone(), at, word, since: Instant::now(), asked: false });
+            self.win.lsp.probe = Some(Probe { panel, host: f.host.clone(), path: f.path.clone(), at, word, since: Instant::now(), asked: false, dismissed: false });
             self.win.lsp.hover = None;
         }
         if ui.input(|i| i.modifiers.command) && word.0 < word.1 {
@@ -1411,7 +1438,8 @@ impl App {
         if rested < Duration::from_millis(500) {
             ui.ctx().request_repaint_after(Duration::from_millis(500) - rested);
         }
-        let ask = !p.asked && rested >= Duration::from_millis(500) && word.0 < word.1;
+        let dismissed = p.dismissed;
+        let ask = !p.asked && !dismissed && rested >= Duration::from_millis(500) && word.0 < word.1;
         if ask {
             p.asked = true;
         }
@@ -1419,7 +1447,8 @@ impl App {
         if ask {
             self.lsp_hover(idx, at);
         }
-        if rested < Duration::from_millis(300) {
+        if rested < Duration::from_millis(300) || dismissed {
+            self.keep_shown(ui, panel, Some(word));
             return;
         }
         let problems: Vec<(Severity, String)> = self
@@ -1430,24 +1459,69 @@ impl App {
             .unwrap_or_default();
         let hover = self.win.lsp.hover.as_ref().filter(|h| h.host == host && h.path == path && (h.at == at || word.0 <= h.at && h.at < word.1)).map(|h| h.text.clone());
         if problems.is_empty() && hover.is_none() {
+            self.keep_shown(ui, panel, Some(word));
             return;
         }
-        let id = self.win.id("lsp-hover").with(idx);
-        egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), id, |ui| {
-            ui.set_max_width(560.0);
-            for (sev, msg) in &problems {
-                let color = severity_color(*sev);
-                ui.label(RichText::new(msg).color(color).size(12.5));
+        // This word's: shown where it first came (not following the
+        // pointer, so it can be gone to), with what is known now.
+        let same = self.win.lsp.shown.as_ref().is_some_and(|s| s.panel == panel && s.host == host && s.path == path && s.word == word);
+        let anchor = match &self.win.lsp.shown {
+            Some(s) if same => s.anchor,
+            _ => ui.input(|i| i.pointer.hover_pos()).unwrap_or_default() + vec2(4.0, 18.0),
+        };
+        let rect = self.win.lsp.shown.as_ref().filter(|_| same).map(|s| s.rect).unwrap_or(egui::Rect::NOTHING);
+        self.win.lsp.shown = Some(Shown { panel, host, path, word, anchor, problems, hover, rect, left: None });
+        let id = self.win.id("lsp-hover");
+        self.draw_shown(ui, id);
+    }
+
+    /// The pointer is not on the shown hover's word (on another, or off
+    /// the text): it stays while the pointer is over it, or for a moment
+    /// (on its way there); then it goes.
+    fn keep_shown(&mut self, ui: &egui::Ui, panel: egui::Id, word: Option<(usize, usize)>) {
+        let Some(s) = self.win.lsp.shown.as_mut() else { return };
+        if s.panel != panel {
+            return;
+        }
+        let on_word = word.is_some_and(|w| w == s.word);
+        let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| s.rect.expand(6.0).contains(p));
+        if on_word || over {
+            s.left = None;
+        } else {
+            let left = *s.left.get_or_insert_with(Instant::now);
+            if left.elapsed() > Duration::from_millis(400) {
+                self.win.lsp.shown = None;
+                return;
             }
-            if let Some(h) = &hover {
-                if !problems.is_empty() {
-                    ui.separator();
-                }
-                // Code blocks as they are; their fences left out.
-                let text: String = h.lines().filter(|l| !l.trim_start().starts_with("```")).take(40).collect::<Vec<_>>().join("\n");
-                ui.label(RichText::new(text.trim()).font(egui::FontId::monospace(12.0)).color(theme::text()));
-            }
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        let id = self.win.id("lsp-hover");
+        self.draw_shown(ui, id);
+    }
+
+    /// The hover shown: problems, then what the server said, in a box
+    /// that scrolls and whose text can be selected and copied.
+    fn draw_shown(&mut self, ui: &egui::Ui, id: egui::Id) {
+        let Some(s) = self.win.lsp.shown.as_mut() else { return };
+        let r = egui::Area::new(id).order(egui::Order::Tooltip).fixed_pos(s.anchor).constrain(true).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(560.0);
+                egui::ScrollArea::vertical().max_height(360.0).auto_shrink([true, true]).show(ui, |ui| {
+                    for (sev, msg) in &s.problems {
+                        ui.add(egui::Label::new(RichText::new(msg).color(severity_color(*sev)).size(12.5)).selectable(true));
+                    }
+                    if let Some(h) = &s.hover {
+                        if !s.problems.is_empty() {
+                            ui.separator();
+                        }
+                        // Code blocks as they are; their fences left out.
+                        let text: String = h.lines().filter(|l| !l.trim_start().starts_with("```")).collect::<Vec<_>>().join("\n");
+                        ui.add(egui::Label::new(RichText::new(text.trim()).font(egui::FontId::monospace(12.0)).color(theme::text())).selectable(true));
+                    }
+                });
+            });
         });
+        s.rect = r.response.rect;
     }
 }
 

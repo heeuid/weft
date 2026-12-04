@@ -15,6 +15,10 @@ Added
 - **A right-click menu in the editor.** On a word: Go to definition, Find
   references, Go back, Next problem (the cursor put on the word first,
   as in VS Code). The toolbar's server menu has Go back too.
+- **The hover can be read.** What the server says of a word stays where
+  it came when the pointer moves onto it, scrolls when long (it was cut
+  at 40 lines), and its text can be selected and copied; it goes a moment
+  after the pointer leaves it and its word, or with Esc.
 - Help has a Language servers section (what they do, the keys, where
   to set them, what clangd needs).
 
