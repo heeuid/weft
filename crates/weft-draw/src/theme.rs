@@ -311,11 +311,18 @@ fn font_data(spec: &str) -> Result<FontData, String> {
         return Ok(FontData::from_static(b.2));
     }
     let bytes = std::fs::read(spec).map_err(|e| format!("{spec}: {e}"))?;
-    // egui panics later on data that isn't a font; check it now.
-    if bytes.len() < 4 || !matches!(&bytes[..4], [0, 1, 0, 0] | b"OTTO" | b"ttcf" | b"true") {
+    // egui panics later on data that isn't a font (or one cut short or
+    // broken past its first bytes); check it now.
+    if !is_font(&bytes) {
         return Err(format!("{}: not a TrueType/OpenType font", font_label(spec)));
     }
     Ok(FontData::from_owned(bytes))
+}
+
+/// Can egui use these bytes as a font (its first, in a collection)? It
+/// panics on any it can't parse.
+fn is_font(bytes: &[u8]) -> bool {
+    bytes.len() >= 4 && matches!(&bytes[..4], [0, 1, 0, 0] | b"OTTO" | b"ttcf" | b"true") && ttf_parser::Face::parse(bytes, 0).is_ok()
 }
 
 /// Font files a user can pick: data/fonts (fonts you downloaded) first, then
@@ -468,7 +475,7 @@ pub fn install_fonts(ctx: &egui::Context, term: &str, icons: &str) -> Vec<String
     let index = system_font_index();
     let mut load = |key: &str, files: &[&str], fc: Option<&str>| -> Option<String> {
         let path = files.iter().find_map(|f| index.get(&f.to_lowercase()).cloned()).or_else(|| fc.and_then(fc_match))?;
-        let bytes = std::fs::read(path).ok()?;
+        let bytes = std::fs::read(path).ok().filter(|b| is_font(b))?;
         fonts.font_data.insert(key.to_string(), Arc::new(FontData::from_owned(bytes)));
         Some(key.to_string())
     };
@@ -617,6 +624,20 @@ pub fn apply(ctx: &egui::Context, index: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file that starts as a font and is not one past that (cut short,
+    /// broken) is refused, instead of egui ending weft on it.
+    #[test]
+    fn a_broken_font_is_refused() {
+        let dir = std::env::temp_dir().join(format!("weft-badfont-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("cut.ttf");
+        std::fs::write(&p, [0u8, 1, 0, 0, 0, 9, 0, 0, 0xff, 0xff]).unwrap();
+        let r = font_data(&p.display().to_string());
+        assert!(r.is_err_and(|e| e.contains("not a TrueType/OpenType font")));
+        assert!(BUILTIN_FONTS.iter().all(|b| is_font(b.2)), "the fonts weft has pass");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The UI's text is a proportional font on every system: on Linux the
     /// system's (DejaVu, in a folder of its own) was not found and the icon

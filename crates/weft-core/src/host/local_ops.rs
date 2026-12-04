@@ -275,11 +275,22 @@ pub(in crate::host) fn local_op_until(req: &Value, stop: &AtomicBool) -> Value {
             if md.is_dir() {
                 return Err("IsADirectoryError: is a directory".into());
             }
+            // A device or a pipe (/dev/zero: size 0, and endless) would be
+            // read until memory runs out, or for ever.
+            if !md.is_file() {
+                return Err("not a regular file".into());
+            }
             let max = req.get("max").and_then(|v| v.as_u64()).unwrap_or(8 * 1024 * 1024);
             if md.len() > max {
                 return Err(format!("file too large ({} bytes)", md.len()));
             }
-            let raw = std::fs::read(&p).map_err(|e| e.to_string())?;
+            use std::io::Read as _;
+            // At most that much, whatever its size said (one growing).
+            let mut raw = Vec::new();
+            std::fs::File::open(&p).and_then(|f| std::io::Read::take(f, max + 1).read_to_end(&mut raw)).map_err(|e| e.to_string())?;
+            if raw.len() as u64 > max {
+                return Err(format!("file too large (over {max} bytes)"));
+            }
             let mut v = json!({"path": p, "size": raw.len(), "mtime": mtime_of(&md)});
             match String::from_utf8(raw) {
                 Ok(t) => v["text"] = json!(t),

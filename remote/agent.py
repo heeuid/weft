@@ -137,10 +137,17 @@ def op_read(req):
     if os.path.isdir(p):
         return {"path": p, "is_dir": True}
     st = os.stat(p)
-    if st.st_size > int(req.get("max", MAX_READ)):
+    # A device or a pipe (/dev/zero: size 0, and endless) would be read
+    # until memory runs out (the agent gone), or for ever.
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("not a regular file")
+    most = int(req.get("max", MAX_READ))
+    if st.st_size > most:
         raise ValueError("file too large (%d bytes)" % st.st_size)
     with open(p, "rb") as f:
-        raw = f.read()
+        raw = f.read(most + 1)
+    if len(raw) > most:
+        raise ValueError("file too large (over %d bytes)" % most)
     res = {"path": p, "size": len(raw), "mtime": st.st_mtime}
     try:
         res["text"] = raw.decode("utf-8")

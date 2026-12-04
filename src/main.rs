@@ -332,6 +332,24 @@ fn app_icon() -> egui::IconData {
     egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
 }
 
+/// A panic, on any thread, goes to weft's log with its backtrace (a release
+/// build on Windows has no console: a crash left no trace at all). The
+/// window's own thread's ends weft: it also leaves `data/crashed`, told at
+/// the next start (App::new_in_window).
+fn log_panics(data: host::DataDir) {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("unnamed");
+        data.log(&format!("panic on thread {name}: {info}\n{}", std::backtrace::Backtrace::force_capture()));
+        if name == "main" {
+            // One line: where, then what ("panicked at …:" has it below).
+            let _ = std::fs::write(data.path("crashed"), info.to_string().replace('\n', " "));
+        }
+        before(info);
+    }));
+}
+
 fn main() -> eframe::Result<()> {
     STARTED.get_or_init(Instant::now);
     let args: Vec<String> = std::env::args().collect();
@@ -352,6 +370,7 @@ fn main() -> eframe::Result<()> {
         std::process::exit(askpass(args.last().map(|s| s.as_str()).unwrap_or("")));
     }
     secret::harden_process();
+    log_panics(host::DataDir::locate());
     #[cfg(all(windows, not(debug_assertions)))]
     release_console();
     let renderer = renderer_choice();

@@ -779,6 +779,15 @@ print(json.dumps(out))
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A device read as a file (/dev/zero: size 0, endless) is refused,
+    /// instead of read until memory runs out.
+    #[cfg(unix)]
+    #[test]
+    fn a_device_is_not_read() {
+        let r = local_op(&json!({"op": "read", "path": "/dev/zero"}));
+        assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some("not a regular file")));
+    }
+
     #[test]
     fn local_backend_roundtrip() {
         let dir = std::env::temp_dir().join(format!("weft-test-{}", std::process::id()));

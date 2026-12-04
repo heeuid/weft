@@ -2362,6 +2362,15 @@ impl App {
             app.toast(format!("settings.json has an error ({e}): weft runs on the defaults and saves nothing to it until it is fixed (Settings… > Advanced)"), ToastKind::Error);
             app.model.settings_bad = Some(text);
         }
+        // weft ended on a panic last time (main's log_panics): said once.
+        let crashed = app.model.data.path("crashed");
+        if let Ok(what) = std::fs::read_to_string(&crashed) {
+            if let Err(e) = std::fs::remove_file(&crashed) {
+                app.model.data.log(&format!("{}: not removed: {e}", crashed.display()));
+            }
+            let what: String = what.lines().next().unwrap_or("").chars().take(200).collect();
+            app.toast(format!("weft ended unexpectedly last time: {what} (its log in data/logs says where)"), ToastKind::Error);
+        }
         // From before state.json: weft's part moved out of settings.json.
         if loaded.to_move {
             app.move_state_out();
@@ -2867,7 +2876,7 @@ impl App {
         }
         let local_cwd = if prof.is_local() { pane.initial_cwd.clone() } else { None };
         let shown: Vec<String> =
-            argv.iter().map(|a| if a.len() > 120 { format!("{}…({} bytes)", &a[..60], a.len()) } else { a.clone() }).collect();
+            argv.iter().map(|a| if a.len() > 120 { format!("{}…({} bytes)", a.chars().take(60).collect::<String>(), a.len()) } else { a.clone() }).collect();
         self.model.data.log(&format!("pane {} [{}] spawn {:?}", pane.id, pane.host, shown));
         pane.term = Term::new(pane.term.cols, pane.term.rows);
         pane.term.show_guesses = self.model.settings.guess_blocks;
@@ -5019,6 +5028,17 @@ mod tests {
         assert_eq!(stops.len(), 1, "one stop, the closed window's");
         let log = std::fs::read_dir(h.app.model.data.root.join("logs")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("agent-local")).map(|e| std::fs::read_to_string(e.path()).unwrap_or_default()).collect::<String>();
         assert!(log.contains(r#""job":7"#) && log.contains("grep_stop"), "{log}");
+    }
+
+    /// weft ended on a panic: the next start says so, once, with where.
+    #[test]
+    fn a_crash_is_told_at_the_next_start() {
+        let mut h = crate::testkit::Harness::new(json!({}));
+        let marker = h.app.model.data.path("crashed");
+        std::fs::write(&marker, "panicked at src/x.rs:1:1: boom").unwrap();
+        h.restart();
+        assert!(h.app.win.toasts.iter().any(|t| t.text == "weft ended unexpectedly last time: panicked at src/x.rs:1:1: boom (its log in data/logs says where)"));
+        assert!(!marker.exists(), "said once");
     }
 
     /// No answer by its deadline (a stuck disk, a stuck agent): the request

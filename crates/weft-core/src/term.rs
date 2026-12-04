@@ -1435,9 +1435,12 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
+        // By bytes: a str sliced after '%' would panic inside a character
+        // of more than one byte ("%한", from any program's output).
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            let hex = |c: u8| (c as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
                 i += 3;
                 continue;
             }
@@ -2319,6 +2322,15 @@ mod guess_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program's OSC 7 with '%' before a character of more bytes than
+    /// one decodes as it is, instead of ending weft.
+    #[test]
+    fn percent_decode_takes_any_text() {
+        assert_eq!(percent_decode("/a%20b/%ED%95%9C"), "/a b/한");
+        assert_eq!(percent_decode("/%한/%2"), "/%한/%2");
+        assert_eq!(percent_decode("%é1%"), "%é1%");
+    }
 
     fn run(t: &mut Term, s: &str) {
         let mut p = vte::Parser::new();
