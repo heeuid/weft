@@ -26,6 +26,9 @@ pub struct AppModel {
     /// The last search job numbered: unique across windows, so one
     /// window's stop never stops another's search on the same host.
     pub grep_jobs: u64,
+    /// A tab dragged off its bar: its window (number) and the pointer on
+    /// the screen, for the other windows to show where it would land.
+    pub tab_drag: Option<(u64, egui::Pos2)>,
     pub dir_cache: HashMap<(String, String), DirListing>,
     pub inflight: HashSet<(String, String)>,
     /// The editor's language servers (crate::lsp_app).

@@ -572,6 +572,62 @@ fn a_memo_in_a_closing_window_is_written() {
     assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some("last words"));
 }
 
+/// A tab dragged well above or below the tab bar comes off it (as in
+/// Chrome, Windows Terminal): it follows the pointer and says what letting
+/// go does; back near the bar it is on it again; let go of off the bar,
+/// even over the terminal, it opens a new window there. A window's only
+/// tab says it stays, and does.
+#[test]
+fn a_tab_dragged_off_the_bar_makes_a_window() {
+    use egui::{vec2, Event, PointerButton};
+    let mut h = Harness::new(json!({}));
+    let first = h.app.win.tabs[0].active;
+    let tab = |h: &Harness, i: usize| h.app.win.strip_at.as_ref().expect("the strip on the screen").1[i].center() - crate::testkit::SCREEN_AT.to_vec2();
+    let only = tab(&h, 0);
+    let mv = |h: &mut Harness, p: egui::Pos2| h.frame(vec![Event::PointerMoved(p)]);
+    // The only tab: it would stay.
+    mv(&mut h, only);
+    h.frame(vec![h.button(only, PointerButton::Primary, true)]);
+    for k in 1..=6 {
+        mv(&mut h, only + vec2(0.0, 30.0 * k as f32));
+    }
+    assert!(h.app.win.tabbar.torn && h.shows("Stays: the window's only tab"), "off the bar, said to stay");
+    h.frame(vec![h.button(only + vec2(0.0, 180.0), PointerButton::Primary, false)]);
+    h.frames(2);
+    assert!(h.app.others.is_empty() && h.app.win.tabs.len() == 1 && !h.app.win.tabbar.torn, "stayed");
+    // Two tabs: the second dragged down, back up, down again, let go of
+    // over the terminal.
+    h.app.new_tab("local", None);
+    h.frames(3);
+    let second = h.app.win.tabs[1].active;
+    let from = tab(&h, 1);
+    mv(&mut h, from);
+    h.frame(vec![h.button(from, PointerButton::Primary, true)]);
+    for k in 1..=4 {
+        mv(&mut h, from + vec2(5.0 * k as f32, 8.0 * k as f32));
+    }
+    assert!(!h.app.win.tabbar.torn, "a little below the bar: still on it");
+    for k in 1..=6 {
+        mv(&mut h, from + vec2(20.0, 32.0 + 30.0 * k as f32));
+    }
+    h.frames(1);
+    assert!(h.app.win.tabbar.torn && h.shows("New window"), "off the bar, a new window said");
+    assert!(h.app.model.tab_drag.is_some_and(|d| d.0 == 0), "the other windows told");
+    mv(&mut h, from + vec2(0.0, 4.0));
+    mv(&mut h, from + vec2(0.0, 2.0));
+    assert!(!h.app.win.tabbar.torn && !h.shows("New window") && h.app.model.tab_drag.is_none(), "back on the bar");
+    let off = from + vec2(40.0, 250.0);
+    for k in 1..=6 {
+        mv(&mut h, from + (off - from) * k as f32 / 6.0);
+    }
+    h.frame(vec![h.button(off, PointerButton::Primary, false)]);
+    h.frames(2);
+    assert_eq!(h.app.win.tabs.iter().map(|t| t.active).collect::<Vec<_>>(), vec![first], "gone from here");
+    assert_eq!(h.app.others.len(), 1, "a new window");
+    assert_eq!(h.app.others[0].tabs[0].active, second, "with that tab");
+    assert!(h.app.model.tab_drag.is_none());
+}
+
 /// A restart closes all of weft, whichever window it is chosen in: from
 /// another window it asks about the main window's unsaved file too (closing
 /// that window alone does not), in the window it was chosen in.

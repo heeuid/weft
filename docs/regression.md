@@ -224,6 +224,7 @@ What the numbers don't show:
 | Display test: its pages fit, open from Help, show their lines; the logo in pixels | `display_test::tests::the_pages_fit_their_terminal`, `regress::the_display_test_window_shows_its_pages` |
 | A file changed only in another window: its last tab closing asks ("Close this window?", a terminal kept), weft's "Save and close" saves it there | `regress::another_windows_unsaved_file_is_asked_about_and_saved` |
 | A memo typed in a window just before it closes is written | `regress::a_memo_in_a_closing_window_is_written` |
+| A tab dragged well off the tab bar follows the pointer and says what letting go does (New window / Stays), comes back on near the bar, and let go of off it (over the terminal too) opens a new window | `regress::a_tab_dragged_off_the_bar_makes_a_window` |
 | A restart chosen in another window asks about every window's unsaved files, in that window | `regress::a_restart_from_another_window_asks_about_every_window` |
 | Closing weft with unsaved files asks, then closes | `regress::closing_weft_with_unsaved_files_asks` |
 | A restart brings back what was open | `regress::a_restart_brings_back_what_was_open` |

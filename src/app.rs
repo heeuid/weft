@@ -2260,6 +2260,7 @@ impl App {
                 pending: HashMap::new(),
                 focused_win: 0,
                 grep_jobs: 0,
+                tab_drag: None,
                 dir_cache: HashMap::new(),
                 inflight: HashSet::new(),
                 lsp: Default::default(),

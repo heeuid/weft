@@ -49,6 +49,9 @@ pub struct Harness {
 /// The Python the tests run: "python" on Windows ("python3" there is the
 /// Store's stand-in, which only prints "Python"); elsewhere "python3",
 /// which macOS and most Linuxes have (and often no "python").
+/// Where the test's window is on the screen.
+pub const SCREEN_AT: Pos2 = Pos2::new(200.0, 100.0);
+
 pub fn py() -> &'static str {
     if cfg!(windows) { "python" } else { "python3" }
 }
@@ -125,6 +128,8 @@ impl Harness {
         self.now += 1.0 / 60.0;
         let mut input = egui::RawInput { events, modifiers, time: Some(self.now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), ..Default::default() };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.native_scale);
+        // The window on the screen (as an OS window is, not at 0,0).
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().inner_rect = Some(Rect::from_min_size(SCREEN_AT, self.size));
         if std::mem::take(&mut self.close_window) {
             input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
         }

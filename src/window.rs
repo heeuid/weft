@@ -35,10 +35,31 @@ pub struct TabBar {
     pub drag: Option<usize>,
     /// The tab active when last drawn: another now, it is brought into sight.
     pub last_active: Option<usize>,
-    /// Where on the dragged tab it was picked up.
-    pub grab: Option<f32>,
+    /// Where on the dragged tab it was picked up (from its top left).
+    pub grab: Option<egui::Vec2>,
+    /// The dragged tab is off the bar (out of the window, or far enough
+    /// above or below it): it follows the pointer anywhere, and lands in
+    /// another window or a new one (as in Chrome, Windows Terminal).
+    pub torn: bool,
     /// The pointer as last seen while dragging.
     pub drag_at: Option<egui::Pos2>,
+}
+
+/// Where a tab dragged off its bar lands.
+#[derive(Debug, PartialEq)]
+pub enum TabLanding {
+    /// Another window's tab bar: there, before its tab `index`.
+    Window { no: u64, index: usize },
+    /// Anywhere else: a new window, where it was let go of.
+    NewWindow,
+    /// Its window's only tab: it stays (the window moves by its title bar).
+    Stays,
+}
+
+/// Is a point (on the screen) on a window's tab bar (its strip, a little
+/// above and below too), for a tab dragged there from another window?
+pub fn on_strip(strip: &egui::Rect, screen: egui::Pos2) -> bool {
+    strip.expand2(egui::vec2(0.0, 12.0)).contains(screen)
 }
 
 pub struct WindowView {
@@ -387,12 +408,8 @@ impl App {
     /// with it, `held` from its top left corner (the only tab of a window
     /// stays: its window is moved by its title bar).
     pub fn drop_tab_at(&mut self, at: usize, screen: egui::Pos2, held: egui::Vec2) {
-        let onto = self.others.iter().find_map(|w| {
-            let (strip, tabs) = w.strip_at.as_ref()?;
-            strip.expand2(egui::vec2(0.0, 12.0)).contains(screen).then(|| (w.win_no, crate::ui_panels::tab_drop_index(tabs, screen.x)))
-        });
-        match onto {
-            Some((no, index)) => {
+        match self.tab_landing(screen) {
+            TabLanding::Window { no, index } => {
                 self.move_tab(at, Some(no));
                 if let Some(w) = self.others.iter_mut().find(|w| w.win_no == no) {
                     let index = index.min(w.tabs.len() - 1);
@@ -401,13 +418,27 @@ impl App {
                     w.active_tab = index;
                 }
             }
-            None if self.win.tabs.len() > 1 => {
+            TabLanding::NewWindow => {
                 self.move_tab(at, None);
                 if let Some(w) = self.others.last_mut() {
                     w.window_place = Some(screen - held);
                 }
             }
-            None => {}
+            TabLanding::Stays => {}
+        }
+    }
+
+    /// Where a tab of App's window dragged off its bar would land, let go
+    /// of at `screen` (said under the tab as it is dragged).
+    pub fn tab_landing(&self, screen: egui::Pos2) -> TabLanding {
+        let onto = self.others.iter().find_map(|w| {
+            let (strip, tabs) = w.strip_at.as_ref()?;
+            on_strip(strip, screen).then(|| (w.win_no, crate::ui_panels::tab_drop_index(tabs, screen.x)))
+        });
+        match onto {
+            Some((no, index)) => TabLanding::Window { no, index },
+            None if self.win.tabs.len() > 1 => TabLanding::NewWindow,
+            None => TabLanding::Stays,
         }
     }
 

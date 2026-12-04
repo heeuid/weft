@@ -5,6 +5,18 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## 0.17.1
+
+Fixed
+- **A tab comes off its bar.** A dragged tab moved only along the tab
+  bar and had to leave the window to go to another one. Now, dragged
+  well above or below the bar (or out of the window), it comes off and
+  follows the pointer, saying what letting go does (New window, Move to
+  Window 2, or Stays for a window's only tab), and another window's bar
+  shows where it would go. Let go of anywhere off the bar, over this
+  window's terminal too, it opens a new window there; brought back near
+  the bar, it moves along it again (as in Chrome and Windows Terminal).
+
 ## 0.17.0
 
 Added

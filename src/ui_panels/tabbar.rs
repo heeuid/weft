@@ -46,6 +46,20 @@ pub(in crate::ui_panels) const TAB_WHEEL_NOTCH: f32 = 40.0;
 
 pub(in crate::ui_panels) const TAB_STRIP_LEAST: f32 = 90.0 + 4.0 + 2.0 * (22.0 + 2.0) + 2.0 + 12.0 + 16.0;
 
+/// How far above or below the tabs (in points) a dragged tab comes off the
+/// bar, and how near it must come back to be on it again.
+pub(in crate::ui_panels) const TAB_TEAR_OFF: f32 = 40.0;
+pub(in crate::ui_panels) const TAB_REATTACH: f32 = 16.0;
+
+/// The line where a dragged tab would go, before tab `to` (len: the end).
+fn drop_line(ui: &Ui, rects: &[egui::Rect], to: usize) {
+    let x = if to < rects.len() { rects[to].left() - 1.0 } else { rects.last().map(|r| r.right() + 1.0).unwrap_or(0.0) };
+    let y = rects.first().map(|r| r.y_range()).unwrap_or(egui::Rangef::new(0.0, 28.0));
+    ui.painter().vline(x, y, Stroke::new(3.0_f32, theme::accent()));
+    ui.painter().circle_filled(pos2(x, y.min + 2.0), 3.5, theme::accent());
+    ui.painter().circle_filled(pos2(x, y.max - 2.0), 3.5, theme::accent());
+}
+
 /// Where a dragged tab lands: the index of the tab it goes before (len: the end).
 pub(crate) fn tab_drop_index(rects: &[egui::Rect], x: f32) -> usize {
     rects.iter().position(|r| r.is_positive() && x < r.center().x).unwrap_or(rects.len())
@@ -183,7 +197,7 @@ impl App {
         let mut close = None;
         let mut moved: Option<(usize, usize)> = None;
         let mut to_window: Option<(usize, Option<u64>)> = None;
-        // A tab let go of outside the window (where, in the window's points).
+        // A tab let go of off the bar (where, in the window's points).
         let mut dropped_out: Option<(usize, egui::Pos2)> = None;
         let mut strip_at: Option<(egui::Rect, Vec<egui::Rect>)> = None;
         let windows = self.window_names();
@@ -260,9 +274,22 @@ impl App {
         let mut dragging = self.win.tabbar.drag;
         let reveal = self.win.tabbar.last_active != Some(self.win.active_tab);
         self.win.tabbar.last_active = Some(self.win.active_tab);
-        let mut grab_at: Option<f32> = None;
+        let mut grab_at: Option<egui::Vec2> = None;
         let mut drag_at = self.win.tabbar.drag_at;
+        let mut torn = self.win.tabbar.torn;
         let mut hidden_now: Option<(usize, usize)> = None;
+        // Off the bar: said under the tab, where it would land (as last
+        // seen); and a tab of another window dragged over this one's bar.
+        let inner = ui.input(|i| i.viewport().inner_rect);
+        let landing = match (dragging, torn, drag_at, inner) {
+            (Some(_), true, Some(p), Some(o)) => Some(match self.tab_landing(o.min + p.to_vec2()) {
+                crate::window::TabLanding::Window { no, .. } => format!("Move to Window {}", no + 1),
+                crate::window::TabLanding::NewWindow => "New window".to_string(),
+                crate::window::TabLanding::Stays => "Stays: the window's only tab".to_string(),
+            }),
+            _ => None,
+        };
+        let incoming = self.model.tab_drag.filter(|d| d.0 != self.win.win_no).and_then(|d| Some(d.1 - inner?.min.to_vec2()));
         ui.scope(|ui| {
             ui.style_mut().always_scroll_the_only_direction = true;
             let scroll = &mut ui.style_mut().spacing.scroll;
@@ -361,8 +388,9 @@ impl App {
                             dragging = Some(ti);
                             activate = Some(ti);
                             // Where on the tab it was picked up, so the ghost stays under the pointer.
-                            let grab = ui.input(|i| i.pointer.press_origin()).map(|p| p.x - rect.left()).unwrap_or(rect.width() / 2.0);
+                            let grab = ui.input(|i| i.pointer.press_origin()).map(|p| p - rect.min).unwrap_or(rect.size() / 2.0);
                             grab_at = Some(grab);
+                            torn = false;
                         }
                         if resp.clicked() {
                             activate = Some(ti);
@@ -419,8 +447,19 @@ impl App {
                         }
                         let last = drag_at;
                         let out_of_window = last.is_some_and(|p| !ui.ctx().screen_rect().contains(p));
-                        let to = pointer.filter(|_| !out_of_window).map(|p| tab_drop_index(&rects, p.x)).unwrap_or(from);
-                        if let Some(p) = pointer {
+                        // Off the bar out of the window or well above or
+                        // below its tabs; on it again once back near them.
+                        let rows = rects.iter().find(|r| r.is_positive()).map(|r| r.y_range()).unwrap_or(egui::Rangef::new(0.0, 28.0));
+                        if let Some(p) = last {
+                            let off = (rows.min - p.y).max(p.y - rows.max).max(0.0);
+                            if out_of_window || off > TAB_TEAR_OFF {
+                                torn = true;
+                            } else if off < TAB_REATTACH {
+                                torn = false;
+                            }
+                        }
+                        let to = pointer.filter(|_| !torn).map(|p| tab_drop_index(&rects, p.x)).unwrap_or(from);
+                        if let Some(p) = pointer.filter(|_| !torn) {
                             // Near the edges, keep the strip scrolling.
                             let clip = ui.clip_rect();
                             if p.x < clip.left() + 24.0 || p.x > clip.right() - 24.0 {
@@ -431,17 +470,15 @@ impl App {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                         if to != from && to != from + 1 {
                             // Where it lands: a thick line with a dot at each end.
-                            let x = if to < rects.len() { rects[to].left() - 1.0 } else { rects.last().map(|r| r.right() + 1.0).unwrap_or(0.0) };
-                            let y = rects.first().map(|r| r.y_range()).unwrap_or(egui::Rangef::new(0.0, 28.0));
-                            ui.painter().vline(x, y, Stroke::new(3.0_f32, theme::accent()));
-                            ui.painter().circle_filled(pos2(x, y.min + 2.0), 3.5, theme::accent());
-                            ui.painter().circle_filled(pos2(x, y.max - 2.0), 3.5, theme::accent());
+                            drop_line(ui, &rects, to);
                         }
-                        // The tab itself, lifted, following the pointer along the strip.
+                        // The tab itself, lifted, following the pointer: along
+                        // the strip, or anywhere once off the bar.
                         if let (Some(p), Some((title, dot, w))) = (pointer, ghost.take()) {
-                            let grab = grab_at.or(self.win.tabbar.grab).unwrap_or(w / 2.0);
-                            let top = rects.first().map(|r| r.top()).unwrap_or(p.y) - 3.0;
-                            egui::Area::new(self.win.id("tab-ghost")).order(egui::Order::Tooltip).fixed_pos(pos2(p.x - grab, top)).interactable(false).show(ui.ctx(), |ui| {
+                            let grab = grab_at.or(self.win.tabbar.grab).unwrap_or(vec2(w / 2.0, 14.0));
+                            let at = if torn { p - grab } else { pos2(p.x - grab.x, rows.min - 3.0) };
+                            let landing = landing.clone().filter(|_| torn);
+                            egui::Area::new(self.win.id("tab-ghost")).order(egui::Order::Tooltip).fixed_pos(at).interactable(false).show(ui.ctx(), |ui| {
                                 egui::Frame::new()
                                     .fill(theme::bg_term())
                                     .stroke(Stroke::new(1.5_f32, theme::accent()))
@@ -454,18 +491,31 @@ impl App {
                                         let clip = r.with_min_x(r.left() + 22.0).with_max_x(r.right() - 10.0);
                                         ui.painter().with_clip_rect(clip).galley(pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, theme::text());
                                     });
+                                // Off the bar: what letting go would do.
+                                if let Some(what) = landing {
+                                    ui.add_space(2.0);
+                                    egui::Frame::new().fill(theme::bg_base()).stroke(Stroke::new(1.0_f32, theme::border())).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
+                                        ui.label(RichText::new(what).size(11.5).color(theme::text_dim()));
+                                    });
+                                }
                             });
                         }
                         if ui.input(|i| i.pointer.any_released()) {
                             // Index after removing the dragged tab.
                             let dest = if to > from { to - 1 } else { to };
-                            if out_of_window {
+                            if torn {
                                 dropped_out = last.map(|p| (from, p));
                             } else if dest != from {
                                 moved = Some((from, dest));
                             }
                             dragging = None;
                             drag_at = None;
+                            torn = false;
+                        }
+                    } else if let Some(p) = incoming {
+                        // Another window's tab over this bar: where it would go.
+                        if crate::window::on_strip(&ui.clip_rect(), p) {
+                            drop_line(ui, &rects, tab_drop_index(&rects, p.x));
                         }
                     }
                 });
@@ -492,6 +542,14 @@ impl App {
         });
         self.win.tabbar.drag = dragging;
         self.win.tabbar.drag_at = drag_at;
+        self.win.tabbar.torn = torn && dragging.is_some();
+        // Off the bar: the other windows told where it is (on the screen).
+        let mine = |d: &(u64, egui::Pos2)| d.0 == self.win.win_no;
+        match (dragging, torn, drag_at, inner) {
+            (Some(_), true, Some(p), Some(o)) => self.model.tab_drag = Some((self.win.win_no, o.min + p.to_vec2())),
+            _ if self.model.tab_drag.as_ref().is_some_and(mine) => self.model.tab_drag = None,
+            _ => {}
+        }
         if grab_at.is_some() {
             self.win.tabbar.grab = grab_at;
         }
@@ -570,10 +628,10 @@ impl App {
             if let Some(o) = ui.input(|i| i.viewport().inner_rect) {
                 // A new window's tab is where this one's tab bar starts:
                 // the window put so it is under the pointer as it was held.
-                let grab = self.win.tabbar.grab.unwrap_or(60.0);
+                let grab = self.win.tabbar.grab.unwrap_or(vec2(60.0, 14.0));
                 let outer = ui.input(|i| i.viewport().outer_rect);
                 let held = match (outer, &self.win.strip_at) {
-                    (Some(w), Some((strip, _))) => vec2(strip.left() - w.left() + grab, strip.top() + 14.0 - w.top()),
+                    (Some(w), Some((strip, _))) => vec2(strip.left() - w.left() + grab.x, strip.top() + grab.y - w.top()),
                     _ => vec2(80.0, 46.0),
                 };
                 self.drop_tab_at(ti, o.min + p.to_vec2(), held);
