@@ -5,7 +5,7 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
-## Unreleased
+## 0.17.2
 
 Fixed
 - **Nothing waits for good.** A request with no answer (a stuck disk, a
