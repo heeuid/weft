@@ -63,7 +63,7 @@ impl App {
         let clash_n = COMMANDS.iter().filter(|c| clashing(&self.keymap_labels(c.0), c.2)).count();
         crate::widgets::dialog(ctx, "Keyboard shortcuts", vec2(680.0, 600.0)).open(&mut open).resizable(true).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                let search = ui.add(TextEdit::singleline(&mut w.query).hint_text("search commands or keys…").desired_width(ui.available_width() - 96.0));
+                let search = crate::widgets::field(ui, TextEdit::singleline(&mut w.query).hint_text("search commands or keys…").desired_width(ui.available_width() - 96.0));
                 // Opened: typing searches (as VS Code's keybindings).
                 if !w.searched {
                     w.searched = true;

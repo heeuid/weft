@@ -242,6 +242,7 @@ pub(in crate::ui_panels) fn markdown_body(ui: &mut Ui, f: &mut crate::app::Docum
             .layouter(&mut layouter)
             .show(ui);
         crate::widgets::select_word_on_double_click(ui, &out, &f.text, before);
+        crate::widgets::field_menu(&out, !readonly, false);
         changed = out.response.changed();
         let galley = &out.galley;
         let origin = out.galley_pos;
@@ -675,7 +676,7 @@ impl App {
         let (mut pick, mut go, mut shut) = (None, None, None);
         ui.menu_button(RichText::new(format!("Tabs {}", tabs.len())).size(12.0).color(theme::text_dim()), |ui| {
             ui.set_width(360.0);
-            ui.add(TextEdit::singleline(&mut self.win.memo_query).hint_text("search tabs and memos\u{2026}").desired_width(f32::INFINITY));
+            crate::widgets::field(ui, TextEdit::singleline(&mut self.win.memo_query).hint_text("search tabs and memos\u{2026}").desired_width(f32::INFINITY));
             let tf = find::TextFilter::new(&self.win.memo_query);
             ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
                 for kind in [TabKind::File, TabKind::Git] {
@@ -901,7 +902,7 @@ impl App {
                             *m = Renderer::Path(String::new());
                         }
                         if let Renderer::Path(p) = m {
-                            ui.add(TextEdit::singleline(p).hint_text("C:\\…\\npm\\mmdc.cmd").desired_width(280.0));
+                            crate::widgets::field(ui, TextEdit::singleline(p).hint_text("C:\\…\\npm\\mmdc.cmd").desired_width(280.0));
                             let ok = std::path::Path::new(p.trim()).is_file();
                             let (t, c) = if p.trim().is_empty() { ("", theme::text_faint()) } else if ok { ("found", theme::success()) } else { ("not found", theme::error()) };
                             if !t.is_empty() {
@@ -1050,7 +1051,7 @@ impl App {
                 let gap = ui.spacing().item_spacing.x;
                 let mut rest = 0.0;
                 let mut took = |r: &egui::Response| rest += r.rect.width() + gap;
-                let q = ui.add(TextEdit::singleline(&mut bar.query).id(q_id).hint_text("find…").desired_width((ui.available_width() - rest_was).clamp(60.0, 220.0)));
+                let q = crate::widgets::field(ui, TextEdit::singleline(&mut bar.query).id(q_id).hint_text("find…").desired_width((ui.available_width() - rest_was).clamp(60.0, 220.0)));
                 if bar.focus {
                     crate::widgets::focus_all(ui, &q, bar.query.chars().count());
                     bar.focus = false;
@@ -1123,7 +1124,7 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     let can = bar.can_replace();
                     let hint = if !can { "replacing works in text and regex modes" } else if bar.mode == editfind::MatchMode::Regex { "replace with… ($1, $2: groups)" } else { "replace with…" };
-                    ui.add(TextEdit::singleline(&mut bar.replace).id(r_id).hint_text(hint).desired_width((ui.available_width() - 300.0).clamp(100.0, 220.0)));
+                    crate::widgets::field(ui, TextEdit::singleline(&mut bar.replace).id(r_id).hint_text(hint).desired_width((ui.available_width() - 300.0).clamp(100.0, 220.0)));
                     if ui.add_enabled(can && count > 0 && !f.loading, egui::Button::new("Replace")).on_hover_text("this match, then on to the next").on_disabled_hover_text(hint).clicked() {
                         rep_one = true;
                     }
@@ -1318,7 +1319,7 @@ impl App {
                 if lsp_pointer.is_some() && out.response.clicked() && ui.input(|i| i.modifiers.command) {
                     lsp_click = lsp_pointer;
                 }
-                let resp = out.response;
+                let resp = out.response.clone();
                 if resp.changed() {
                     changed = true;
                 }
@@ -1332,25 +1333,26 @@ impl App {
                         }
                     });
                 }
-                // A right click: the language server's actions on the word
-                // there (the cursor put on it first, unless it is in the
-                // selection, as in VS Code).
-                if let Some(st) = &lsp_st {
-                    if resp.secondary_clicked() {
-                        if let Some(at) = lsp_pointer {
-                            let mut es = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
-                            let inside = es.cursor.char_range().is_some_and(|r| {
-                                let (a, b) = (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index));
-                                a <= at && at < b
-                            });
-                            if !inside {
-                                es.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
-                                es.store(ui.ctx(), edit_id);
-                            }
-                        }
+                // A right click: Cut, Copy, Paste, Select all, then the
+                // language server's actions on the word there (the cursor
+                // put on it first, unless it is in the selection, as in VS
+                // Code).
+                if let (true, Some(at)) = (resp.secondary_clicked(), lsp_pointer) {
+                    let mut es = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
+                    let inside = es.cursor.char_range().is_some_and(|r| {
+                        let (a, b) = (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index));
+                        a <= at && at < b
+                    });
+                    if !inside {
+                        es.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+                        es.store(ui.ctx(), edit_id);
                     }
-                    resp.context_menu(|ui| {
-                        ui.set_min_width(220.0);
+                }
+                resp.context_menu(|ui| {
+                    ui.set_min_width(220.0);
+                    crate::widgets::edit_items(ui, &out, !readonly, false);
+                    if let Some(st) = &lsp_st {
+                        ui.separator();
                         if !st.ready {
                             ui.label(RichText::new(format!("{}: {}", st.name, st.words)).size(11.5).color(theme::text_dim()));
                             ui.separator();
@@ -1371,8 +1373,8 @@ impl App {
                             menu_do = Some(crate::lsp_app::LspDo::Problem(true));
                             ui.close_menu();
                         }
-                    });
-                }
+                    }
+                });
                 if let Some(l) = goto {
                     let idx_char: usize = f.text.split('\n').take(l.saturating_sub(1)).map(|s| s.chars().count() + 1).sum();
                     if let Some(mut st) = TextEdit::load_state(ui.ctx(), edit_id) {

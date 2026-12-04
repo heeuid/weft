@@ -2180,7 +2180,7 @@ impl App {
             .lock_focus(true)
             .text_color(theme::text())
             .hint_text(egui::RichText::new("type a command — runs in the shell when you press Enter").color(theme::text_faint()));
-        let r = child.add(edit);
+        let r = crate::widgets::field(&mut child, edit);
         if c.focus {
             r.request_focus();
             c.focus = false;
@@ -2258,7 +2258,7 @@ impl App {
         child.horizontal(|ui| {
             icons::paint(ui.painter(), Rect::from_min_size(ui.cursor().min + vec2(0.0, 3.0), vec2(16.0, 16.0)), Icon::Search, theme::text_dim());
             ui.add_space(20.0);
-            let r = ui.add(TextEdit::singleline(&mut s.query).id(sid).desired_width(170.0).hint_text("find in scrollback"));
+            let r = crate::widgets::field(ui, TextEdit::singleline(&mut s.query).id(sid).desired_width(170.0).hint_text("find in scrollback"));
             if s.focus {
                 r.request_focus();
                 s.focus = false;

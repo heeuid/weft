@@ -22,7 +22,7 @@ impl App {
                 if take_key(ui, Key::Escape, |_| true) {
                     keep = false;
                 }
-                let r = ui.add(TextEdit::singleline(&mut password).password(true).hint_text("ssh password").desired_width(f32::INFINITY));
+                let r = crate::widgets::field(ui, TextEdit::singleline(&mut password).password(true).hint_text("ssh password").desired_width(f32::INFINITY));
                 // Enter is Connect. (Asked as "lost its focus", it never was:
                 // the field takes the focus back every frame.)
                 if (r.has_focus() || r.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter)) && !password.is_empty() {

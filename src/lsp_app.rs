@@ -1822,17 +1822,17 @@ impl App {
                     };
                     egui::Grid::new("lsp-edit").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                         ui.label("Program");
-                        ui.add(TextEdit::singleline(&mut e.command).hint_text(format!("auto: {}", lang.servers.iter().map(|s| s.0).collect::<Vec<_>>().join(", "))).desired_width(340.0));
+                        crate::widgets::field(ui, TextEdit::singleline(&mut e.command).hint_text(format!("auto: {}", lang.servers.iter().map(|s| s.0).collect::<Vec<_>>().join(", "))).desired_width(340.0));
                         ui.end_row();
                         ui.label("Arguments");
                         let program = if e.command.trim().is_empty() { default_cmd.to_string() } else { e.command.trim().to_string() };
                         let hint = join_args(&known(&program));
-                        ui.add(TextEdit::singleline(&mut e.args).hint_text(if hint.is_empty() { "(none)".to_string() } else { hint }).desired_width(340.0));
+                        crate::widgets::field(ui, TextEdit::singleline(&mut e.args).hint_text(if hint.is_empty() { "(none)".to_string() } else { hint }).desired_width(340.0));
                         ui.end_row();
                     });
                     note(ui, "Empty: as weft knows it. A server talks to weft on its standard input and output; the arguments weft knows for each make it do that (\"--stdio\", \"start\", or none for those that always do). Change them for options of the server's own, or for a server weft does not know.");
                     ui.label("Its settings (JSON)");
-                    ui.add(TextEdit::multiline(&mut e.settings).code_editor().desired_rows(4).desired_width(f32::INFINITY).hint_text("{\"rust-analyzer\": {\"cargo\": {\"features\": \"all\"}}}"));
+                    crate::widgets::field(ui, TextEdit::multiline(&mut e.settings).code_editor().desired_rows(4).desired_width(f32::INFINITY).hint_text("{\"rust-analyzer\": {\"cargo\": {\"features\": \"all\"}}}"));
                     note(ui, "As the server's documentation names them: given when it asks for them. \"initializationOptions\" in them is sent as it starts.");
                     if let Some(err) = &e.error {
                         ui.colored_label(theme::error(), err);
@@ -1889,7 +1889,7 @@ impl App {
                         let h = h.lock().ok().and_then(|h| h.clone()).unwrap_or_else(|| "running…".into());
                         egui::ScrollArea::vertical().id_salt("lsp-help").max_height(200.0).show(ui, |ui| {
                             let mut t = h.as_str();
-                            ui.add(TextEdit::multiline(&mut t).code_editor().desired_width(f32::INFINITY));
+                            crate::widgets::field(ui, TextEdit::multiline(&mut t).code_editor().desired_width(f32::INFINITY));
                         });
                     }
                 });
@@ -1939,7 +1939,7 @@ impl App {
                     let text: String = s.log.iter().rev().take(500).rev().cloned().collect::<Vec<_>>().join("\n");
                     egui::ScrollArea::vertical().id_salt(("lsp-log", s.sid)).max_height(220.0).stick_to_bottom(true).show(ui, |ui| {
                         let mut t = text.as_str();
-                        ui.add(TextEdit::multiline(&mut t).code_editor().desired_width(f32::INFINITY));
+                        crate::widgets::field(ui, TextEdit::multiline(&mut t).code_editor().desired_width(f32::INFINITY));
                     });
                 }
             }

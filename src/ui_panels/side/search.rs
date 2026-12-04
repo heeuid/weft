@@ -51,7 +51,7 @@ impl App {
             return;
         };
         ui.label(RichText::new(format!("in {host}:{}", weft_core::shown(&root))).size(11.5).color(theme::text_faint()));
-        let r = ui.add(TextEdit::singleline(&mut self.win.side.grep_q).hint_text(format!("{} (Enter)", self.win.side.grep_mode.hint())).desired_width(f32::INFINITY));
+        let r = crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.grep_q).hint_text(format!("{} (Enter)", self.win.side.grep_mode.hint())).desired_width(f32::INFINITY));
         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             self.win.actions.push(Action::Grep);
         }

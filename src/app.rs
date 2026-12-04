@@ -1666,6 +1666,28 @@ pub struct SideState {
     /// A box being dragged to pick rows: where it started (and whether
     /// Ctrl added to what was picked).
     pub band: Option<(egui::Pos2, bool, Vec<String>)>,
+    /// A path typed in the filter: what its host says of it.
+    pub goto: Option<GoTo>,
+}
+
+/// A path typed in the Files filter (`/home/me/src`, `~/x`, `C:\Users`):
+/// gone to (a folder) or opened (a file), not looked for among the names.
+pub struct GoTo {
+    pub host: String,
+    /// As typed (the `~` filled in, no trailing slash).
+    pub path: String,
+    pub seen: GoToSeen,
+    /// Enter pressed before the answer came: done when it comes.
+    pub go: bool,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum GoToSeen {
+    Asking,
+    /// There, a folder (true) or a file; the host's full path of it.
+    There(bool, String),
+    Missing,
+    Failed(String),
 }
 
 /// The text field of editor tab `idx` (showing `path`) of window `win_no`
@@ -1791,6 +1813,7 @@ impl SideState {
             follow: true,
             expanded: HashSet::new(),
             filter: String::new(),
+            goto: None,
             grep_q: String::new(),
             grep_icase: searched.files_icase,
             grep_mode: searched.files_mode,
@@ -2035,6 +2058,8 @@ impl Pending {
 pub enum Pending {
     /// An editor file's time on disk (is it still the one opened?).
     EditorStat { path: String, generation: u64 },
+    /// A path typed in the Files filter (crate::app::GoTo).
+    GoTo { path: String },
     List { path: String },
     /// git: the work tree a folder is in; its state; a command of ours;
     /// a file's diff (crate::gitui).
@@ -3277,6 +3302,30 @@ impl App {
         self.request(host, Op::List { path: path.into(), hidden, ignored: Some(ignored), mode: false }, Pending::List { path: path.into() });
     }
 
+    /// The path typed in the Files filter, once its host has said what it
+    /// is: a folder shown, a file opened (the filter emptied). Asked
+    /// still: done when the answer comes.
+    pub fn go_to_typed(&mut self) {
+        let Some(g) = self.win.side.goto.as_ref().filter(|g| g.go) else { return };
+        let GoToSeen::There(dir, full) = g.seen.clone() else {
+            // (Not there: nothing to do; it says so.)
+            if g.seen != GoToSeen::Asking {
+                self.win.side.goto.as_mut().unwrap().go = false;
+            }
+            return;
+        };
+        let host = g.host.clone();
+        self.win.side.goto = None;
+        self.win.side.filter.clear();
+        if dir {
+            self.win.side.follow = false;
+            self.win.side.selected = None;
+            self.set_root(&host, &full);
+        } else {
+            self.open_file(&host, &full, 0);
+        }
+    }
+
     pub fn set_root(&mut self, host: &str, dir: &str) {
         let new = (host.to_string(), dir.to_string());
         if self.win.side.root.as_ref() != Some(&new) {
@@ -4313,6 +4362,19 @@ impl App {
                     .unwrap_or_default();
                 entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
                 self.model.dir_cache.insert((host.into(), path), DirListing { entries, at: Instant::now(), error: None });
+            }
+            Pending::GoTo { path } => {
+                let Some(g) = self.win.side.goto.as_mut().filter(|g| g.host == host && g.path == path) else { return };
+                g.seen = if !ok {
+                    GoToSeen::Failed(err.to_string())
+                } else if r["exists"].as_bool() == Some(true) {
+                    GoToSeen::There(r["dir"].as_bool().unwrap_or(false), r["path"].as_str().filter(|p| !p.is_empty()).unwrap_or(&path).to_string())
+                } else {
+                    GoToSeen::Missing
+                };
+                if g.go {
+                    self.go_to_typed();
+                }
             }
             Pending::EditorStat { path, generation } => {
                 let Some(f) = self.model.docs.find(host, |p| p == path).map(|id| &mut self.model.docs[id]) else { return };

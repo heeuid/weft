@@ -9,6 +9,72 @@ use crate::theme;
 use egui::{pos2, vec2, Align2, CornerRadius, FontId, Id, Rect, Sense, Stroke, Ui};
 use std::cmp::Ordering;
 
+/// A text field with the menu text fields have on a right click (Cut,
+/// Copy, Paste, Select all), as every OS's: egui's own has none.
+pub fn field(ui: &mut Ui, edit: egui::TextEdit<'_>) -> egui::Response {
+    let out = edit.show(ui);
+    field_menu(&out, true, false);
+    out.response
+}
+
+/// A password field's: Paste and Select all only (what is in it is not
+/// to be copied out).
+pub fn secret_field(ui: &mut Ui, edit: egui::TextEdit<'_>) -> egui::Response {
+    let out = edit.show(ui);
+    field_menu(&out, true, true);
+    out.response
+}
+
+/// The right-click menu of a text field (`editable`: can be typed in).
+pub fn field_menu(out: &egui::text_edit::TextEditOutput, editable: bool, secret: bool) {
+    let resp = &out.response;
+    // (A right click puts the keyboard in the field, as on every OS.)
+    if resp.secondary_clicked() && editable {
+        resp.request_focus();
+    }
+    resp.context_menu(|ui| {
+        ui.set_min_width(180.0);
+        edit_items(ui, out, editable, secret);
+    });
+}
+
+/// Cut, Copy, Paste and Select all, in a text field's menu (the editor's
+/// too); the clipboard the OS's, through the window.
+pub fn edit_items(ui: &mut Ui, out: &egui::text_edit::TextEditOutput, editable: bool, secret: bool) {
+    use egui::{Key, KeyboardShortcut, Modifiers, ViewportCommand};
+    let id = out.response.id;
+    let ctx = ui.ctx().clone();
+    let keys = |k: Key| ctx.format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, k));
+    let state = egui::TextEdit::load_state(&ctx, id);
+    let selected = state.as_ref().and_then(|s| s.cursor.char_range()).is_some_and(|r| r.primary.index != r.secondary.index);
+    // (Each asks the window, which hands the field the clipboard's text,
+    // or takes its selection, on the next frame: the field focused then.)
+    let act = |ui: &mut Ui, cmd: ViewportCommand| {
+        ctx.memory_mut(|m| m.request_focus(id));
+        ctx.send_viewport_cmd(cmd);
+        ui.close_menu();
+    };
+    if !secret {
+        if ui.add_enabled(editable && selected, egui::Button::new("Cut").shortcut_text(keys(Key::X))).clicked() {
+            act(ui, ViewportCommand::RequestCut);
+        }
+        if ui.add_enabled(selected, egui::Button::new("Copy").shortcut_text(keys(Key::C))).clicked() {
+            act(ui, ViewportCommand::RequestCopy);
+        }
+    }
+    if ui.add_enabled(editable, egui::Button::new("Paste").shortcut_text(keys(Key::V))).clicked() {
+        act(ui, ViewportCommand::RequestPaste);
+    }
+    if ui.add(egui::Button::new("Select all").shortcut_text(keys(Key::A))).clicked() {
+        let mut st = state.unwrap_or_default();
+        let n = out.galley.text().chars().count();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+        st.store(&ctx, id);
+        ctx.memory_mut(|m| m.request_focus(id));
+        ui.close_menu();
+    }
+}
+
 /// Where a double-clicked word ends: whitespace (so never past a line end),
 /// brackets, quotes and `<>|;,`. Letters of any script, digits and the
 /// characters of paths and addresses (`. / - _ : ~ @ = ? & # %`) are part

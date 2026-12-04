@@ -39,7 +39,7 @@ impl App {
         let mut reload = false;
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 130.0).max(80.0);
-            ui.add(TextEdit::singleline(&mut self.win.records_query).hint_text("search commands…").desired_width(w));
+            crate::widgets::field(ui, TextEdit::singleline(&mut self.win.records_query).hint_text("search commands…").desired_width(w));
             egui::ComboBox::from_id_salt("history-mode")
                 .width(58.0)
                 .selected_text(RichText::new(self.model.settings.find_mode.label()).size(12.0))

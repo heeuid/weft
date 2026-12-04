@@ -67,7 +67,7 @@ impl App {
         const QUICK: &[&str] = &["bash", "zsh", "fish", "nu", "pwsh", "ksh", "mksh", "dash"];
         let pick = |ui: &mut Ui, id: &str, value: &mut String| {
             ui.horizontal_wrapped(|ui| {
-                ui.add(TextEdit::singleline(value).id_salt(id).desired_width(220.0).hint_text("the login shell"));
+                crate::widgets::field(ui, TextEdit::singleline(value).id_salt(id).desired_width(220.0).hint_text("the login shell"));
                 if ui.small_button("login shell").clicked() {
                     value.clear();
                 }

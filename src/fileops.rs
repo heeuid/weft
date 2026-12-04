@@ -231,7 +231,7 @@ impl App {
             }
             let place = if op.kind == FileOpKind::Rename { parent_of(&op.path) } else { op.path.clone() };
             ui.label(small(format!("in {}:{}", op.host, weft_core::shown(&place))));
-            let r = ui.add(TextEdit::singleline(&mut op.name).id(self.win.id("file-op-name")).desired_width(f32::INFINITY).hint_text("name"));
+            let r = crate::widgets::field(ui, TextEdit::singleline(&mut op.name).id(self.win.id("file-op-name")).desired_width(f32::INFINITY).hint_text("name"));
             if op.focus {
                 r.request_focus();
                 op.focus = false;

@@ -183,7 +183,7 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut v.query).hint_text("find a branch, tag or stash\u{2026}").desired_width((ui.available_width() - 40.0).max(80.0)));
+            crate::widgets::field(ui, TextEdit::singleline(&mut v.query).hint_text("find a branch, tag or stash\u{2026}").desired_width((ui.available_width() - 40.0).max(80.0)));
             if crate::icons::button(ui, crate::icons::Icon::Refresh, "read them again").clicked() {
                 ask = true;
             }
@@ -227,7 +227,7 @@ impl App {
                             if let Some((from, to, focused)) = v.renaming.as_mut().filter(|(f, _, _)| kind == RefKind::Branch && f == r.name()) {
                                 let mut done = None;
                                 ui.horizontal(|ui| {
-                                    let t = ui.add(TextEdit::singleline(to).desired_width((ui.available_width() - 120.0).max(80.0)));
+                                    let t = crate::widgets::field(ui, TextEdit::singleline(to).desired_width((ui.available_width() - 120.0).max(80.0)));
                                     if !std::mem::replace(focused, true) {
                                         t.request_focus();
                                     }
@@ -356,7 +356,7 @@ impl App {
             let stashes: Vec<Stash> = d.stashes.iter().filter(|s| tf.hit(&s.subject) || tf.hit(&s.name)).cloned().collect();
             egui::CollapsingHeader::new(RichText::new(format!("Stashes \u{00b7} {}", stashes.len())).size(12.0)).id_salt("git-refs-stashes").default_open(true).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(TextEdit::singleline(&mut v.stash_message).hint_text("what it is (optional)").desired_width((ui.available_width() - 110.0).max(80.0)));
+                    crate::widgets::field(ui, TextEdit::singleline(&mut v.stash_message).hint_text("what it is (optional)").desired_width((ui.available_width() - 110.0).max(80.0)));
                     let tip = if clean { "nothing changed to put away" } else { "put the changes away (untracked files too): git stash push --include-untracked" };
                     if ui.add_enabled(busy.is_none() && !clean, egui::Button::new("Stash changes")).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
                         act = Some(Act::Stash(std::mem::take(&mut v.stash_message)));

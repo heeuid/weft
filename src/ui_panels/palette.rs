@@ -68,7 +68,7 @@ impl App {
                 }
                 let mut r = None;
                 ui.horizontal(|ui| {
-                    r = Some(ui.add(TextEdit::singleline(&mut st.query).id(id).hint_text("type a command").desired_width(ui.available_width() - 28.0 - 56.0)));
+                    r = Some(crate::widgets::field(ui, TextEdit::singleline(&mut st.query).id(id).hint_text("type a command").desired_width(ui.available_width() - 28.0 - 56.0)));
                     // How the query is read; a click takes the next one. (A
                     // drop-down would open outside the palette and close it.)
                     use crate::editfind::MatchMode;
@@ -171,11 +171,12 @@ impl App {
                 if take_key(ui, Key::Escape, |_| true) {
                     keep = false;
                 }
-                let r = ui.add(TextEdit::singleline(&mut st.target).hint_text("user@host  [-p 2222 …extra ssh args]").desired_width(f32::INFINITY));
+                let r = crate::widgets::field(ui, TextEdit::singleline(&mut st.target).hint_text("user@host  [-p 2222 …extra ssh args]").desired_width(f32::INFINITY));
                 if ui.memory(|m| m.focused().is_none()) {
                     r.request_focus();
                 }
-                let pw = ui.add(
+                let pw = crate::widgets::secret_field(
+                    ui,
                     TextEdit::singleline(&mut st.password)
                         .password(true)
                         .hint_text("password (optional — leave blank to use keys / ssh-agent)")

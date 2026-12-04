@@ -788,7 +788,7 @@ impl App {
                 let at = i.events.iter().position(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if commit_keys.iter().any(|s| s.matches(*key, *modifiers))));
                 at.map(|p| i.events.remove(p)).is_some()
             });
-        ui.add(TextEdit::multiline(&mut self.win.git.message).id(msg_id).hint_text(format!("commit message (the first line a short summary) · {commit_label}: commit")).desired_rows(2).desired_width(f32::INFINITY));
+        crate::widgets::field(ui, TextEdit::multiline(&mut self.win.git.message).id(msg_id).hint_text(format!("commit message (the first line a short summary) · {commit_label}: commit")).desired_rows(2).desired_width(f32::INFINITY));
         let mut act: Option<(String, Vec<String>, Option<String>)> = None;
         let s = |v: &[&str]| -> Vec<String> { v.iter().map(|x| x.to_string()).collect() };
         // Amend: for this work tree only (ticked in another, it is off, the

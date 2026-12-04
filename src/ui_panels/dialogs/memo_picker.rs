@@ -8,7 +8,7 @@ impl App {
     pub(in crate::ui_panels) fn memo_rows(&mut self, ui: &mut Ui, max: usize, search: bool) -> Option<MemoPick> {
         let mut pick = None;
         if search {
-            ui.add(TextEdit::singleline(&mut self.win.memo_query).hint_text("search memos…").desired_width(f32::INFINITY));
+            crate::widgets::field(ui, TextEdit::singleline(&mut self.win.memo_query).hint_text("search memos…").desired_width(f32::INFINITY));
         }
         let q = self.win.memo_query.to_lowercase();
         let tf = find::TextFilter::new(&self.win.memo_query);

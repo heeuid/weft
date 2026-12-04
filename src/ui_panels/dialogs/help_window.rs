@@ -28,7 +28,7 @@ impl App {
                         lang = Some(code);
                     }
                 }
-                ui.add(TextEdit::singleline(&mut h.query).hint_text("search help…").desired_width(f32::INFINITY));
+                crate::widgets::field(ui, TextEdit::singleline(&mut h.query).hint_text("search help…").desired_width(f32::INFINITY));
             });
             // Which weft this is (also `weft --version`, and the palette's
             // About), and the test screens to look at with one's own eyes.

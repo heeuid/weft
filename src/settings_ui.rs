@@ -465,7 +465,7 @@ impl App {
             ui.label(RichText::new(n).size(12.0).color(theme::warn()));
         }
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.add(TextEdit::multiline(&mut w.text).code_editor().desired_width(f32::INFINITY).desired_rows(24));
+            crate::widgets::field(ui, TextEdit::multiline(&mut w.text).code_editor().desired_width(f32::INFINITY).desired_rows(24));
         });
     }
 }

@@ -161,7 +161,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let w = (ui.available_width() - 72.0).max(60.0);
-            let r = ui.add(TextEdit::singleline(&mut self.win.side.filter).hint_text(self.model.settings.find_mode.hint()).desired_width(w));
+            let r = crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.filter).hint_text(self.model.settings.find_mode.hint()).desired_width(w));
             open_first = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             // One dropdown for the match mode.
             let before = self.model.settings.find_mode;
@@ -177,6 +177,11 @@ impl App {
                 .on_hover_text(before.about());
         });
         ui.add_space(2.0);
+        if let Some(path) = typed_path(&self.win.side.filter) {
+            self.ui_go_to(ui, &host, path, open_first);
+            return;
+        }
+        self.win.side.goto = None;
         if !self.win.side.filter.trim().is_empty() {
             self.ui_find_results(ui, &host, &root, open_first);
             return;
@@ -570,6 +575,60 @@ impl App {
     }
 
     /// The filter's matches under the root (instead of the tree while typing).
+    /// A path typed in the filter: what its host says of it, one row; a
+    /// click on it or Enter goes there (a folder) or opens it (a file).
+    fn ui_go_to(&mut self, ui: &mut Ui, host: &str, typed: String, enter: bool) {
+        // `~` the host's home; no trailing slash but a root's.
+        let home = self.model.conns.get(host).and_then(|c| c.home()).or_else(|| (host == "local").then(|| std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default().replace('\\', "/")));
+        let mut path = match (typed.strip_prefix('~'), &home) {
+            (Some(rest), Some(h)) if !h.is_empty() => format!("{}{rest}", h.trim_end_matches(['/', '\\'])),
+            _ => typed,
+        };
+        if self.host_windows(host) {
+            path = path.replace('\\', "/");
+        }
+        let root_len = if path.as_bytes().get(1) == Some(&b':') { 3 } else { 1 };
+        while path.len() > root_len && path.ends_with(['/', '\\']) {
+            path.pop();
+        }
+        if self.win.side.goto.as_ref().is_none_or(|g| g.host != host || g.path != path) {
+            self.win.side.goto = Some(GoTo { host: host.to_string(), path: path.clone(), seen: GoToSeen::Asking, go: false });
+            self.request(host, weft_core::agent::Op::Stat { path: path.clone() }, Pending::GoTo { path: path.clone() });
+        }
+        let seen = self.win.side.goto.as_ref().map(|g| g.seen.clone()).unwrap_or(GoToSeen::Asking);
+        let (icon, word, color) = match &seen {
+            GoToSeen::Asking => (Icon::Folder, "looking\u{2026}".to_string(), theme::text_faint()),
+            GoToSeen::There(true, _) => (Icon::Folder, "click or Enter: show this folder".into(), theme::text_faint()),
+            GoToSeen::There(false, _) => (Icon::File, "click or Enter: open this file".into(), theme::text_faint()),
+            GoToSeen::Missing => (Icon::File, "not there".into(), theme::error()),
+            GoToSeen::Failed(e) => (Icon::File, e.lines().last().unwrap_or(e).to_string(), theme::error()),
+        };
+        let there = matches!(seen, GoToSeen::There(..));
+        let shown = match &seen {
+            GoToSeen::There(_, full) => full.clone(),
+            _ => path.clone(),
+        };
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), if there { Sense::click() } else { Sense::hover() });
+        let p = ui.painter();
+        if there && resp.hovered() {
+            p.rect_filled(rect, CornerRadius::same(4), theme::bg_hover());
+        }
+        let dir = matches!(seen, GoToSeen::There(true, _));
+        icons::paint(p, egui::Rect::from_min_size(pos2(rect.left() + 4.0, rect.top() + 3.0), vec2(16.0, 16.0)), icon, if dir { theme::ansi(4) } else { theme::text_faint() });
+        let clip = rect.shrink2(vec2(4.0, 0.0));
+        p.with_clip_rect(clip).text(pos2(rect.left() + 26.0, rect.top() + 11.0), Align2::LEFT_CENTER, &shown, FontId::proportional(13.0), theme::text());
+        p.with_clip_rect(clip).text(pos2(rect.left() + 26.0, rect.top() + 28.0), Align2::LEFT_CENTER, &word, FontId::proportional(11.0), color);
+        if matches!(seen, GoToSeen::Asking) {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        if resp.clicked() || enter {
+            if let Some(g) = self.win.side.goto.as_mut() {
+                g.go = true;
+            }
+            self.go_to_typed();
+        }
+    }
+
     pub(in crate::ui_panels) fn ui_find_results(&mut self, ui: &mut Ui, host: &str, root: &str, open_first: bool) {
         let key = (host.to_string(), root.to_string());
         // The names as hidden and git-ignored files are shown now (made
@@ -721,4 +780,13 @@ impl App {
     }
 
     // ---- editor -----------------------------------------------------------------------
+}
+
+/// A path typed in the filter, not a name looked for: `/…`, `~`, `~/…`,
+/// `C:\…` or `C:/…`, `\\server\…`.
+fn typed_path(q: &str) -> Option<String> {
+    let q = q.trim();
+    let b = q.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\');
+    (q.starts_with('/') || q == "~" || q.starts_with("~/") || q.starts_with("~\\") || drive || q.starts_with("\\\\")).then(|| q.to_string())
 }

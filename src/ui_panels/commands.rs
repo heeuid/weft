@@ -1010,7 +1010,7 @@ mod tests {
                 app.handle_global_keys(ctx);
                 kept = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Z, .. })));
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut text).id(field));
+                    let r = crate::widgets::field(ui, egui::TextEdit::singleline(&mut text).id(field));
                     if focus {
                         r.request_focus();
                     } else {

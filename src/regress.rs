@@ -834,6 +834,42 @@ fn files_search_follows_hidden_files() {
     assert!(h.wait_for(20.0, |h| !h.shows("worktree-build") && h.shows("worktree-notes.txt")), "not shown: not found");
 }
 
+/// A path typed (or pasted) in the Files filter is gone to: a folder
+/// shown, a file opened; one not there said so. Not looked for among the
+/// names under the folder (nothing was found). And a text field's right
+/// click has Paste (it had no menu), the clipboard's text put in.
+#[test]
+fn a_path_typed_in_files_is_gone_to() {
+    let mut h = Harness::new(json!({"sidebar": true, "follow_cwd": false}));
+    let (root, _) = files_on(&mut h, &["seen.txt"]);
+    let sub = root.join("sub");
+    std::fs::write(sub.join("inner.txt"), "x").unwrap();
+    let field = h.at(h.app.model.settings.find_mode.hint());
+    h.right_click(field);
+    assert!(h.shows("Paste") && h.shows("Select all"), "a text field's menu");
+    h.window_log.clear();
+    h.click_text("Paste");
+    assert!(h.window_log.contains(&egui::ViewportCommand::RequestPaste), "the clipboard asked of the window");
+    // (The window gives the field what is on the clipboard.)
+    let typed = format!("{}/", sub.display());
+    h.frame(vec![egui::Event::Paste(typed.clone())]);
+    h.frames(1);
+    assert_eq!(h.app.win.side.filter, typed, "pasted in the field");
+    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: show this folder")), "a folder");
+    h.click_text("show this folder");
+    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    assert_eq!(h.app.win.side.root.as_ref().map(|r| norm(&r.1)), Some(norm(&typed)), "shown in Files");
+    assert!(h.app.win.side.filter.is_empty() && !h.app.win.side.follow, "the filter emptied; the terminal's folder no longer followed");
+    h.app.win.side.filter = format!("{}", sub.join("nope").display());
+    assert!(h.wait_for(20.0, |h| h.shows("not there")), "a path not there");
+    h.app.win.side.filter = format!("{}", sub.join("inner.txt").display());
+    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: open this file")), "a file");
+    h.click_text("open this file");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path.ends_with("inner.txt"))), "opened");
+    h.app.win.side.filter = "~".into();
+    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: show this folder")), "~: the home folder");
+}
+
 /// A new memo takes typing at once, and its Save button writes it.
 #[test]
 fn a_memo_is_typed_and_saved() {
@@ -7478,7 +7514,7 @@ fn editor_with_a_language_server(host: &str, profiles: serde_json::Value) {
     // On the "o" of "more word"'s "word" (13 + 6).
     let on_word = char_at(1.0, 6.0);
     h.right_click(on_word);
-    assert!(h.shows("Find references") && h.shows("Go back"), "the menu");
+    assert!(h.shows("Find references") && h.shows("Go back") && h.shows("Paste") && h.shows("Select all"), "the menu: editing, then the server's");
     assert_eq!(cursor(&h), Some(19), "the cursor put on the word clicked");
     h.click_text("Go to definition");
     assert!(h.wait_for(20.0, |h| cursor(h) == Some(0)), "from the menu: {:?}", cursor(&h));

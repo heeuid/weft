@@ -1007,7 +1007,7 @@ impl App {
             }
             let view: &DiffDoc = d;
             ui.horizontal_wrapped(|ui| {
-                let q = ui.add(egui::TextEdit::singleline(&mut f.query).id(q_id).hint_text("find…").desired_width(220.0));
+                let q = crate::widgets::field(ui, egui::TextEdit::singleline(&mut f.query).id(q_id).hint_text("find…").desired_width(220.0));
                 if std::mem::take(&mut f.focus) {
                     crate::widgets::focus_all(ui, &q, f.query.chars().count());
                 }

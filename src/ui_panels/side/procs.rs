@@ -11,7 +11,7 @@ impl App {
         }
         ui.ctx().request_repaint_after(Duration::from_secs(3));
         ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut self.win.side.procs_filter).hint_text("filter").desired_width(ui.available_width() - 30.0));
+            crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.procs_filter).hint_text("filter").desired_width(ui.available_width() - 30.0));
             if icons::button(ui, Icon::Refresh, "refresh").clicked() {
                 self.win.actions.push(Action::Procs);
             }

@@ -338,7 +338,7 @@ impl App {
                 // The first port listed as the example (each system names its
                 // own: COM3, /dev/ttyUSB0, /dev/cu.usbserial-…).
                 let hint = d.ports.as_ref().and_then(|r| r.as_ref().ok()).and_then(|v| v.first()).map(|p| p.port.clone()).unwrap_or_default();
-                ui.add(TextEdit::singleline(&mut d.port).hint_text(hint).desired_width(170.0));
+                crate::widgets::field(ui, TextEdit::singleline(&mut d.port).hint_text(hint).desired_width(170.0));
                 ui.label("Speed");
                 // Any speed typed (74880 for an ESP8266's boot), or one of
                 // the list.
@@ -659,7 +659,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 200.0).max(120.0);
-                ui.add(TextEdit::singleline(&mut v.query).hint_text("search lines…").desired_width(w));
+                crate::widgets::field(ui, TextEdit::singleline(&mut v.query).hint_text("search lines…").desired_width(w));
                 egui::ComboBox::from_id_salt("serial-log-mode").width(58.0).selected_text(RichText::new(modes.serial_mode.label()).size(12.0)).show_ui(ui, |ui| {
                     for m in MatchMode::ALL {
                         ui.selectable_value(&mut modes.serial_mode, m, m.label()).on_hover_text(m.hint());

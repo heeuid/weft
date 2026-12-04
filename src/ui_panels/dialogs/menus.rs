@@ -31,7 +31,7 @@ impl App {
                 ui.label(RichText::new(sample).font(theme::term_font(size)).color(theme::text()));
             });
             ui.label(RichText::new(format!("now: {}", theme::font_label(&current))).size(11.5).color(theme::text_faint()));
-            ui.add(TextEdit::singleline(&mut m.query).hint_text("filter fonts…").desired_width(f32::INFINITY));
+            crate::widgets::field(ui, TextEdit::singleline(&mut m.query).hint_text("filter fonts…").desired_width(f32::INFINITY));
             let tf = find::TextFilter::new(&m.query);
             let shown = |name: &str| tf.hit(name);
             let row = |ui: &mut Ui, name: &str, spec: &str, chosen: &mut Option<String>| {
@@ -80,7 +80,7 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut m.path).hint_text(r"or a font file: C:\…\MyFont.ttf").desired_width(ui.available_width() - 60.0));
+                crate::widgets::field(ui, TextEdit::singleline(&mut m.path).hint_text(r"or a font file: C:\…\MyFont.ttf").desired_width(ui.available_width() - 60.0));
                 if ui.add_enabled(!m.path.trim().is_empty(), egui::Button::new("Use")).clicked() {
                     chosen = Some(m.path.trim().trim_matches('"').replace('\\', "/"));
                 }

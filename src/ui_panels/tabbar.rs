@@ -108,7 +108,7 @@ impl App {
     pub(in crate::ui_panels) fn tab_list(&self, ui: &mut Ui, opened: bool, query: &mut String) -> Option<(usize, Option<CloseWhich>)> {
         let mut out = None;
         ui.set_width(340.0);
-        let edit = ui.add(TextEdit::singleline(query).hint_text("search tabs\u{2026}").desired_width(f32::INFINITY));
+        let edit = crate::widgets::field(ui, TextEdit::singleline(query).hint_text("search tabs\u{2026}").desired_width(f32::INFINITY));
         if opened {
             edit.request_focus();
         }

@@ -22,7 +22,7 @@ impl App {
                 .color(theme::text_dim()),
             );
             ui.add_space(4.0);
-            ui.add(TextEdit::multiline(&mut text).code_editor().desired_rows(8).desired_width(f32::INFINITY).hint_text("one per line"));
+            crate::widgets::field(ui, TextEdit::multiline(&mut text).code_editor().desired_rows(8).desired_width(f32::INFINITY).hint_text("one per line"));
             ui.label(RichText::new("Not found anywhere: check the host has Python 3 (command -v python3 there; on Windows, where python) and add its name or path here. The same list serves Linux, macOS and Windows hosts.").size(11.0).color(theme::text_faint()));
             ui.horizontal(|ui| {
                 if ui.button("Save").clicked() {

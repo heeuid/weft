@@ -81,7 +81,7 @@ const FEATURES_KO: &[(&str, &str)] = &[
     (
         "찾기: 스크롤백, History, 파일, grep",
         "Ctrl+Shift+F = 지금 페인의 스크롤백에서 찾기. History 탭(Ctrl+Shift+H) = 모든 호스트·날짜의 명령 기록에서 \
-         명령(text / fuzzy / glob / regex)과 출력을 찾기. Files 탭의 필터 = 루트 아래 파일 이름. Search 탭 = 파일 내용(grep).",
+         명령(text / fuzzy / glob / regex)과 출력을 찾기. Files 탭의 필터 = 루트 아래 파일 이름(/home/me, ~/src, C:\\Users 처럼 경로를 넣으면 Enter로 그 폴더로 가거나 파일을 엶). Search 탭 = 파일 내용(grep).",
     ),
     (
         "사이드 패널 (Ctrl+Shift+B)",
@@ -209,7 +209,7 @@ const FEATURES_EN: &[(&str, &str)] = &[
     (
         "Finding: scrollback, History, files, grep",
         "Ctrl+Shift+F = find in this pane's scrollback. The History tab (Ctrl+Shift+H) = find commands (text / fuzzy / glob / regex) and their output \
-         in the record of every host and day. The Files tab's filter = file names under its root. The Search tab = file contents (grep).",
+         in the record of every host and day. The Files tab's filter = file names under its root (a path there, as /home/me, ~/src or C:\\Users: Enter goes to that folder or opens that file). The Search tab = file contents (grep).",
     ),
     (
         "Side panel (Ctrl+Shift+B)",

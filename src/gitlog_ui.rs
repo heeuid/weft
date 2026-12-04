@@ -252,7 +252,7 @@ impl App {
         }
         // The search.
         ui.horizontal(|ui| {
-            let r = ui.add(TextEdit::singleline(&mut h.query).hint_text(h.find.hint()).desired_width((ui.available_width() - 90.0).max(80.0)));
+            let r = crate::widgets::field(ui, TextEdit::singleline(&mut h.query).hint_text(h.find.hint()).desired_width((ui.available_width() - 90.0).max(80.0)));
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 ask = true;
             }
@@ -291,7 +291,7 @@ impl App {
                     h.refs.clear();
                 }
                 ui.separator();
-                ui.add(TextEdit::singleline(&mut h.ref_query).hint_text("find a branch or tag\u{2026}").desired_width(f32::INFINITY));
+                crate::widgets::field(ui, TextEdit::singleline(&mut h.ref_query).hint_text("find a branch or tag\u{2026}").desired_width(f32::INFINITY));
                 let tf = crate::find::TextFilter::new(&h.ref_query);
                 ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     if h.known.is_empty() {
@@ -589,7 +589,7 @@ impl App {
         let mut cancel = false;
         let what = if n.tag { "tag" } else { "branch" };
         egui::Window::new(format!("New {what} at {}", &n.at[..n.at.len().min(7)])).collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
-            let r = ui.add(TextEdit::singleline(&mut n.name).hint_text(format!("the {what}'s name")).desired_width(260.0));
+            let r = crate::widgets::field(ui, TextEdit::singleline(&mut n.name).hint_text(format!("the {what}'s name")).desired_width(260.0));
             // Once: the message field (a tag's) can then take it.
             if !std::mem::replace(&mut n.focused, true) {
                 r.request_focus();
@@ -602,7 +602,7 @@ impl App {
                 go = true;
             }
             if n.tag {
-                ui.add(TextEdit::singleline(&mut n.message).hint_text("a message (an annotated tag), or none").desired_width(260.0));
+                crate::widgets::field(ui, TextEdit::singleline(&mut n.message).hint_text("a message (an annotated tag), or none").desired_width(260.0));
             } else {
                 ui.checkbox(&mut n.switch, "check it out now");
             }
