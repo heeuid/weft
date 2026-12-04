@@ -1641,8 +1641,15 @@ pub struct SideState {
     pub grep_hidden: bool,
     /// And files git ignores.
     pub grep_ignored: bool,
-    /// What the shown results were searched with (mode, query, ignore case), to mark them.
-    pub grep_ran: Option<(crate::editfind::MatchMode, String, bool)>,
+    /// What the last search was asked with: the Search tab searches again
+    /// when what is set there is no longer that (typed, a mode or box
+    /// changed, another folder), a moment after the last change.
+    pub grep_key: Option<GrepKey>,
+    /// When it will, and for what.
+    pub grep_due: Option<(Instant, GrepKey)>,
+    /// Why the last search could not be done (a bad pattern, the host
+    /// failed): said under its field.
+    pub grep_err: Option<String>,
     /// The search's matcher, made once (its results decided and marked by it).
     pub grep_matcher: Option<std::sync::Arc<crate::find::Matcher>>,
     pub grep_busy: bool,
@@ -1822,7 +1829,9 @@ impl SideState {
             grep_mode: searched.files_mode,
             grep_hidden: searched.files_hidden,
             grep_ignored: searched.files_ignored,
-            grep_ran: None,
+            grep_key: None,
+            grep_due: None,
+            grep_err: None,
             grep_matcher: None,
             grep_busy: false,
             grep_job: 0,
@@ -2021,6 +2030,9 @@ impl Drop for App {
 /// Search tab: the lines shown at most, and the lines a remote grep may
 /// return for a glob or fuzzy search (weft decides which match).
 pub const GREP_SHOWN: usize = 500;
+/// What a search is asked with: host, folder, mode, text, ignore case,
+/// hidden, ignored.
+pub type GrepKey = (String, String, crate::editfind::MatchMode, String, bool, bool, bool);
 pub const GREP_SCAN: usize = 5000;
 
 /// A text's hash, to tell whether it is still the one that was saved.
@@ -4088,6 +4100,13 @@ impl App {
     }
 
     /// A new search's number (any window's).
+    /// What the Search tab is set to search for now (None: no folder).
+    pub fn grep_key_now(&self) -> Option<GrepKey> {
+        let s = &self.win.side;
+        let (host, root) = s.root.clone()?;
+        Some((host, root, s.grep_mode, s.grep_q.clone(), s.grep_icase, s.grep_hidden, s.grep_ignored))
+    }
+
     pub fn next_grep_job(&mut self) -> u64 {
         self.model.grep_jobs += 1;
         self.model.grep_jobs
@@ -4535,7 +4554,9 @@ impl App {
                     }
                     self.win.side.grep = Some(r);
                 } else {
-                    self.toast(format!("search failed: {err}"), ToastKind::Error);
+                    // Under the field, where it was asked (a host's rg that
+                    // reads a regex otherwise, a folder gone).
+                    self.win.side.grep_err = Some(format!("search failed: {err}"));
                 }
             }
             Pending::Tree { root, shown } => {
@@ -4727,6 +4748,16 @@ impl App {
                 }
                 Action::Grep => {
                     let Some((host, root)) = self.win.side.root.clone() else { continue };
+                    self.win.side.grep_key = self.grep_key_now();
+                    self.win.side.grep_due = None;
+                    // The one going on stopped, its answer passed over (a new
+                    // number): another is asked for, or none.
+                    self.grep_stop();
+                    self.win.side.grep_job = self.next_grep_job();
+                    self.win.side.grep_on = None;
+                    self.win.side.grep_busy = false;
+                    self.win.side.grep = None;
+                    self.win.side.grep_err = None;
                     if self.win.side.grep_q.is_empty() {
                         continue;
                     }
@@ -4736,16 +4767,14 @@ impl App {
                     let m = match crate::find::Matcher::build(mode, &self.win.side.grep_q, crate::find::Target::Line, Some(!self.win.side.grep_icase)) {
                         Ok(m) => m,
                         Err(e) => {
-                            self.toast(format!("search: {e}"), ToastKind::Error);
+                            // Said under the field, as typed (a regex half
+                            // written is no failure to toast).
+                            self.win.side.grep_err = Some(e);
                             continue;
                         }
                     };
-                    self.grep_stop();
-                    self.win.side.grep_job = self.next_grep_job();
                     self.win.side.grep_on = Some((host.clone(), Instant::now()));
                     self.win.side.grep_busy = true;
-                    self.win.side.grep = None;
-                    self.win.side.grep_ran = Some((mode, self.win.side.grep_q.clone(), self.win.side.grep_icase));
                     let (pattern, regex, icase) = m.grep();
                     // Glob and fuzzy: a remote grep returns more lines, and
                     // whole ones, for weft to decide (this PC's decides itself:

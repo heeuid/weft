@@ -1269,6 +1269,11 @@ impl App {
         self.win.side.tab = SideTab::Search;
         self.set_root(&l.host, &l.root);
         self.win.side.grep = Some(json!({"root": l.root.replace('\\', "/"), "hits": hits, "note": l.note}));
+        // Kept until something is typed or set there (the folder it set is
+        // no change to search again for).
+        self.win.side.grep_key = self.grep_key_now();
+        self.win.side.grep_due = None;
+        self.win.side.grep_err = None;
     }
 
     /// What the editor's toolbar says of a file's server.

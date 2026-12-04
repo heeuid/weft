@@ -36,8 +36,8 @@ impl FindBar {
         Matcher::build(self.mode, &self.query, Target::Line, Some(self.case))
     }
 
-    /// Replacing works on text and regex (a glob is whole lines, fuzzy
-    /// letters apart: nothing that would be put back whole).
+    /// Replacing works on text and regex (a glob's * and fuzzy's letters
+    /// apart: nothing that would be put back whole).
     pub fn can_replace(&self) -> bool {
         matches!(self.mode, MatchMode::Text | MatchMode::Regex)
     }
@@ -124,13 +124,13 @@ mod tests {
         assert_eq!(found(MatchMode::Fuzzy, "gst", t), ["git st", "git st"]);
         assert_eq!(found(MatchMode::Fuzzy, "STtus", t), ["status"]);
         assert!(found(MatchMode::Fuzzy, "gitvoid", t).is_empty(), "never across lines");
-        // Glob: the whole line, as everywhere (* ? [..] {a,b}).
-        assert_eq!(found(MatchMode::Glob, "*Start*(int*", t), ["void Start(int x);"]);
+        // Glob: anywhere in a line, as everywhere in lines (* ? [..] {a,b}).
+        assert_eq!(found(MatchMode::Glob, "*Start*(int*", t), ["Start(int"]);
         assert_eq!(found(MatchMode::Glob, "git st?sh", t), ["git stash"]);
-        assert_eq!(found(MatchMode::Glob, "git sta[!t]*", t), ["git stash"], "[!..]: none of these");
-        assert_eq!(found(MatchMode::Glob, "*[cd]one", t), ["[x] done"], "[..]: one of these");
+        assert_eq!(found(MatchMode::Glob, "git sta[!t]*", t), ["git stas"], "[!..]: none of these");
+        assert_eq!(found(MatchMode::Glob, "*[cd]one", t), ["done"], "[..]: one of these");
         assert!(found(MatchMode::Glob, "[x] d*", t).is_empty(), "[x] is a class, not the text [x]");
-        assert_eq!(found(MatchMode::Glob, "\\[x] *", t), ["[x] done"], "\\[ is the text [");
+        assert_eq!(found(MatchMode::Glob, "\\[x] *", t), ["[x] "], "\\[ is the text [");
         assert_eq!(found(MatchMode::Glob, "git {status,stash}", t), ["git status", "git stash"]);
         // Replacing: text and regex only.
         let mut b = FindBar { query: "git*".into(), mode: MatchMode::Glob, ..Default::default() };

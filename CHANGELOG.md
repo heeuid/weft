@@ -39,6 +39,16 @@ Fixed
   Shift+Enter down, as VS Code's and iTerm's; an up arrow next to the
   down one. It starts from the text selected, and Ctrl+Shift+F with it
   open takes the field again instead of closing it.
+- **The Search tab waited for Enter.** It now searches as you type (a
+  moment after the last key, one search, as VS Code's), and again when
+  ignore case, the mode, hidden or ignored is changed; emptied, the
+  results go. A bad regex is said under the field instead of a toast, as
+  is a search the host could not do, and the hint shows a line's text
+  (it showed path examples).
+- **A glob in lines had to match the whole line.** In the Search tab,
+  the editor's Find, the serial log, History and the palette, `TODO*fix`
+  is now found anywhere in a line and only that part is marked (it
+  needed `*TODO*fix*`), as text is.
 
 ## 0.17.2
 

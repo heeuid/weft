@@ -310,14 +310,15 @@ mod tests {
         assert_eq!(found(MatchMode::Regex, "^go to tab [1-3]$"), ["Go to tab 1", "Go to tab 2", "Go to tab 3"]);
         // A pattern that can't be read: nothing, and no panic.
         assert!(found(MatchMode::Regex, "(").is_empty());
-        // Glob as Files and History have it (globset): {a,b}; a pattern is
-        // the whole label; no wildcard is found anywhere in it.
+        // Glob as in every line (History, the editor): {a,b}; anywhere in
+        // the label, as text with no wildcard.
         let mut both = found(MatchMode::Glob, "{split down,command palette}");
         both.sort();
         assert_eq!(both, ["Command palette", "Split down"]);
         assert!(found(MatchMode::Glob, "split*").contains(&"Split down"));
         assert!(found(MatchMode::Glob, "*down").contains(&"Split down"));
-        assert!(!found(MatchMode::Glob, "split").is_empty() && !found(MatchMode::Glob, "split?").contains(&"Split down"));
+        assert!(!found(MatchMode::Glob, "split").is_empty() && found(MatchMode::Glob, "plit?d").contains(&"Split down"));
+        assert!(!found(MatchMode::Glob, "down*split").contains(&"Split down"), "in order");
         // Regex as there too: smart case.
         assert!(found(MatchMode::Regex, "Split").contains(&"Split down") && found(MatchMode::Regex, "SPLIT").is_empty());
     }

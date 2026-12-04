@@ -3698,7 +3698,7 @@ fn the_search_tab_finds_text_in_files() {
     let edge = h.app.win.panel_rects.values().find(|r| r.contains(tab)).expect("the side panel").right();
     assert!(button.top() > tab.y + 20.0, "the button, not the tab");
     assert!(button.right() <= edge && hidden.right() <= edge, "Search {button:?} and hidden {hidden:?} are within the panel, which ends at {edge}");
-    let field = h.at("(Enter)");
+    let field = h.at(h.app.win.side.grep_mode.line_hint());
     h.click(field);
     h.type_text("needle");
     h.key(Key::Enter, Modifiers::NONE);
@@ -7693,6 +7693,60 @@ fn a_language_without_a_server_says_how_to_get_one() {
     assert!(h.app.model.lsp.servers.is_empty());
     assert!(h.app.lsp_status(0).is_some_and(|s| s.words.contains("off for Zig")), "{:?}", h.app.lsp_status(0).map(|s| s.words));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Search tab searches as typed, as VS Code's: no Enter, a moment after
+/// the last key (one search, not one a key); ignore case or the mode
+/// changed searches again; a bad regex is said under the field (it was a
+/// toast); a glob is found anywhere in a line, the part marked; emptied,
+/// the results go.
+#[test]
+fn the_search_tab_searches_as_typed() {
+    use crate::editfind::MatchMode;
+    let (mut h, _dir) = tree_harness();
+    side_tab(&mut h, "Search");
+    h.app.win.side.grep_mode = MatchMode::Text;
+    h.app.win.side.grep_icase = true;
+    h.frames(1);
+    // The hits of a search asked with what is set now, done.
+    let n = |h: &Harness| {
+        let done = h.app.win.side.grep_key == h.app.grep_key_now() && !h.app.win.side.grep_busy;
+        h.app.win.side.grep.as_ref().filter(|_| done).and_then(|g| g["hits"].as_array().map(|a| a.len()))
+    };
+    let field = h.at(MatchMode::Text.line_hint());
+    h.click(field);
+    let job = h.app.win.side.grep_job;
+    h.type_text("needle");
+    assert!(h.wait_for(20.0, |h| n(h) == Some(2)), "found without Enter");
+    assert_eq!(h.app.win.side.grep_job, job + 1, "one search for the six keys");
+    assert!(h.shows("2 matches"));
+    // Ignore case off: searched again.
+    h.click_text("ignore case");
+    assert!(h.wait_for(20.0, |h| n(h) == Some(1)), "the case counts now");
+    // A regex half typed: said under the field, nothing toasted.
+    h.app.win.side.grep_mode = MatchMode::Regex;
+    h.click(field);
+    h.type_text("(");
+    assert!(h.wait_for(5.0, |h| h.app.win.side.grep_err.is_some()), "the error");
+    h.frames(1);
+    assert!(h.shows("unclosed group"), "under the field: {:?}", h.app.win.side.grep_err);
+    assert!(h.app.win.toasts.is_empty(), "not toasted: {:?}", h.app.win.toasts.iter().map(|t| &t.text).collect::<Vec<_>>());
+    h.key(Key::Backspace, Modifiers::NONE);
+    assert!(h.wait_for(20.0, |h| n(h) == Some(1) && h.app.win.side.grep_err.is_none()), "gone with the (");
+    // A glob: anywhere in the line, the part marked.
+    h.app.win.side.grep_mode = MatchMode::Glob;
+    h.app.win.side.grep_icase = true;
+    retype(&mut h, "print*here");
+    assert!(h.wait_for(20.0, |h| n(h) == Some(1)), "a part of a line");
+    let hit = h.app.win.side.grep.as_ref().unwrap()["hits"][0].clone();
+    let line = hit[2].as_str().unwrap();
+    let marks: Vec<&str> = hit[3].as_array().unwrap().iter().map(|m| &line[m[0].as_u64().unwrap() as usize..m[1].as_u64().unwrap() as usize]).collect();
+    assert_eq!(marks, ["println!(\"needle here"]);
+    // Emptied: no results, at once.
+    h.key(Key::A, Modifiers::COMMAND);
+    h.key(Key::Backspace, Modifiers::NONE);
+    h.frames(2);
+    assert!(h.app.win.side.grep_q.is_empty() && h.app.win.side.grep.is_none() && !h.app.win.side.grep_busy && !h.shows("matches"));
 }
 
 /// Two searches one after the other: what the second found is shown, the

@@ -662,7 +662,7 @@ impl App {
                 crate::widgets::field(ui, TextEdit::singleline(&mut v.query).hint_text("search lines…").desired_width(w));
                 egui::ComboBox::from_id_salt("serial-log-mode").width(58.0).selected_text(RichText::new(modes.serial_mode.label()).size(12.0)).show_ui(ui, |ui| {
                     for m in MatchMode::ALL {
-                        ui.selectable_value(&mut modes.serial_mode, m, m.label()).on_hover_text(m.hint());
+                        ui.selectable_value(&mut modes.serial_mode, m, m.label()).on_hover_text(m.about());
                     }
                 });
                 ui.toggle_value(&mut modes.serial_case, "Aa").on_hover_text("match case");

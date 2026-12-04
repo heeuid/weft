@@ -161,9 +161,10 @@ XDG_DOWNLOAD_DIR=\"$HOME/다운로드\"
             l
         };
         assert_eq!(search(MatchMode::Fuzzy, "gst", true, false), ["git status"]);
-        assert_eq!(search(MatchMode::Glob, "*Start*(int*", false, false), ["void Start(int x);"], "a glob: the whole line");
+        assert_eq!(search(MatchMode::Glob, "*Start*(int*", false, false), ["void Start(int x);"]);
         assert_eq!(search(MatchMode::Glob, "st?sh*", false, false), ["stash it"]);
-        assert!(search(MatchMode::Glob, "st?sh", false, false).is_empty(), "not a part of a line");
+        assert_eq!(search(MatchMode::Glob, "s?a*h", false, false), ["stash it"], "a part of a line");
+        assert!(search(MatchMode::Glob, "x*Start", false, false).is_empty(), "in order");
         assert_eq!(search(MatchMode::Glob, "stash", false, false), ["stash it"], "no wildcard: anywhere");
         assert_eq!(search(MatchMode::Regex, r"^(git|stash) ", false, false), ["git status", "stash it"]);
         assert_eq!(search(MatchMode::Regex, r"^$", false, false), [""], "an empty match: the blank line");

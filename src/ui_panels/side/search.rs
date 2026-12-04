@@ -1,6 +1,7 @@
 //! Search: grep in a folder (this PC's or a host's), its hits and what a hit offers.
 
 use super::*;
+use crate::Instant;
 
 /// What a Search result's click or menu asked for.
 pub(in crate::ui_panels) enum HitAction {
@@ -45,15 +46,42 @@ pub(in crate::ui_panels) fn hit_menu(ui: &mut Ui, path: &str, line: Option<(usiz
 }
 
 impl App {
+    /// Searches again a moment after what is set changed (typed, a mode or
+    /// box, another folder): one change after another waits for the last;
+    /// emptied, the results go at once.
+    fn grep_when_changed(&mut self, ui: &Ui) {
+        const WAIT: Duration = Duration::from_millis(300);
+        let now = self.grep_key_now();
+        if now == self.win.side.grep_key || self.win.actions.iter().any(|a| matches!(a, Action::Grep)) {
+            self.win.side.grep_due = None;
+            return;
+        }
+        let Some(key) = now else { return };
+        let wait = if key.3.is_empty() { Duration::ZERO } else { WAIT };
+        if self.win.side.grep_due.as_ref().is_none_or(|(_, k)| *k != key) {
+            self.win.side.grep_due = Some((Instant::now() + wait, key));
+        }
+        let at = self.win.side.grep_due.as_ref().map(|d| d.0).unwrap_or_else(Instant::now);
+        match at.checked_duration_since(Instant::now()) {
+            Some(left) if !left.is_zero() => ui.ctx().request_repaint_after(left),
+            _ => self.win.actions.push(Action::Grep),
+        }
+    }
+
     pub(in crate::ui_panels) fn ui_grep(&mut self, ui: &mut Ui) {
         let Some((host, root)) = self.win.side.root.clone() else {
             ui.label(RichText::new("open the Files tab first").color(theme::text_faint()));
             return;
         };
         ui.label(RichText::new(format!("in {host}:{}", weft_core::shown(&root))).size(11.5).color(theme::text_faint()));
-        let r = crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.grep_q).hint_text(format!("{} (Enter)", self.win.side.grep_mode.hint())).desired_width(f32::INFINITY));
+        // Searched as typed (a moment after the last key, as VS Code's),
+        // Enter or Search at once; a bad pattern said under it.
+        let r = crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.grep_q).hint_text(self.win.side.grep_mode.line_hint()).desired_width(f32::INFINITY));
         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             self.win.actions.push(Action::Grep);
+        }
+        if let Some(e) = &self.win.side.grep_err {
+            ui.label(RichText::new(e.as_str()).size(11.5).color(theme::error()));
         }
         // Wrapped: in a panel as narrow as it starts out the Search button
         // was cut off at the edge.
@@ -86,6 +114,7 @@ impl App {
                 }
             }
         });
+        self.grep_when_changed(ui);
         ui.separator();
         let Some(res) = self.win.side.grep.clone() else { return };
         let hits = res["hits"].as_array().cloned().unwrap_or_default();
@@ -116,7 +145,7 @@ impl App {
                 let raw = h[2].as_str().unwrap_or("");
                 let raw = raw.strip_suffix('\r').unwrap_or(raw);
                 let text = raw.trim();
-                // Marked on the whole line (a glob is all of it), shown
+                // Marked where it matched, shown
                 // without its indent and cut.
                 let lead = raw.len() - raw.trim_start().len();
                 if path != last_file {
