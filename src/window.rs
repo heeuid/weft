@@ -501,11 +501,13 @@ impl App {
     }
 
     /// The windows closed (their last tab gone, or closed) let go of, with
-    /// their tabs' sessions.
+    /// their tabs' sessions and the search they ran (its host stops it:
+    /// its answer would go to no window).
     pub fn draw_windows_closed(&mut self) {
         let closing = self.others.iter().any(|w| w.window_closed);
         while let Some(i) = self.others.iter().position(|w| w.window_closed) {
             self.with_win(i, |a| {
+                a.grep_stop();
                 for id in a.window_panes() {
                     a.close_pane(id);
                 }

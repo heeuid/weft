@@ -4166,9 +4166,6 @@ impl App {
         }
     }
 
-    /// An agent's answer, handled in the window that asked; that window
-    /// closed: what it brings for all is kept, what was only for its view
-    /// is not (docs/architecture.md 0.3).
     /// Requests past their deadline fail now, in the window that asked,
     /// the way those of an agent that is gone do: a folder stops "loading",
     /// a save says it failed (the file stays unsaved) instead of waiting
@@ -4198,6 +4195,9 @@ impl App {
         }
     }
 
+    /// An agent's answer, handled in the window that asked; that window
+    /// closed: what it brings for all is kept, what was only for its view
+    /// is not (docs/architecture.md 0.3).
     fn handle_response(&mut self, host: &str, r: Value) {
         let Some(id) = r.get("id").and_then(|v| v.as_u64()) else { return };
         let Some(crate::model::Request { origin, what, .. }) = self.model.pending.remove(&(host.to_string(), id)) else {
@@ -5002,6 +5002,23 @@ mod tests {
         h.app.save_file(h.app.win.editor.tabs.len() - 1, false);
         h.frames(3);
         assert!(!h.app.model.docs[h.app.win.editor.tabs.last().unwrap().doc].saving);
+    }
+
+    /// A window closed while its search runs: the search is stopped on its
+    /// host (its answer would go to no window), the main window's not.
+    #[test]
+    fn a_closed_windows_search_is_stopped() {
+        let mut h = crate::testkit::Harness::new(json!({}));
+        h.app.open_window();
+        h.app.win.side.grep_on = Some(("local".into(), Instant::now()));
+        let w = &mut h.app.others[0];
+        (w.side.grep_on, w.side.grep_job, w.window_closed) = (Some(("local".into(), Instant::now())), 7, true);
+        h.app.draw_windows_closed();
+        assert!(h.app.others.is_empty());
+        let stops: Vec<u64> = h.app.model.pending.iter().filter(|(_, r)| matches!(r.what, Pending::GrepStop)).map(|(k, _)| k.1).collect();
+        assert_eq!(stops.len(), 1, "one stop, the closed window's");
+        let log = std::fs::read_dir(h.app.model.data.root.join("logs")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("agent-local")).map(|e| std::fs::read_to_string(e.path()).unwrap_or_default()).collect::<String>();
+        assert!(log.contains(r#""job":7"#) && log.contains("grep_stop"), "{log}");
     }
 
     /// No answer by its deadline (a stuck disk, a stuck agent): the request
