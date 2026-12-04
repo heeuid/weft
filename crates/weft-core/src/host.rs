@@ -122,6 +122,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// git ended well while what it started still holds its stderr (a
+    /// hook's job left running): its answer as it was, in a moment (the
+    /// pipe was read till that job ended, and then said stopped).
+    #[test]
+    fn git_answers_when_it_ends() {
+        let dir = std::env::temp_dir().join(format!("weft-gitend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.display().to_string();
+        let git = |args: &[&str]| local_op(&json!({"op": "git", "dir": d, "args": args}));
+        if git(&["init", "-q"])["code"] != 0 {
+            return; // no git here
+        }
+        let start = std::time::Instant::now();
+        let r = git(&["-c", "alias.held=!echo said; (sleep 20 >&2 &); true", "held"]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "in a moment: {:?}", start.elapsed());
+        assert_eq!((r["code"].as_i64(), r["out"].as_str().map(str::trim)), (Some(0), Some("said")), "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The downloads folder is the system's: an XDG user dir in the
     /// desktop's language, $HOME put in; Windows' known folder is there.
     #[test]

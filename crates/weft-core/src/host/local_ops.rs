@@ -109,6 +109,43 @@ pub fn file_mode(md: &std::fs::Metadata) -> String {
 /// cut, and said so.
 pub(in crate::host) const GIT_MAX: usize = 4 * 1024 * 1024;
 
+/// What a pipe's reader keeps: its first bytes (then it stops reading) or
+/// its last ones.
+enum Keep {
+    Head(usize),
+    Tail(usize),
+}
+
+/// A pipe read on a thread of its own into what is returned, as it comes
+/// (read so far, whenever it is looked at); the receiver hears when it
+/// ended or what was kept is full.
+fn read_pipe(mut r: impl std::io::Read + Send + 'static, keep: Keep) -> (std::sync::Arc<std::sync::Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>) {
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let into = buf.clone();
+    thread::spawn(move || {
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let n = match r.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            let Ok(mut v) = into.lock() else { break };
+            v.extend_from_slice(&chunk[..n]);
+            match keep {
+                Keep::Head(max) if v.len() >= max => break,
+                Keep::Tail(max) if v.len() > max => {
+                    let extra = v.len() - max;
+                    v.drain(..extra);
+                }
+                _ => {}
+            }
+        }
+        let _ = tx.send(());
+    });
+    (buf, rx)
+}
+
 /// Asked to end (`kill_tree`) and not ended in two seconds (a hook that
 /// ignores SIGTERM, holding git's pipes): made to. (Not after it was
 /// waited for: `done`.)
@@ -178,32 +215,40 @@ pub(in crate::host) fn local_git(req: &Value) -> Result<Value, String> {
             }
         });
     }
-    // What it prints read up to the most shown, then it is ended (a diff
-    // of a 1 GB file never held in memory whole).
-    use std::io::Read as _;
-    let mut stdout = child.stdout.take().ok_or("no stdout")?;
-    let mut stderr = child.stderr.take().ok_or("no stderr")?;
-    let errs = thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = stderr.read_to_end(&mut v);
-        v
-    });
-    let mut text = Vec::new();
-    let _ = (&mut stdout).take(GIT_MAX as u64 + 1).read_to_end(&mut text);
-    let cut = text.len() > GIT_MAX;
+    // What it prints read on threads, up to the most shown (a diff of a
+    // 1 GB file never held in memory whole; then it is ended). Once git
+    // has ended, read a moment more at most: what it started may hold its
+    // pipes for ever (a hook's job in a session of its own, a daemon).
+    let (text, out_end) = read_pipe(child.stdout.take().ok_or("no stdout")?, Keep::Head(GIT_MAX + 1));
+    let (errs, err_end) = read_pipe(child.stderr.take().ok_or("no stderr")?, Keep::Tail(64 * 1024));
+    let ended = |child: &mut std::process::Child| matches!(child.try_wait(), Ok(Some(_)));
+    loop {
+        match out_end.recv_timeout(std::time::Duration::from_millis(200)) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !ended(&mut child) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let _ = out_end.recv_timeout(std::time::Duration::from_secs(2));
+            }
+            _ => {}
+        }
+        break;
+    }
+    let cut = text.lock().map_or(0, |t| t.len()) > GIT_MAX;
     if cut {
         crate::pty::kill_tree(pid);
         let done = done.clone();
         thread::spawn(move || force_later(pid, done));
     }
-    drop(stdout);
     let status = child.wait().map_err(|e| e.to_string());
-    // Done once its stderr is read too: a hook that ignored the asking
-    // holds it (git sends a hook's output there), and is made to end.
-    let stderr = errs.join().unwrap_or_default();
+    // Ended: no more stopping it (what it left running is not git; it was
+    // reported stopped after a checkout that went well), its stderr read a
+    // moment more at most.
+    let stopped = killed.load(std::sync::atomic::Ordering::SeqCst);
     done.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = err_end.recv_timeout(std::time::Duration::from_secs(2));
     let status = status?;
-    if killed.load(std::sync::atomic::Ordering::SeqCst) {
+    let mut text = text.lock().map(|t| t.clone()).unwrap_or_default();
+    let stderr = errs.lock().map(|t| t.clone()).unwrap_or_default();
+    if stopped {
         return Ok(json!({"code": -1, "out": "", "err": "stopped after 2 minutes: it waited for something (a hook, a signing key's passphrase): run it in a terminal", "cut": false}));
     }
     text.truncate(GIT_MAX);

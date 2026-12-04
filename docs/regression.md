@@ -212,6 +212,7 @@ What the numbers don't show:
 | A list's keys (the Changes, the Log): a move from nothing to the first, kept inside; scrolled into view only when out of it | `gitui::tests::a_list_moves_by_its_keys` |
 | Each command is in one of the menu's groups, none empty (Look's commands not under Git) | `ui_panels::commands::tests::every_command_has_its_group` |
 | weft's git takes a path as it is: discarding b[1].txt leaves b1.txt alone (as a pattern it threw both away), a name starting ":" is a name | `host::tests::git_paths_are_taken_as_they_are` |
+| git that ended well while a job it started still holds its stderr answers in a moment, as it was (it waited for that job, then said stopped) | `host::tests::git_answers_when_it_ends` |
 | git where the files are: Files marks changes and says the branch and how many; the Git tab shows a diff, stages, commits, discards only when asked twice; an agent's git says the same | `regress::git_changes_are_shown_staged_and_committed` |
 | Serial log plain text: escapes left out, backspaces applied, Ctrl keys sent shown as ^C | `serial_log::tests::plain_text_leaves_out_escapes` |
 | The serial log writer keeps a character cut in two by a read whole; its file name and title | `serial_log::tests::the_writer_keeps_characters_whole` |
