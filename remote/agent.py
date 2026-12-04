@@ -487,6 +487,21 @@ def op_complete(req):
     return {"dir": d, "prefix": prefix, "names": names[:500]}
 
 
+def _listing(argv, **kw):
+    """A process listing program's output: in at most 20 s (a ps stuck on a
+    process it can't read was waited on for good), and its failure said
+    (a ps without these columns, busybox's, gave an empty list as if the
+    host ran nothing)."""
+    try:
+        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=False, **kw)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("%s gave no list in 20 s" % argv[0])
+    if r.returncode != 0:
+        said = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError("%s failed: %s" % (argv[0], said[0] if said else "exit %d" % r.returncode))
+    return r.stdout.decode("utf-8", "replace")
+
+
 def _procs_windows():
     """Windows' processes, as op_procs gives them (no CPU %: it takes two
     readings; no user: asking each process for its owner is slow)."""
@@ -494,8 +509,7 @@ def _procs_windows():
     script = ("Get-CimInstance Win32_Process | ForEach-Object { @($_.ProcessId, $_.ParentProcessId, $_.WorkingSetSize, "
               "$(if ($_.CreationDate) { [int]((Get-Date) - $_.CreationDate).TotalSeconds } else { 0 }), "
               "$(if ($_.CommandLine) { $_.CommandLine } else { $_.Name })) -join [char]9 }")
-    out = subprocess.run(["powershell", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False).stdout.decode("utf-8", "replace")
+    out = _listing(["powershell", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script])
     total, _ = _meminfo()
     rows = []
     for line in out.splitlines():
@@ -519,11 +533,7 @@ def op_procs(req):
         return {"procs": _procs_windows()}
     # POSIX ps; the column set is supported by procps and BSD ps alike.
     # In the C locale: numbers with a dot (de_DE's 0,5 was dropped).
-    out = subprocess.run(
-        ["ps", "-A", "-o", "pid=,ppid=,user=,pcpu=,pmem=,etime=,args="],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
-        env=dict(os.environ, LC_ALL="C"),
-    ).stdout.decode("utf-8", "replace")
+    out = _listing(["ps", "-A", "-o", "pid=,ppid=,user=,pcpu=,pmem=,etime=,args="], env=dict(os.environ, LC_ALL="C"))
     rows = []
     for line in out.splitlines():
         parts = line.split(None, 6)
