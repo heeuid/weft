@@ -11,6 +11,7 @@ impl App {
         let mut open = true;
         let mut chosen: Option<String> = None;
         let mut rescan = false;
+        let mut open_failed = None;
         let current = if m.icons { self.model.settings.icon_font.clone() } else { self.model.settings.term_font.clone() };
         let fonts_dir = self.fonts_dir();
         let size = self.model.settings.font_size;
@@ -70,7 +71,9 @@ impl App {
                 if ui.button("Open fonts folder").on_hover_text(fonts_dir.display().to_string()).clicked() {
                     let _ = std::fs::create_dir_all(&fonts_dir);
                     let opener = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-                    let _ = std::process::Command::new(opener).arg(&fonts_dir).spawn();
+                    if let Err(e) = std::process::Command::new(opener).arg(&fonts_dir).spawn() {
+                        open_failed = Some(format!("{opener}: {e} (the folder: {})", fonts_dir.display()));
+                    }
                 }
                 if ui.button("Rescan").on_hover_text("look again for fonts added since").clicked() {
                     rescan = true;
@@ -86,6 +89,9 @@ impl App {
         });
         if rescan {
             m.files = theme::font_files(&fonts_dir);
+        }
+        if let Some(e) = open_failed {
+            self.toast(format!("fonts folder not opened: {e}"), ToastKind::Error);
         }
         let icons = m.icons;
         if open {

@@ -406,7 +406,10 @@ fn main() -> eframe::Result<()> {
             // The other windows that come back: a weft each.
             if let Ok(me) = std::env::current_exe() {
                 for id in std::mem::take(&mut app.model.windows_to_open) {
-                    let _ = std::process::Command::new(&me).arg("--window").arg(&id).arg("--reopen").spawn();
+                    if let Err(e) = std::process::Command::new(&me).arg("--window").arg(&id).arg("--reopen").spawn() {
+                        app.model.data.log(&format!("windows: window {id} not opened: {e}"));
+                        app.toast(format!("a window to come back was not opened: {e}"), app::ToastKind::Error);
+                    }
                 }
             }
             // Fonts come from the settings, which App::new reads.

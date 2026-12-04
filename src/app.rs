@@ -3517,9 +3517,12 @@ impl App {
         if let Some(i) = self.win.editor.tabs.iter().position(|t| self.model.docs[t.doc].host == "local" && self.model.docs[t.doc].path == path) {
             self.delete_memo(i);
         } else {
-            let _ = std::fs::remove_file(path);
+            let removed = std::fs::remove_file(path);
             self.forget_memo_listing();
-            self.toast(format!("deleted {}", path.rsplit('/').next().unwrap_or(path)), ToastKind::Info);
+            match removed {
+                Ok(()) => self.toast(format!("deleted {}", path.rsplit('/').next().unwrap_or(path)), ToastKind::Info),
+                Err(e) => self.toast(format!("{path}: not deleted: {e}"), ToastKind::Error),
+            }
         }
         self.model.memo_cache = None;
     }
@@ -3531,7 +3534,16 @@ impl App {
             return;
         }
         let path = self.model.docs[id].path.clone();
-        let _ = std::fs::remove_file(&path);
+        // Not deleted (held open elsewhere, no right to): said, and its
+        // tab kept (closing it would look like a delete).
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                self.toast(format!("{path}: not deleted: {e}"), ToastKind::Error);
+                return;
+            }
+        }
         self.close_doc(id);
         self.forget_memo_listing();
         self.toast(format!("deleted {}", path.rsplit('/').next().unwrap_or(&path)), ToastKind::Info);
@@ -3741,6 +3753,9 @@ impl App {
                     // Its day's limit reached: said, not only in the log.
                     if l.take_filled() {
                         notes.push((*id, format!("{}: today's serial log is full; nothing more is logged today (Privacy… sets how much is kept)", pane.host)));
+                    }
+                    if let Some(e) = l.take_broken() {
+                        notes.push((*id, format!("{}: the serial log is not being written: {e}", pane.host)));
                     }
                 }
                 // Shown with a lone LF as CRLF.

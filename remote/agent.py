@@ -115,7 +115,9 @@ def op_stat(req):
     p = _path(req.get("path"))
     try:
         st = os.stat(p)
-    except OSError:
+    except FileNotFoundError:
+        return {"path": p, "exists": False}
+    except NotADirectoryError:
         return {"path": p, "exists": False}
     return {"path": p, "exists": True, "dir": stat.S_ISDIR(st.st_mode), "size": st.st_size, "mtime": st.st_mtime}
 
@@ -190,7 +192,11 @@ def op_walk(req):
     if not os.path.isdir(p):
         return {"dir": False, "items": [{"p": "", "s": os.path.getsize(p), "d": False}]}
     items = []
-    for root, dirs, files in os.walk(p):
+
+    def unreadable(e):
+        raise e
+
+    for root, dirs, files in os.walk(p, onerror=unreadable):
         dirs.sort()
         rel = os.path.relpath(root, p)
         rel = "" if rel == "." else rel.replace(os.sep, "/")

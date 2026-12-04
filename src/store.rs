@@ -226,8 +226,19 @@ pub struct Loaded {
 }
 
 pub fn load(data: &DataDir, wanted: Option<&str>, reopen: bool) -> Loaded {
-    let prefs_text = std::fs::read_to_string(data.path("settings.json")).unwrap_or_default();
-    let prefs = if prefs_text.trim().is_empty() { Ok(Map::new()) } else { parse_object(&prefs_text) };
+    // There but not readable (held by another program, no right to): not
+    // taken for no settings, which the first save would write over; said
+    // as a settings.json with an error (the defaults till it reads).
+    let (prefs_text, unreadable) = match std::fs::read_to_string(data.path("settings.json")) {
+        Ok(t) => (t, None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), None),
+        Err(e) => (String::new(), Some(format!("it could not be read: {e}"))),
+    };
+    let prefs = match unreadable {
+        Some(e) => Err(e),
+        None if prefs_text.trim().is_empty() => Ok(Map::new()),
+        None => parse_object(&prefs_text),
+    };
     // Which window this weft is, and which come back besides (by the
     // setting, read from the file as it is).
     let restore = prefs.as_ref().ok().and_then(|p| p.get("restore_windows")).and_then(|v| v.as_str()).unwrap_or("all").to_string();
@@ -344,7 +355,16 @@ impl App {
                 self.settings_take_over();
                 return;
             }
-            Err(_) => return,
+            // (Not written over: what it holds is not known.) Said once;
+            // tried again at the next save.
+            Err(e) => {
+                let said = format!("settings.json not saved: it could not be read ({e})");
+                if self.model.prefs_failed.as_deref() != Some(said.as_str()) {
+                    self.notify(said.clone(), ToastKind::Error);
+                    self.model.prefs_failed = Some(said);
+                }
+                return;
+            }
         };
         // Changed outside since weft last saw it: taken too (below). Empty
         // or not valid there: maybe an editor saving it; left to the next

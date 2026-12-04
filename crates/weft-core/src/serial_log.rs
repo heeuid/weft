@@ -108,11 +108,15 @@ pub struct Writer {
     full: bool,
     /// It reached its limit just now (said once in the tab).
     filled: bool,
+    /// Why it could not be written (a full disk, no right to), not said
+    /// yet; and whether it was (said once until a write goes through).
+    broken: Option<String>,
+    broke: bool,
 }
 
 impl Writer {
     pub fn new(dir: PathBuf, name: &str) -> Writer {
-        Writer { dir, name: name.to_string(), day: String::new(), file: None, carry: [Vec::new(), Vec::new(), Vec::new()], wait_for: None, tail: Vec::new(), skip_line: false, ended: false, remote: false, size: 0, full: false, filled: false }
+        Writer { dir, name: name.to_string(), day: String::new(), file: None, carry: [Vec::new(), Vec::new(), Vec::new()], wait_for: None, tail: Vec::new(), skip_line: false, ended: false, remote: false, size: 0, full: false, filled: false, broken: None, broke: false }
     }
 
     /// A writer that keeps what is sent only after `ready` has come.
@@ -123,6 +127,18 @@ impl Writer {
     /// It reached today's limit since last asked.
     pub fn take_filled(&mut self) -> bool {
         std::mem::take(&mut self.filled)
+    }
+
+    /// Why it could not be written, once (until a write goes through).
+    pub fn take_broken(&mut self) -> Option<String> {
+        self.broken.take()
+    }
+
+    fn broke(&mut self, why: String) {
+        if !self.broke {
+            self.broke = true;
+            self.broken = Some(why);
+        }
     }
 
     /// A remote console's (it waits for the bridge's line): its end is the
@@ -212,7 +228,14 @@ impl Writer {
         let day = records::local_time(t).get(..10).map(String::from).filter(|d| d.len() == 10).unwrap_or_else(today);
         if self.file.is_none() || day != self.day {
             let _ = std::fs::create_dir_all(&self.dir);
-            self.file = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join(file_name(&self.name, &day))).ok();
+            let path = self.dir.join(file_name(&self.name, &day));
+            self.file = match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                Ok(f) => Some(f),
+                Err(e) => {
+                    self.broke(format!("{}: {e}", path.display()));
+                    None
+                }
+            };
             self.size = self.file.as_ref().and_then(|f| f.metadata().ok()).map(|m| m.len()).unwrap_or(0);
             // Full already (another tab, or this one before a reopening):
             // its note is there once.
@@ -239,8 +262,12 @@ impl Writer {
             // append to one file, and their lines never mix.
             let mut line = serde_json::to_string(&Chunk { t: (t * 1000.0).round() / 1000.0, d, s }).unwrap_or_default();
             line.push('\n');
-            if f.write_all(line.as_bytes()).is_ok() {
-                self.size += line.len() as u64;
+            match f.write_all(line.as_bytes()) {
+                Ok(()) => {
+                    self.size += line.len() as u64;
+                    self.broke = false;
+                }
+                Err(e) => self.broke(e.to_string()),
             }
         }
     }
@@ -586,6 +613,20 @@ mod tests {
         assert_eq!(files(&dir), vec![path.clone()]);
         assert!(title(&path).starts_with("pi__dev_ttyUSB0 · 20"), "{}", title(&path));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A log that can't be written (its folder a file here) is said once,
+    /// not at every read; once it is written, a later failure is said again.
+    #[test]
+    fn a_log_not_written_is_said_once() {
+        let file = std::env::temp_dir().join(format!("weft-serial-broken-{}", std::process::id()));
+        std::fs::write(&file, "not a folder").unwrap();
+        let mut w = Writer::new(file.clone(), "COM3");
+        w.write(Dir::Rx, b"boot\r\n");
+        assert!(w.take_broken().is_some_and(|e| e.contains("serial-COM3-")), "said, with the file");
+        w.write(Dir::Rx, b"more\r\n");
+        assert_eq!(w.take_broken(), None, "once");
+        let _ = std::fs::remove_file(&file);
     }
 
     /// A remote console keeps what is typed only once the port is open:

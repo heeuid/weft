@@ -779,6 +779,29 @@ print(json.dumps(out))
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// stat: a path not there is not there; one that can't be looked at
+    /// (no right to its folder) is an error, not a file gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_looked_at_is_not_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("weft-stat-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        std::fs::write(dir.join("in/f"), "x").unwrap();
+        let stat = |p: &std::path::Path| local_op(&json!({"op": "stat", "path": p.display().to_string()}));
+        assert_eq!(stat(&dir.join("none"))["exists"], false);
+        std::fs::set_permissions(dir.join("in"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let r = stat(&dir.join("in/f"));
+        std::fs::set_permissions(dir.join("in"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        // (root reads it all the same.)
+        if r["ok"] == true {
+            assert_eq!(r["exists"], true);
+        } else {
+            assert!(r["error"].as_str().unwrap().to_lowercase().contains("denied"), "{r}");
+        }
+    }
+
     /// A device read as a file (/dev/zero: size 0, endless) is refused,
     /// instead of read until memory runs out.
     #[cfg(unix)]

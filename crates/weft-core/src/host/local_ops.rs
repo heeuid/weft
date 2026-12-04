@@ -283,7 +283,8 @@ fn local_op_inner(req: &Value, stop: &AtomicBool) -> Value {
             let p = s("path");
             Ok(match std::fs::metadata(&p) {
                 Ok(md) => json!({"path": p, "exists": true, "dir": md.is_dir(), "size": md.len(), "mtime": mtime_of(&md)}),
-                Err(_) => json!({"path": p, "exists": false}),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"path": p, "exists": false}),
+                Err(e) => return Err(e.to_string()),
             })
         }
         "read" => {
