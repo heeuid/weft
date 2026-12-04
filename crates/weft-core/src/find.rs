@@ -132,7 +132,9 @@ impl Matcher {
 
     pub fn build(mode: MatchMode, query: &str, target: Target, case: Option<bool>) -> Result<Matcher, String> {
         let any_case = case.map(|c| !c);
-        let regex = |pat: &str, icase: bool| RegexBuilder::new(pat).case_insensitive(icase).multi_line(true).build().map_err(|e| e.to_string().lines().last().unwrap_or("bad regex").trim().to_string());
+        // (crlf: . never takes a line's \r, nor $ comes after it: an
+        // editor's text keeps them.)
+        let regex = |pat: &str, icase: bool| RegexBuilder::new(pat).case_insensitive(icase).multi_line(true).crlf(true).build().map_err(|e| e.to_string().lines().last().unwrap_or("bad regex").trim().to_string());
         let path_whole = |q: &str| target == Target::Line || q.contains('/');
         let (kind, full_path) = match mode {
             MatchMode::Text => (Kind::Contains(regex(&regex::escape(query), any_case.unwrap_or(true))?), path_whole(query)),
@@ -171,7 +173,9 @@ impl Matcher {
         match &self.kind {
             Kind::Fuzzy(p) => fuzzy(p, s),
             Kind::Contains(re) | Kind::Regex(re) => {
-                let m = re.find(target)?;
+                // (An empty match is none, as in `find_in`: **/ or ^ found
+                // every line here and none in a search; nothing typed, all.)
+                let m = re.find_iter(target).find(|m| !m.is_empty()).or_else(|| self.query.is_empty().then(|| re.find(target)).flatten())?;
                 let from = skip + target[..m.start()].chars().count();
                 Some((0, (from..from + target[m.start()..m.end()].chars().count()).collect()))
             }
@@ -288,18 +292,24 @@ fn line_glob(g: &str) -> Result<String, String> {
                     parts.push(None);
                 }
             }
-            '?' => parts.push(Some("[^\\n]".into())),
+            '?' => parts.push(Some(".".into())),
             '[' => {
                 let mut j = i + 1;
-                let mut class = String::from("[");
                 let not = matches!(cs.get(j), Some('!' | '^'));
                 if not {
-                    class.push('^');
                     j += 1;
                 }
+                // Its items: a character (escaped or not: a - between two
+                // plain ones is a range) or a [:name:]. Each written as the
+                // regex reads it alone: -- && ~~ are set operations to it.
+                enum Item {
+                    Char(char, bool),
+                    Named(String),
+                }
+                let mut items = Vec::new();
                 // (A first ] is in the class.)
                 if cs.get(j) == Some(&']') {
-                    class.push_str("\\]");
+                    items.push(Item::Char(']', true));
                     j += 1;
                 }
                 loop {
@@ -310,24 +320,42 @@ fn line_glob(g: &str) -> Result<String, String> {
                     if d == '[' && cs.get(j + 1) == Some(&':') {
                         let name = cs[j + 2..].iter().take_while(|c| c.is_ascii_lowercase()).count();
                         if name <= 8 && cs.get(j + 2 + name) == Some(&':') && cs.get(j + 3 + name) == Some(&']') {
-                            class.extend(&cs[j..j + name + 4]);
+                            items.push(Item::Named(cs[j..j + name + 4].iter().collect()));
                             j += name + 4;
                             continue;
                         }
                     }
                     if d == '\\' && j + 1 < cs.len() {
-                        class.push_str(&lit(cs[j + 1]));
+                        items.push(Item::Char(cs[j + 1], true));
                         j += 2;
                         continue;
                     }
-                    if matches!(d, '[' | '&' | '~' | '^') {
-                        class.push('\\');
-                    }
-                    class.push(d);
+                    items.push(Item::Char(d, false));
                     j += 1;
                 }
+                let mut class = String::from(if not { "[^" } else { "[" });
+                let mut k = 0;
+                while k < items.len() {
+                    match (&items[k], items.get(k + 1), items.get(k + 2)) {
+                        (Item::Char(a, _), Some(Item::Char('-', false)), Some(Item::Char(b, _))) => {
+                            if a > b {
+                                return Err(format!("[{a}-{b}]: a range goes up"));
+                            }
+                            class.push_str(&format!("{}-{}", lit(*a), lit(*b)));
+                            k += 3;
+                        }
+                        (Item::Char(c, _), _, _) => {
+                            class.push_str(&lit(*c));
+                            k += 1;
+                        }
+                        (Item::Named(n), _, _) => {
+                            class.push_str(n);
+                            k += 1;
+                        }
+                    }
+                }
                 if not {
-                    class.push_str("\\n");
+                    class.push_str("\\r\\n");
                 }
                 class.push(']');
                 parts.push(Some(class));
@@ -403,6 +431,11 @@ fn glob_pieces(g: &str) -> Vec<String> {
                     j += 1;
                 }
                 while j < cs.len() && cs[j] != ']' {
+                    // (\x is x: \] does not end it, as `line_glob` reads it.)
+                    if cs[j] == '\\' {
+                        j += 2;
+                        continue;
+                    }
                     // [:digit:] and its kind: their ] is not the class's (as
                     // globset reads one: up to 8 small letters between).
                     if cs[j] == '[' && cs.get(j + 1) == Some(&':') {
@@ -656,6 +689,22 @@ mod tests {
         assert_eq!(all(MatchMode::Glob, "git sta*"), ["git sta", "git sta"]);
         assert_eq!(all(MatchMode::Glob, "s*h"), ["stash"], "never across lines");
         assert_eq!(all(MatchMode::Glob, "[!x]void"), Vec::<String>::new(), "a class takes no line end");
+        // A CRLF line's \r (the editor keeps it) is no character of it.
+        assert_eq!(all(MatchMode::Glob, "status?"), Vec::<String>::new(), "? takes no \\r");
+        assert_eq!(all(MatchMode::Glob, "status[!x]"), Vec::<String>::new(), "[!..] takes no \\r");
+        assert_eq!(all(MatchMode::Regex, "status."), Vec::<String>::new(), ". takes no \\r");
+        assert_eq!(all(MatchMode::Regex, "status$"), ["status"], "$ before the \\r");
+        // A class as the glob says: ranges whatever their ends (-- is a
+        // set difference to a regex), \- a -.
+        assert_eq!(marks(MatchMode::Glob, "[+--]", true), Vec::<&str>::new());
+        assert!(Matcher::build(MatchMode::Glob, "x[+--]", Target::Line, None).unwrap().matches("x-").is_some(), "+ to -");
+        assert!(Matcher::build(MatchMode::Glob, "a[--z]", Target::Line, None).unwrap().matches("ab").is_some(), "- to z");
+        assert!(Matcher::build(MatchMode::Glob, "a[x\\-z]", Target::Line, None).unwrap().matches("ay").is_none(), "\\- is a -, no range");
+        assert!(Matcher::build(MatchMode::Glob, "a[&&b]c", Target::Line, None).unwrap().matches("a&c").is_some(), "&& is &");
+        assert!(Matcher::build(MatchMode::Glob, "[z-a]", Target::Line, None).is_err(), "a range going down");
+        // Only an empty match is none, as in a search (nothing typed: all).
+        let ml = |mode, q: &str, s: &str| Matcher::build(mode, q, Target::Line, None).unwrap().matches(s).is_some();
+        assert!(!ml(MatchMode::Glob, "**/", "a line") && !ml(MatchMode::Regex, "^", "a line") && ml(MatchMode::Text, "", "a line"));
         assert!(all(MatchMode::Fuzzy, "gitvoid").is_empty(), "never across lines");
         // For grep -E: no Rust-only syntax.
         let grep = |mode, q: &str| Matcher::build(mode, q, Target::Line, None).unwrap().grep();
@@ -669,7 +718,7 @@ mod tests {
         assert_eq!(grep(MatchMode::Text, "f(x)+1"), ("f(x)+1".into(), false, true));
         // Never more than the glob asks (grep would lose lines it takes).
         let pre = |q: &str| regex::RegexBuilder::new(&grep(MatchMode::Glob, q).0).case_insensitive(true).build().unwrap();
-        for (q, line) in [("src/**/x.rs", "src/x.rs"), ("**/x.rs", "x.rs"), ("[]a]x", "]x"), ("x{a\\}b,c}y", "xcy"), ("*\\*z", "a*z"), ("*[[:digit:]]x*", "5x"), ("[[:]{:]]x}", "[:]]x")] {
+        for (q, line) in [("src/**/x.rs", "src/x.rs"), ("**/x.rs", "x.rs"), ("[]a]x", "]x"), ("x{a\\}b,c}y", "xcy"), ("*\\*z", "a*z"), ("*[[:digit:]]x*", "5x"), ("[[:]{:]]x}", "[:]]x"), ("[\\]a]x", "ax"), ("[\\]a]x", "]x")] {
             let m = Matcher::build(MatchMode::Glob, q, Target::Line, None).unwrap();
             assert!(m.matches(line).is_some() && pre(q).is_match(line), "{q} on {line}: grep {}", grep(MatchMode::Glob, q).0);
         }

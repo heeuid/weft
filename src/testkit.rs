@@ -101,8 +101,12 @@ impl Harness {
         // As the window's × does: weft saves on its way out, by itself.
         self.close_window();
         assert!(!self.window.iter().any(|c| matches!(c, egui::ViewportCommand::CancelClose)), "weft closes without a question");
-        // The old weft gone (its process ended: its window's lock let go).
+        // The old weft gone (its process ended: its window's lock let go,
+        // here once no process started meanwhile has a copy of it: a busy
+        // system took more than weft's moment to run theirs, and the
+        // window was taken for another weft's).
         self.app.model.window_lock = None;
+        assert!(crate::instances::wait_let_go(&self.app.model.data, &self.app.model.window_id, std::time::Duration::from_secs(10)), "the window's lock let go");
         self.app = App::new_in(self.ctx.clone(), crate::host::DataDir::at(&self.dir));
         self.app.apply_fonts();
         self.frames(3);

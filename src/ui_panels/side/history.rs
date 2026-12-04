@@ -42,7 +42,7 @@ impl App {
         let mut mode = self.model.settings.history_mode.unwrap_or(self.model.settings.find_mode);
         let was = mode;
         let mut keys = None;
-        let q_id = self.win.id("records-q");
+        let q_id = self.win.panel_id("records-q");
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 130.0).max(80.0);
             // (The rows are counted below: the choice is fitted to them there.)

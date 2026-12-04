@@ -962,10 +962,7 @@ impl Drop for LocalServer {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            if !tree.kill() {
-                let _ = child.kill();
-            }
-            let _ = child.wait();
+            crate::pty::end_child(&mut child, &tree, std::time::Duration::from_secs(2));
         });
     }
 }

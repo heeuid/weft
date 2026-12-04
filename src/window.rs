@@ -119,10 +119,13 @@ pub struct WindowView {
     pub help: Option<HelpState>,
     /// The keyboard shortcuts window, while open.
     pub keys_window: Option<KeysWindow>,
-    /// Search in the memo list.
     /// The Memos window's search, and its chosen row.
     pub memo_query: String,
     pub memo_sel: usize,
+    /// The memos found and the line each was found in, for (what was
+    /// typed, when the memos were read).
+    #[allow(clippy::type_complexity)]
+    pub memo_found: Option<((String, Option<crate::Instant>), Vec<(crate::app::MemoInfo, Option<String>)>)>,
     /// The editor's Tabs menu's own (it was the Memos window's).
     pub tabs_query: String,
     pub tabs_sel: usize,
@@ -191,6 +194,12 @@ impl WindowView {
         egui::Id::new(("window", self.win_no, self.drawing, name))
     }
 
+    /// `panel_id` in the side panel commands go to (to give its field the
+    /// keyboard from a command).
+    pub fn side_id(&self, name: impl std::hash::Hash) -> egui::Id {
+        egui::Id::new(("window", self.win_no, crate::app::PanelId { region: crate::app::Region::Side, n: self.side_focus }, name))
+    }
+
     /// Window number `no`: as weft starts, nothing open in it yet.
     pub fn new(no: u64, viewport: ViewportId, state: WindowState, side: SideState) -> WindowView {
         WindowView {
@@ -228,6 +237,7 @@ impl WindowView {
             keys_window: None,
             memo_query: String::new(),
             memo_sel: 0,
+            memo_found: None,
             tabs_query: String::new(),
             tabs_sel: 0,
             memo_picker: false,

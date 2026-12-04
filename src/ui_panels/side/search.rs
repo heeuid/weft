@@ -51,6 +51,12 @@ impl App {
     /// emptied, the results go at once.
     fn grep_when_changed(&mut self, ui: &Ui) {
         const WAIT: Duration = Duration::from_millis(300);
+        // Shown in two side panels (each its own folder), the one clicked
+        // last (what is changed is changed there) searches: each one's
+        // folder in turn put off the other's, and nothing was searched.
+        if self.win.drawing.region == crate::app::Region::Side && self.win.drawing.n != self.win.side_focus {
+            return;
+        }
         let now = self.grep_key_now();
         // Only what was typed or chosen here searches again: the folder
         // alone changed (the Files tab following the terminal's cd, maybe
@@ -75,6 +81,15 @@ impl App {
         }
     }
 
+    /// Searched in this panel's folder: the search goes in the one commands
+    /// go to (this one from now on).
+    fn search_here(&mut self) {
+        if self.win.drawing.region == crate::app::Region::Side {
+            self.win.side_focus = self.win.drawing.n;
+        }
+        self.win.actions.push(Action::Grep);
+    }
+
     pub(in crate::ui_panels) fn ui_grep(&mut self, ui: &mut Ui) {
         let Some((host, root)) = self.win.side.root.clone() else {
             ui.label(RichText::new("open the Files tab first").color(theme::text_faint()));
@@ -90,7 +105,7 @@ impl App {
         let q_id = self.win.panel_id("grep-q");
         let r = crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.grep_q).id(q_id).hint_text(self.win.side.grep_mode.line_hint()).desired_width(f32::INFINITY));
         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            self.win.actions.push(Action::Grep);
+            self.search_here();
         }
         if let Some(e) = &self.win.side.grep_err {
             ui.label(RichText::new(e.as_str()).size(11.5).color(theme::error()));
@@ -110,7 +125,7 @@ impl App {
             let s = &mut self.model.settings.search;
             (s.files_mode, s.files_icase, s.files_hidden, s.files_ignored) = (self.win.side.grep_mode, self.win.side.grep_icase, self.win.side.grep_hidden, self.win.side.grep_ignored);
             if ui.button("Search").clicked() {
-                self.win.actions.push(Action::Grep);
+                self.search_here();
             }
             if self.win.side.grep_busy {
                 ui.spinner();

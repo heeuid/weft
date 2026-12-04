@@ -13,13 +13,29 @@ impl App {
     pub(in crate::ui_panels) fn memo_rows(&mut self, ui: &mut Ui, max: usize, query: &str, chosen: Option<usize>, moved: bool, take: bool) -> (Option<MemoPick>, usize) {
         let mut pick = None;
         let tf = find::TextFilter::new(query);
-        let memos: Vec<MemoInfo> = self.memos().into_iter().filter(|m| tf.hit_any(&[&m.title, &m.text])).take(max).collect();
+        // Found again when typed or the memos read again (each second), not
+        // at each frame: the whole text of every memo.
+        let all = self.memos();
+        let key = (query.to_string(), self.model.memo_cache.as_ref().map(|c| c.0));
+        if self.win.memo_found.as_ref().is_none_or(|f| f.0 != key) {
+            let found = all
+                .into_iter()
+                .filter(|m| tf.hit_any(&[&m.title, &m.text]))
+                // Found in its text, not its title: the line it is in.
+                .map(|m| {
+                    let line = (!query.trim().is_empty() && !tf.hit(&m.title)).then(|| m.text.lines().map(str::trim).find(|l| !tf.find_in(l).is_empty()).map(str::to_string)).flatten();
+                    (m, line)
+                })
+                .collect();
+            self.win.memo_found = Some((key, found));
+        }
+        let memos: Vec<(MemoInfo, Option<String>)> = self.win.memo_found.as_ref().map(|f| f.1.iter().take(max).cloned().collect()).unwrap_or_default();
         if memos.is_empty() {
             let msg = if query.trim().is_empty() { "no memos yet" } else { "no memo matches" };
             ui.label(RichText::new(msg).size(12.0).color(theme::text_faint()));
         }
         let n = memos.len();
-        for (i, m) in memos.into_iter().enumerate() {
+        for (i, (m, found)) in memos.into_iter().enumerate() {
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(260.0), 38.0), Sense::click());
             let on = chosen == Some(i);
             crate::widgets::row_fill(ui, rect, on, resp.hovered());
@@ -30,9 +46,7 @@ impl App {
                 pick = Some(MemoPick::Open(m.path.clone()));
             }
             text_fit(ui.painter(), rect.min + vec2(8.0, 12.0), &m.title, FontId::proportional(13.0), theme::text(), rect.width() - 16.0);
-            // Found in its text, not its title: the line it is in.
-            let found = (!query.trim().is_empty() && !tf.hit(&m.title)).then(|| m.text.lines().map(str::trim).find(|l| !tf.find_in(l).is_empty())).flatten();
-            let sub = format!("{} · {}", crate::records::local_time(m.modified), found.unwrap_or(&m.preview));
+            let sub = format!("{} · {}", crate::records::local_time(m.modified), found.as_deref().unwrap_or(&m.preview));
             let g = ui.painter().layout_no_wrap(sub, FontId::proportional(11.0), theme::text_faint());
             ui.painter().with_clip_rect(rect.shrink2(vec2(8.0, 0.0))).galley(rect.min + vec2(8.0, 21.0), g, theme::text_faint());
             let resp = resp.on_hover_text("click: open · right-click: delete");
@@ -80,7 +94,7 @@ impl App {
             let sel = self.win.memo_sel;
             let mut n = 0;
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                (pick, n) = self.memo_rows(ui, usize::MAX, &query, Some(sel).filter(|_| keys.response.has_focus()), keys.moved, keys.enter);
+                (pick, n) = self.memo_rows(ui, usize::MAX, &query, keys.response.has_focus().then_some(sel), keys.moved, keys.enter);
             });
             self.win.memo_sel = sel.min(n.saturating_sub(1));
         });

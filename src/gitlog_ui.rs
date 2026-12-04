@@ -384,7 +384,7 @@ impl App {
             } else if t.elapsed() >= wait {
                 (ask, h.typed_at) = (true, None);
             } else {
-                ui.ctx().request_repaint_after(wait - t.elapsed());
+                ui.ctx().request_repaint_after(wait.saturating_sub(t.elapsed()));
             }
         }
         if ask && h.find == Find::Hash && gitlog::option_like(&h.query) {

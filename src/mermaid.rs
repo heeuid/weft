@@ -306,10 +306,7 @@ fn output_within(mut cmd: std::process::Command, limit: std::time::Duration) -> 
             Ok(Some(s)) => break s,
             Ok(None) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(50)),
             Ok(None) => {
-                if !tree.kill() {
-                    let _ = child.kill();
-                }
-                let _ = child.wait();
+                weft_core::pty::end_child(&mut child, &tree, std::time::Duration::from_secs(2));
                 return Err(format!("mermaid: no picture in {} s (mmdc ended)", limit.as_secs()));
             }
             Err(e) => return Err(format!("mmdc: {e}")),
@@ -476,7 +473,8 @@ mod tests {
     fn a_renderer_that_hangs_is_ended() {
         let py = if cfg!(windows) { "python" } else { "python3" };
         let mut slow = std::process::Command::new(py);
-        slow.args(["-c", "import time; time.sleep(30)"]);
+        // (SIGTERM ignored, as a renderer may: ended all the same.)
+        slow.args(["-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"]);
         let start = std::time::Instant::now();
         let r = super::output_within(slow, std::time::Duration::from_secs(1));
         assert_eq!(r.err().as_deref(), Some("mermaid: no picture in 1 s (mmdc ended)"));

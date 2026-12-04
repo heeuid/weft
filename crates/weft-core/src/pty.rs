@@ -615,6 +615,41 @@ impl Tree {
             kill_tree(self.pid)
         }
     }
+
+    /// End it all, not asked: what `kill` asks may be ignored elsewhere
+    /// (SIGTERM; a program can, or its parent made it ignore it). On
+    /// Windows `kill` is already this.
+    pub fn kill_now(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.kill()
+        }
+        #[cfg(not(windows))]
+        {
+            let Ok(group) = i32::try_from(self.pid) else { return false };
+            // SAFETY: as `kill_tree`: plain integers; never ours (0) or init's (1).
+            group > 1 && unsafe { libc::kill(-group, libc::SIGKILL) == 0 }
+        }
+    }
+}
+
+/// End `child` and all it started (`tree`), and wait for it: asked first
+/// (SIGTERM elsewhere), then made to after `grace`. Waiting on one asked
+/// only never ended where it ignored the asking.
+pub fn end_child(child: &mut std::process::Child, tree: &Tree, grace: std::time::Duration) {
+    if !tree.kill() {
+        let _ = child.kill();
+    }
+    let end = std::time::Instant::now() + grace;
+    while std::time::Instant::now() < end {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    tree.kill_now();
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(windows)]

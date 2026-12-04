@@ -3814,7 +3814,7 @@ fn history_is_picked_from_by_keys() {
     let (mut h, _file) = shell_harness_in(json!({"sidebar": true}));
     h.command("history");
     assert!(h.wait_for(20.0, |h| h.shows("2 of 2 commands")), "both were recorded");
-    let q = h.app.win.id("records-q");
+    let q = h.app.win.side_id("records-q");
     assert!(h.ctx.memory(|m| m.has_focus(q)), "the field has the keyboard");
     h.key(Key::ArrowDown, Modifiers::NONE);
     assert_eq!(h.app.win.records_sel, 1, "the second row: echo hi (newest first)");
@@ -7936,6 +7936,46 @@ fn a_language_without_a_server_says_how_to_get_one() {
 /// changed searches again; a bad regex is said under the field (it was a
 /// toast); a glob is found anywhere in a line, the part marked; emptied,
 /// the results go.
+/// Two side panels on one tab, each its own folder: a key typed in one goes
+/// in once (their fields were one id: both took it), and the one typed in
+/// searches as typed, in its own folder (each one's folder put off the
+/// other's: nothing was searched).
+#[test]
+fn two_side_panels_on_one_tab() {
+    use crate::app::{Dock, PanelId, Region, SideTab};
+    use crate::editfind::MatchMode;
+    let (mut h, dir) = tree_harness();
+    side_tab(&mut h, "Search");
+    h.app.win.side.grep_mode = MatchMode::Text;
+    h.app.split_panel(PanelId::first(Region::Side), Dock::Bottom);
+    h.app.win.state.side_tabs.insert(1, SideTab::Search);
+    h.app.win.side_views.get_mut(&1).unwrap().root = Some(("local".into(), format!("{dir}/src")));
+    h.frames(2);
+    // The field of the lower panel (its hint, in its rect).
+    let field_in = |h: &Harness, hint: &str| {
+        let lower = h.app.win.panel_rects[&PanelId { region: Region::Side, n: 1 }];
+        h.texts.iter().filter(|(t, _)| t == hint).map(|(_, r)| r.center()).find(|p| lower.contains(*p)).unwrap_or_else(|| panic!("{hint} in the lower panel"))
+    };
+    let field = field_in(&h, MatchMode::Text.line_hint());
+    h.click(field);
+    h.type_text("needle");
+    assert_eq!(h.app.win.side.grep_q, "needle", "typed once");
+    assert!(
+        h.wait_for(20.0, |h| !h.app.win.side.grep_busy && h.app.win.side.grep.is_some() && h.app.win.side.grep_key.as_ref().is_some_and(|k| k.1.ends_with("/src") && k.3 == "needle")),
+        "searched as typed, in its own folder: {:?}",
+        h.app.win.side.grep_key
+    );
+    // History in both: one key, one letter.
+    h.app.win.state.side_tabs.insert(0, SideTab::History);
+    h.app.win.state.side_tabs.insert(1, SideTab::History);
+    h.app.win.side.tab = SideTab::History;
+    h.frames(3);
+    let field = field_in(&h, "search commands\u{2026}");
+    h.click(field);
+    h.type_text("ab");
+    assert_eq!(h.app.win.records_query, "ab", "typed once");
+}
+
 #[test]
 fn the_search_tab_searches_as_typed() {
     use crate::editfind::MatchMode;

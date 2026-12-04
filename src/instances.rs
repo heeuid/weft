@@ -60,6 +60,15 @@ fn take_waiting(data: &DataDir, id: &str, wait: Duration) -> Option<File> {
     }
 }
 
+/// Waits (up to `wait`) for no process to hold the window's lock: an ended
+/// weft's process is gone, but a test's weft ends in a process that goes on
+/// starting others (each holds a copy of the lock until it runs its
+/// program). False: still held.
+#[cfg(test)]
+pub fn wait_let_go(data: &DataDir, id: &str, wait: Duration) -> bool {
+    take_waiting(data, id, wait).is_some()
+}
+
 /// state.json read and written by one weft at a time while it is held.
 struct StateLock(#[allow(dead_code)] Option<File>);
 

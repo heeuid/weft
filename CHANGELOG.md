@@ -34,6 +34,10 @@ Added
   to set them, what clangd needs).
 
 Fixed
+- **A diagram renderer or language server that ignored being asked to
+  end was waited for for ever** (Linux and macOS: a program can ignore
+  SIGTERM, or be started ignoring it): the diagram never failed, and the
+  server stayed. It is now made to end two seconds after it is asked.
 - **Find in scrollback went to the oldest hit first.** The newest (the
   bottom one) is now shown as you type, Enter goes up to older ones and
   Shift+Enter down, as VS Code's and iTerm's; an up arrow next to the
