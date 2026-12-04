@@ -207,10 +207,6 @@ pub fn tree_path(top: &str, q: &str) -> String {
     p
 }
 
-/// A path given whole (/x, C:\\x, C:/x), not one in the work tree.
-pub fn looks_absolute(p: &str) -> bool {
-    p.starts_with('/') || p.starts_with('\\') || p.as_bytes().get(1) == Some(&b':')
-}
 
 /// A name typed for git (a branch, a tag, a commit to look for) that git
 /// would read as an option instead.
@@ -351,7 +347,6 @@ mod tests {
         assert_eq!(tree_path("/home/me/p", "/home/me/P/a"), "/home/me/P/a", "case kept on Linux");
         assert_eq!(tree_path("/home/me/p", r"src\x"), r"src\x", "a backslash is a name's on Linux");
         assert_eq!(tree_path("/home/me/p", "src/x"), "src/x");
-        assert!(looks_absolute("C:\\Us") && looks_absolute("/ho") && !looks_absolute("src/a"));
     }
 
     /// Each way of finding asks git for its own; all branches or the one.

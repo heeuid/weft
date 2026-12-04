@@ -368,17 +368,15 @@ impl App {
             }
         });
         // Found as typed, 0.4 s after the last key (it was on Enter only),
-        // as the Search tab. On Enter: a hash (part of one is no commit),
-        // content (git log -S reads the whole history: not one per pause)
-        // and a whole path not yet in the work tree (git: "outside").
+        // as the Search tab. On Enter: a hash (part of one is no commit) and
+        // content (git log -S reads the whole history: not one per pause).
+        // A whole path too as typed: whether it is in the work tree is
+        // git's to say (C:\Users\RUNNER~1 or /var on a Mac, the same folder
+        // as the work tree's, does not read as in it).
         if let Some(t) = h.typed_at {
             let shown = h.shown.as_ref().map(|s| (s.0.as_str(), s.1));
             let wait = if h.query.trim().is_empty() { std::time::Duration::ZERO } else { std::time::Duration::from_millis(400) };
-            let on_enter = match h.find {
-                Find::Hash | Find::Content => !h.query.trim().is_empty(),
-                Find::Path => gitlog::looks_absolute(&gitlog::tree_path(top, &h.query)),
-                _ => false,
-            };
+            let on_enter = matches!(h.find, Find::Hash | Find::Content) && !h.query.trim().is_empty();
             if ask || on_enter || shown == Some((h.query.as_str(), h.find)) {
                 h.typed_at = None;
             } else if t.elapsed() >= wait {
