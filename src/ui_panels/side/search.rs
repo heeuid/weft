@@ -129,6 +129,9 @@ impl App {
         self.grep_when_changed(ui);
         ui.separator();
         let Some(res) = self.win.side.grep.clone() else { return };
+        // The results' host, not the one the Files tab follows now (they
+        // stay when only the folder changed): opened, gone to, shown there.
+        let host = self.win.side.grep_key.as_ref().map_or(host, |k| k.0.clone());
         let hits = res["hits"].as_array().cloned().unwrap_or_default();
         // The matched part of each line gets the find background.
         let base = res["root"].as_str().unwrap_or("").replace('\\', "/");

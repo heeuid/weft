@@ -7978,17 +7978,21 @@ fn the_search_tab_searches_as_typed() {
     let line = hit[2].as_str().unwrap();
     let marks: Vec<&str> = hit[3].as_array().unwrap().iter().map(|m| &line[m[0].as_u64().unwrap() as usize..m[1].as_u64().unwrap() as usize]).collect();
     assert_eq!(marks, ["println!(\"needle here"]);
-    // The folder alone changed (the terminal followed): not searched
-    // again by itself, said.
+    // The folder alone changed (the terminal followed, here to another
+    // host): not searched again by itself, said; a result still opens on
+    // its own host.
     let (host, root) = h.app.win.side.root.clone().unwrap();
     let focused = h.ctx.memory(|m| m.focused());
-    h.app.win.side.root = Some((host.clone(), format!("{root}/elsewhere")));
+    h.app.win.side.root = Some(("elsewhere".into(), format!("{root}/elsewhere")));
     h.frames(30);
     assert!(h.app.win.side.grep_key.as_ref().is_some_and(|k| k.1 == root) && h.app.win.side.grep.as_ref().is_some_and(|g| g["hits"].as_array().is_some_and(|a| a.len() == 1)), "not searched again, the results kept");
     assert!(h.shows("Enter or Search to search here"), "said");
     assert_eq!(h.ctx.memory(|m| m.focused()), focused, "the field kept the keyboard (the line said above it moved its id)");
+    h.click(h.at("needle here"));
+    assert!(h.wait_for(10.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.host == host && f.path.ends_with(".rs") && !f.loading)), "opened on its own host");
     h.app.win.side.root = Some((host, root));
     h.frames(2);
+    h.click(h.at_exact("print*here"));
     // Emptied: no results, at once.
     h.key(Key::A, Modifiers::COMMAND);
     h.key(Key::Backspace, Modifiers::NONE);
