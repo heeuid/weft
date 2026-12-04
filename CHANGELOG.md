@@ -54,6 +54,19 @@ Fixed
   Enter opens it with its output, as a click does. Its match mode is its
   own: it was the Files filter's, so setting glob for paths there made
   History glob too (changing Files' now leaves History as it was).
+- **The other lists' searches were half done.** Help, Keyboard
+  shortcuts, Memos, the editor's Tabs menu, Fonts, the terminal tabs'
+  list and the Git log's branch menu now all work as the palette: the
+  search has the keyboard when they open (what was typed before
+  selected, to type over), Up and Down choose, Enter takes (Help runs
+  the command, Keyboard shortcuts waits for a key for it, the branch
+  menu ticks it), and a line says when nothing matches (the palette
+  too). The words typed are found in any order (`ctrl shift f`; the
+  text was taken whole). Memos are found by any of their text, the line
+  found shown (it was the title and the first line). The editor's Tabs
+  menu has a search of its own: it was the Memos window's, and an empty
+  editor cleared that at every frame. The serial log says why a query
+  can't be read.
 
 ## 0.17.2
 

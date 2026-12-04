@@ -643,7 +643,7 @@ impl App {
             Cmd::FocusUp => self.focus_dir(0.0, -1.0),
             Cmd::FocusDown => self.focus_dir(0.0, 1.0),
             Cmd::Resize(side_by_side, forward) => self.resize_pane(side_by_side, if forward { 0.05 } else { -0.05 }),
-            Cmd::Help | Cmd::Features => self.win.help = Some(HelpState { features: c == Cmd::Features, query: String::new() }),
+            Cmd::Help | Cmd::Features => self.win.help = Some(HelpState { features: c == Cmd::Features, ..Default::default() }),
             Cmd::Memos => {
                 let dir = self.memo_dir();
                 let _ = std::fs::create_dir_all(&dir);

@@ -31,12 +31,23 @@ impl App {
                 ui.label(RichText::new(sample).font(theme::term_font(size)).color(theme::text()));
             });
             ui.label(RichText::new(format!("now: {}", theme::font_label(&current))).size(11.5).color(theme::text_faint()));
-            crate::widgets::field(ui, TextEdit::singleline(&mut m.query).hint_text("filter fonts…").desired_width(f32::INFINITY));
+            // Given the keys on opening; Up/Down through the fonts shown,
+            // Enter takes one (marked: the one chosen so, else the one in use).
+            let keys = crate::widgets::list_field(ui, &mut m.query, "filter fonts\u{2026}", f32::INFINITY, ui.id().with("fonts-q"), true, &mut m.sel, usize::MAX);
+            let keyed = keys.response.has_focus();
             let tf = find::TextFilter::new(&m.query);
             let shown = |name: &str| tf.hit(name);
+            // (Counted as drawn, read after: a Cell.)
+            let n = std::cell::Cell::new(0);
             let row = |ui: &mut Ui, name: &str, spec: &str, chosen: &mut Option<String>| {
                 let sel = spec == current;
-                if ui.selectable_label(sel, RichText::new(name).size(13.0)).on_hover_text(spec).clicked() && !sel {
+                let picked = keyed && n.get() == m.sel;
+                n.set(n.get() + 1);
+                let r = ui.selectable_label(if keyed { picked } else { sel }, RichText::new(name).size(13.0)).on_hover_text(spec);
+                if picked && keys.moved {
+                    r.scroll_to_me(None);
+                }
+                if (r.clicked() || (picked && keys.enter)) && !sel {
                     *chosen = Some(spec.to_string());
                 }
             };
@@ -65,7 +76,11 @@ impl App {
                         row(ui, name, path, &mut chosen);
                     }
                 }
+                if n.get() == 0 {
+                    crate::widgets::none_found(ui, "no font matches");
+                }
             });
+            m.sel = m.sel.min(n.get().saturating_sub(1));
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("Open fonts folder").on_hover_text(fonts_dir.display().to_string()).clicked() {

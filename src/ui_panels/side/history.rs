@@ -46,8 +46,7 @@ impl App {
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 130.0).max(80.0);
             // (The rows are counted below: the choice is fitted to them there.)
-            let edit = TextEdit::singleline(&mut self.win.records_query).hint_text("search commands…").desired_width(w);
-            keys = Some(crate::widgets::list_field(ui, edit, q_id, false, &mut self.win.records_sel, usize::MAX));
+            keys = Some(crate::widgets::list_field(ui, &mut self.win.records_query, "search commands…", w, q_id, false, &mut self.win.records_sel, usize::MAX));
             egui::ComboBox::from_id_salt("history-mode")
                 .width(58.0)
                 .selected_text(RichText::new(mode.label()).size(12.0))

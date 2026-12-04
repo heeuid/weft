@@ -3894,6 +3894,89 @@ fn the_tabs_list_shows_each_kind_and_goes_to_a_tab() {
     h.app.win.memo_query.clear();
 }
 
+/// Every search field over a list takes the keys as VS Code's quick open:
+/// given the keyboard when its window or menu opens (what was typed before
+/// selected, to type over), Up/Down choose, Enter takes, and a line says
+/// when nothing matches. Help runs the command chosen; Keyboard shortcuts
+/// finds "ctrl shift f" (words, any order: it took the text whole) and
+/// Enter waits for a key for the one chosen; Memos finds a word in a
+/// memo's text (it was its first two lines) and shows that line; the
+/// editor's Tabs menu has a search of its own (it was the Memos window's,
+/// and an empty editor cleared it at every frame); Fonts and the palette
+/// say when nothing matches.
+#[test]
+fn list_fields_take_the_keys() {
+    let mut h = Harness::new(json!({}));
+    let focused = |h: &Harness, name: &str| h.ctx.memory(|m| m.has_focus(h.app.win.id(name)));
+    // Help.
+    h.command("help");
+    h.frames(2);
+    assert!(focused(&h, "help-q"), "Help's search has the keyboard");
+    h.type_text("qqqzzz");
+    h.frames(1);
+    assert!(h.shows("nothing in Help matches"));
+    h.key(Key::A, Modifiers::COMMAND);
+    h.type_text("privacy records");
+    h.frames(1);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert!(h.app.model.records_window.is_some() && h.app.win.help.is_none(), "Enter ran the command chosen");
+    h.app.model.records_window = None;
+    // Keyboard shortcuts: words.
+    h.command("keys");
+    h.frames(2);
+    assert!(focused(&h, "keys-q"));
+    h.type_text("ctrl shift f");
+    h.frames(1);
+    assert!(h.shows("Find in scrollback"), "words, any order");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(1);
+    assert!(h.app.win.keys_window.as_ref().is_some_and(|w| w.capture.is_some()), "Enter: waits for a key for the one chosen");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.app.win.keys_window = Some(crate::app::KeysWindow { query: "qqqzzz".into(), ..Default::default() });
+    h.frames(2);
+    assert!(h.shows("no command matches"));
+    h.app.win.keys_window = None;
+    // Memos: found in the text.
+    let dir = h.app.memo_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(std::path::Path::new(&dir).join("a.md"), "# Groceries\n\nmilk\nbread\nthe needle line\n").unwrap();
+    std::fs::write(std::path::Path::new(&dir).join("b.md"), "# Plans\n\nnothing\n").unwrap();
+    h.app.model.memo_cache = None;
+    h.command("open_memo");
+    h.frames(2);
+    assert!(focused(&h, "memo-q"));
+    h.type_text("needle");
+    h.frames(1);
+    assert!(h.has("Groceries") && !h.has("Plans") && h.shows("the needle line"), "found in its text, that line shown");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert!(!h.app.win.memo_picker && h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path.ends_with("a.md")), "Enter opened it");
+    // The editor's Tabs menu: its own search; Down to the memo.
+    h.app.win.editor.visible = true;
+    h.frames(2);
+    h.click(h.at("Tabs 1"));
+    h.frames(2);
+    assert!(focused(&h, "tabs-q"), "the menu's search has the keyboard");
+    h.type_text("plans");
+    h.frames(1);
+    assert_eq!(h.app.win.memo_query, "needle", "the Memos window's search is its own");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert!(h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path.ends_with("b.md")), "Enter opened the memo found");
+    // Fonts and the palette: said when nothing matches.
+    h.command("fonts");
+    h.frames(2);
+    h.type_text("qqqzzz");
+    h.frames(1);
+    assert!(h.shows("no font matches"));
+    h.app.win.font_menu = None;
+    h.command("palette");
+    h.type_text("qqqzzz");
+    h.frames(1);
+    assert!(h.shows("no command matches"));
+}
+
 /// The theme menu picks a theme (and marks it), follows the system, and
 /// closes on its ×, on Esc and on a click elsewhere.
 #[test]
@@ -5029,7 +5112,7 @@ fn enter_in_the_password_dialog_connects() {
 #[test]
 fn the_help_switches_between_korean_and_english() {
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": false}));
-    h.app.win.help = Some(crate::app::HelpState { features: true, query: String::new() });
+    h.app.win.help = Some(crate::app::HelpState { features: true, ..Default::default() });
     h.frames(3);
     h.click_text("English");
     h.frames(3);
@@ -5149,6 +5232,14 @@ fn the_tab_count_lists_every_tab() {
     h.frames(1);
     h.key(Key::Enter, Modifiers::NONE);
     assert!(h.wait_for(5.0, |h| h.app.win.active_tab == 0), "Enter: the first shown");
+    // Down and Up choose, Enter takes the one chosen.
+    open(&mut h);
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    h.key(Key::ArrowUp, Modifiers::NONE);
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.wait_for(5.0, |h| h.app.win.active_tab == 2), "the third, chosen by keys");
     // × closes a tab, the list stays open. (The last row: after the search
     // above showed none, the list was left that short, the rows below cut
     // off.)
@@ -7204,6 +7295,20 @@ fn the_history_finds_and_shows_commits() {
     h.click(tick);
     assert!(h.wait_for(15.0, |h| h.shows("on the side") && !h.shows("the needle commit")), "the side branch alone");
     assert!(h.has("Branches: side"));
+    // By keys: opened, its search has them; nothing found is said; Enter
+    // unticks the one found.
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(1);
+    h.click(h.at("Branches: side"));
+    h.frames(2);
+    h.type_text("zzz");
+    h.frames(1);
+    assert!(h.shows("no branch or tag matches"));
+    h.key(Key::A, Modifiers::COMMAND);
+    h.type_text("side");
+    h.frames(1);
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.wait_for(15.0, |h| h.has("Branches: current") && h.shows("the needle commit")), "unticked by Enter");
     // And back to the one checked out.
     h.click(h.at("the one checked out"));
     h.key(Key::Escape, Modifiers::NONE);
@@ -7382,6 +7487,11 @@ fn the_serial_log_viewer_follows_a_growing_log() {
     // (It looks again at most a 0.7 s later.)
     assert!(h.wait_for(5.0, |h| h.shows("half a line ended") && h.shows("another line")), "the rest came, found by the search");
     assert!(!h.shows("boot one") && h.shows("2 of 3 lines"), "the search still applies: {:?}", h.texts.iter().map(|t| &t.0).filter(|t| t.contains("lines")).collect::<Vec<_>>());
+    // A regex that can't be read: why, said.
+    h.app.model.settings.search.serial_mode = crate::editfind::MatchMode::Regex;
+    h.type_text("(");
+    h.frames(2);
+    assert!(h.shows("the query can't be read: "), "the reason said");
 }
 
 /// A remote port open in a tab, opened again at another speed: a tab of

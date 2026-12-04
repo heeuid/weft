@@ -103,15 +103,14 @@ impl App {
     }
 
     /// Every terminal tab in a list, a box to narrow it (by its title:
-    /// host and folder): a click switches to one, its × closes it, Enter picks the
-    /// first shown. (tab, None) to switch, (tab, Some(how)) to close.
-    pub(in crate::ui_panels) fn tab_list(&self, ui: &mut Ui, opened: bool, query: &mut String) -> Option<(usize, Option<CloseWhich>)> {
+    /// host and folder), given the keys when it opens: a click switches to
+    /// one, its × closes it, Up/Down choose one and Enter switches to it.
+    /// (tab, None) to switch, (tab, Some(how)) to close.
+    pub(in crate::ui_panels) fn tab_list(&self, ui: &mut Ui, query: &mut String, sel: &mut usize) -> Option<(usize, Option<CloseWhich>)> {
         let mut out = None;
         ui.set_width(340.0);
-        let edit = crate::widgets::field(ui, TextEdit::singleline(query).hint_text("search tabs\u{2026}").desired_width(f32::INFINITY));
-        if opened {
-            edit.request_focus();
-        }
+        let keys = crate::widgets::list_field(ui, query, "search tabs\u{2026}", f32::INFINITY, self.win.id("tab-list-q"), true, sel, usize::MAX);
+        let keyed = keys.response.has_focus();
         let tf = find::TextFilter::new(query);
         let n = self.win.tabs.len();
         let rows: Vec<(usize, String, String, bool, usize)> = self
@@ -126,9 +125,9 @@ impl App {
             })
             .filter(|(_, title, _, _, _)| tf.hit(title))
             .collect();
-        // (A one-line box lets go of the keys on Enter: lost_focus then.)
-        if (edit.has_focus() || edit.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter)) {
-            if let Some(r) = rows.first() {
+        *sel = (*sel).min(rows.len().saturating_sub(1));
+        if keys.enter {
+            if let Some(r) = rows.get(*sel) {
                 out = Some((r.0, None));
             }
         }
@@ -142,9 +141,13 @@ impl App {
         let row_h = 24.0 + ui.spacing().item_spacing.y;
         let tall = (rows.len() as f32 * row_h).min(420.0);
         ScrollArea::vertical().max_height(420.0).min_scrolled_height(tall).show(ui, |ui| {
-            for (ti, title, host, running, panes) in &rows {
-                let active = *ti == self.win.active_tab;
+            for (k, (ti, title, host, running, panes)) in rows.iter().enumerate() {
+                // Marked: the row chosen by keys, else the tab shown.
+                let active = if keyed { k == *sel } else { *ti == self.win.active_tab };
                 let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+                if keyed && k == *sel && keys.moved {
+                    ui.scroll_to_rect(row, None);
+                }
                 let cr = egui::Rect::from_center_size(pos2(row.right() - 12.0, row.center().y), vec2(18.0, 18.0));
                 let cresp = ui.interact(cr, Id::new(("tab-list-close", *ti)), Sense::click());
                 if active {
@@ -577,8 +580,10 @@ impl App {
                 self.win.tabbar.list_query.clear();
             }
             let mut query = std::mem::take(&mut self.win.tabbar.list_query);
-            let picked = egui::popup_below_widget(ui, list, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| self.tab_list(ui, !open, &mut query));
+            let mut sel = self.win.tabbar.list_sel;
+            let picked = egui::popup_below_widget(ui, list, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| self.tab_list(ui, &mut query, &mut sel));
             self.win.tabbar.list_query = query;
+            self.win.tabbar.list_sel = sel;
             if let Some((ti, which)) = picked.flatten() {
                 match which {
                     None => {
@@ -654,7 +659,7 @@ impl App {
             return;
         }
         if ui.add(egui::Button::new(RichText::new("?").size(13.0).color(theme::text_dim())).frame(false)).on_hover_text("help (F1)").clicked() {
-            self.win.help = if self.win.help.is_some() { None } else { Some(HelpState { features: false, query: String::new() }) };
+            self.win.help = if self.win.help.is_some() { None } else { Some(HelpState::default()) };
         }
         if !fits(ui, 24.0) {
             ui.separator();

@@ -12,6 +12,9 @@ impl App {
         let mut run: Option<Cmd> = None;
         let ko = crate::help::korean(&self.model.settings.help_language);
         let mut lang: Option<&str> = None;
+        let q_id = self.win.id("help-q");
+        let mut keys = None;
+        let mut rows = 0;
         crate::widgets::dialog(ctx, "Help", vec2(600.0, 620.0)).open(&mut open).resizable(true).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.selectable_label(!h.features, "Commands and keys").clicked() {
@@ -28,8 +31,13 @@ impl App {
                         lang = Some(code);
                     }
                 }
-                crate::widgets::field(ui, TextEdit::singleline(&mut h.query).hint_text("search help…").desired_width(f32::INFINITY));
+                // Given the keys on opening; Up/Down choose a command, Enter
+                // runs it, as the palette (Features: text to read, no rows).
+                let len = if h.features { 0 } else { usize::MAX };
+                keys = Some(crate::widgets::list_field(ui, &mut h.query, "search help\u{2026}", f32::INFINITY, q_id, true, &mut h.sel, len));
             });
+            let keys = keys.take().expect("drawn");
+            let keyed = keys.response.has_focus();
             // Which weft this is (also `weft --version`, and the palette's
             // About), and the test screens to look at with one's own eyes.
             ui.horizontal(|ui| {
@@ -44,12 +52,17 @@ impl App {
             let hit = |texts: &[&str]| q.is_empty() || texts.iter().any(|t| tf.hit(t));
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if h.features {
+                    let mut any = false;
                     for (title, text) in crate::help::features(ko) {
                         if hit(&[title, text]) {
+                            any = true;
                             egui::CollapsingHeader::new(RichText::new(*title).strong()).default_open(true).show(ui, |ui| {
                                 ui.label(*text);
                             });
                         }
+                    }
+                    if !any {
+                        crate::widgets::none_found(ui, "nothing in Help matches");
                     }
                     return;
                 }
@@ -60,14 +73,22 @@ impl App {
                     }
                     ui.add_space(4.0);
                     ui.label(RichText::new(g).strong().color(theme::text_dim()));
-                    for ((cmd, _, label, _), keys) in items {
-                        let r = ui.add(egui::Button::new(*label).shortcut_text(keys.as_str()).frame(false).min_size(vec2(ui.available_width(), 0.0)));
-                        if r.on_hover_text("click to run").clicked() {
+                    for ((cmd, _, label, _), shortcut) in items {
+                        let chosen = keyed && rows == h.sel;
+                        let r = ui.add(egui::Button::new(*label).shortcut_text(shortcut.as_str()).frame(false).selected(chosen).min_size(vec2(ui.available_width(), 0.0)));
+                        if chosen && keys.moved {
+                            r.scroll_to_me(None);
+                        }
+                        if r.on_hover_text("click to run").clicked() || (chosen && keys.enter) {
                             run = Some(*cmd);
                         }
+                        rows += 1;
                     }
                 }
                 let keys: Vec<_> = crate::help::keys(ko).iter().filter(|k| hit(&[k.0, k.1])).collect();
+                if rows == 0 && keys.is_empty() {
+                    crate::widgets::none_found(ui, "nothing in Help matches");
+                }
                 if !keys.is_empty() {
                     ui.add_space(4.0);
                     ui.label(RichText::new("Keys and mouse").strong().color(theme::text_dim()));
@@ -85,6 +106,7 @@ impl App {
                 }
             });
         });
+        h.sel = h.sel.min(rows.saturating_sub(1));
         if let Some(code) = lang {
             self.model.settings.help_language = code.into();
             self.save_settings();

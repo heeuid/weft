@@ -19,8 +19,9 @@ use std::collections::HashMap;
 /// memory (that is every window's; docs/architecture.md 0.6).
 #[derive(Default)]
 pub struct TabBar {
-    /// The tab list's search box.
+    /// The tab list's search box, and the row chosen by Up and Down.
     pub list_query: String,
+    pub list_sel: usize,
     /// Tabs out of sight on the left and the right (overflowing).
     pub hidden: (usize, usize),
     /// A tab to scroll into sight.
@@ -119,7 +120,12 @@ pub struct WindowView {
     /// The keyboard shortcuts window, while open.
     pub keys_window: Option<KeysWindow>,
     /// Search in the memo list.
+    /// The Memos window's search, and its chosen row.
     pub memo_query: String,
+    pub memo_sel: usize,
+    /// The editor's Tabs menu's own (it was the Memos window's).
+    pub tabs_query: String,
+    pub tabs_sel: usize,
     /// The "Open memo…" window is open.
     pub memo_picker: bool,
     pub records_query: String,
@@ -214,6 +220,9 @@ impl WindowView {
             help: None,
             keys_window: None,
             memo_query: String::new(),
+            memo_sel: 0,
+            tabs_query: String::new(),
+            tabs_sel: 0,
             memo_picker: false,
             records_query: String::new(),
             records_sel: 0,

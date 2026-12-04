@@ -1886,6 +1886,8 @@ pub struct FontMenu {
     pub path: String,
     /// (name, path, in data/fonts) for each font file found.
     pub files: Vec<(String, String, bool)>,
+    /// The font chosen by Up and Down (Enter takes it).
+    pub sel: usize,
 }
 
 /// The keyboard shortcuts window: the search, and the command (by id)
@@ -1896,8 +1898,8 @@ pub struct KeysWindow {
     pub capture: Option<&'static str>,
     /// Why the key pressed was not taken (it types).
     pub note: Option<String>,
-    /// The search field has been given the keyboard (on opening).
-    pub searched: bool,
+    /// The command chosen by Up and Down (Enter: + for it).
+    pub sel: usize,
     /// Show only the commands whose keys were changed / that share a key.
     pub changed_only: bool,
     pub clashes_only: bool,
@@ -1950,6 +1952,8 @@ pub struct MemoInfo {
     pub preview: String,
     /// Last change, unix seconds.
     pub modified: f64,
+    /// All of it: a memo is found by any of its text.
+    pub text: String,
 }
 
 /// What was clicked in the memo list.
@@ -1982,7 +1986,7 @@ pub fn read_memos(dir: &str) -> Vec<MemoInfo> {
                     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
                     let title = memo_title(lines.next().unwrap_or(""));
                     let preview: String = lines.next().unwrap_or("").chars().take(80).collect();
-                    Some(MemoInfo { path, title, preview, modified })
+                    Some(MemoInfo { path, title, preview, modified, text })
                 })
                 .collect()
         })
@@ -1992,9 +1996,12 @@ pub fn read_memos(dir: &str) -> Vec<MemoInfo> {
 }
 
 /// The help window: which tab, and the search.
+#[derive(Default)]
 pub struct HelpState {
     pub features: bool,
     pub query: String,
+    /// The command chosen by Up and Down (Enter runs it).
+    pub sel: usize,
 }
 
 #[derive(Default)]
@@ -3477,7 +3484,7 @@ impl App {
     pub fn open_font_menu(&mut self) {
         let _ = std::fs::create_dir_all(self.fonts_dir());
         let files = crate::theme::font_files(&self.fonts_dir());
-        self.win.font_menu = Some(FontMenu { icons: false, query: String::new(), path: String::new(), files });
+        self.win.font_menu = Some(FontMenu { icons: false, query: String::new(), path: String::new(), files, sel: 0 });
     }
 
     /// Choose a font for the terminal (or for icons): applied and saved now.

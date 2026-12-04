@@ -491,27 +491,43 @@ fn fuzzy(pattern: &Pattern, s: &str) -> Option<(i64, Vec<usize>)> {
     Some((score as i64, at.into_iter().map(|i| i as usize).collect()))
 }
 
-/// A list's own filter field (help, keys, memos, processes, fonts, the
-/// terminal's find): the text mode, made once for the list.
-pub struct TextFilter(Option<Matcher>);
+/// A list's own filter field (help, keys, memos, processes, fonts, tabs,
+/// branches; the terminal's find as one phrase): the text mode, made once
+/// for the list.
+pub struct TextFilter(Vec<Matcher>);
 
 impl TextFilter {
-    /// Any case unless `case`; nothing typed lets everything through.
+    /// Each word typed found somewhere, in any order and any case, as VS
+    /// Code's keybinding and settings search (ctrl shift f finds
+    /// Ctrl+Shift+F, "split down" Split down); nothing typed lets
+    /// everything through.
     pub fn new(query: &str) -> TextFilter {
-        Self::with_case(query, false)
+        TextFilter(query.split_whitespace().filter_map(|w| Matcher::build(MatchMode::Text, w, Target::Line, Some(false)).ok()).collect())
     }
 
+    /// The text as one phrase, spaces and all (the terminal's find); any
+    /// case unless `case`.
     pub fn with_case(query: &str, case: bool) -> TextFilter {
-        TextFilter(if query.is_empty() { None } else { Matcher::build(MatchMode::Text, query, Target::Line, Some(case)).ok() })
+        TextFilter(if query.is_empty() { Vec::new() } else { Matcher::build(MatchMode::Text, query, Target::Line, Some(case)).into_iter().collect() })
     }
 
     pub fn hit(&self, s: &str) -> bool {
-        self.0.as_ref().is_none_or(|m| m.matches(s).is_some())
+        self.0.iter().all(|m| m.matches(s).is_some())
     }
 
-    /// Byte ranges of each place in `s` (none when nothing is typed).
+    /// Byte ranges of each place in `s`, in order and joined where they
+    /// touch (none when nothing is typed).
     pub fn find_in(&self, s: &str) -> Vec<(usize, usize)> {
-        self.0.as_ref().map(|m| m.find_in(s)).unwrap_or_default()
+        let mut all: Vec<(usize, usize)> = self.0.iter().flat_map(|m| m.find_in(s)).collect();
+        all.sort();
+        let mut out: Vec<(usize, usize)> = Vec::with_capacity(all.len());
+        for (a, b) in all {
+            match out.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => out.push((a, b)),
+            }
+        }
+        out
     }
 }
 
@@ -662,6 +678,20 @@ mod tests {
         assert!(Matcher::build(MatchMode::Glob, "   ", Target::Line, None).is_err());
         assert!(Matcher::build(MatchMode::Glob, "*.rs", Target::Line, None).unwrap().exact_on_grep());
         assert!(!Matcher::build(MatchMode::Glob, "main", Target::Line, None).unwrap().exact_on_grep());
+    }
+
+    /// A list's filter takes words, each anywhere (Ctrl+Shift+F for
+    /// "ctrl shift f"), its marks joined; the terminal's takes a phrase.
+    #[test]
+    fn a_list_filter_takes_words() {
+        let f = TextFilter::new("ctrl shift f");
+        assert!(f.hit("Find in scrollback  Ctrl+Shift+F") && !f.hit("Ctrl+F"));
+        assert!(TextFilter::new("  ").hit("anything"), "nothing typed: everything");
+        let s = "Split down";
+        let marks = |q: &str| TextFilter::new(q).find_in(s).into_iter().map(|(a, b)| &s[a..b]).collect::<Vec<_>>();
+        assert_eq!(marks("down split"), ["Split", "down"]);
+        assert_eq!(marks("spl plit"), ["Split"], "joined where they touch");
+        assert!(!TextFilter::with_case("split down", false).hit("down split"), "a phrase, in order");
     }
 
     #[test]

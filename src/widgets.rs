@@ -29,11 +29,14 @@ pub struct ListField {
 
 /// A search field over a list (History, help, memos, tabs, fonts,
 /// branches): focused when it appears if `on_appear` (a window or menu
-/// just opened) or when asked (`focus_later`); while it has the keyboard
-/// Up and Down, Page Up and Page Down move the chosen row `sel` and Enter
-/// takes it, the field keeping the keyboard, as VS Code's quick open and
-/// the palette; what is typed starts the choice again at the first row.
-pub fn list_field(ui: &mut Ui, edit: egui::TextEdit<'_>, id: Id, on_appear: bool, sel: &mut usize, len: usize) -> ListField {
+/// just opened) or when asked (`focus_later`), what is in it selected to
+/// type over; while it has the keyboard Up and Down, Page Up and Page Down
+/// move the chosen row `sel` and Enter takes it, the field keeping the
+/// keyboard, as VS Code's quick open and the palette; what is typed
+/// starts the choice again at the first row. `len`: the rows (usize::MAX
+/// when counted after the field: `sel` fitted to them then).
+#[allow(clippy::too_many_arguments)]
+pub fn list_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32, id: Id, on_appear: bool, sel: &mut usize, len: usize) -> ListField {
     let ctx = ui.ctx().clone();
     let pass = ctx.cumulative_pass_nr();
     let last: Option<u64> = ctx.data(|d| d.get_temp(id.with("last")));
@@ -62,9 +65,9 @@ pub fn list_field(ui: &mut Ui, edit: egui::TextEdit<'_>, id: Id, on_appear: bool
         }
         enter = key(egui::Key::Enter);
     }
-    let response = field(ui, edit.id(id));
+    let response = field(ui, egui::TextEdit::singleline(text).id(id).hint_text(hint).desired_width(width));
     if appeared || asked {
-        response.request_focus();
+        focus_all(ui, &response, text.chars().count());
     }
     if response.changed() {
         *sel = 0;
@@ -98,6 +101,12 @@ pub fn rows_in_view(ui: &Ui, area: egui::ScrollArea, salt: &str, row: f32, view:
     } else {
         area
     }
+}
+
+/// What a list says when nothing in it matches what is typed.
+pub fn none_found(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(text).size(12.0).color(theme::text_faint()));
 }
 
 /// The chosen row's background (the hovered one's is lighter).
@@ -608,10 +617,9 @@ pub fn ui_widget(
 /// typed replaces it (Ctrl+F again, as editors and browsers do).
 pub fn focus_all(ui: &egui::Ui, q: &egui::Response, chars: usize) {
     q.request_focus();
-    if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), q.id) {
-        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(chars))));
-        st.store(ui.ctx(), q.id);
-    }
+    let mut st = egui::TextEdit::load_state(ui.ctx(), q.id).unwrap_or_default();
+    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(chars))));
+    st.store(ui.ctx(), q.id);
 }
 
 #[cfg(test)]

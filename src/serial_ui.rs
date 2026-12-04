@@ -442,7 +442,8 @@ pub struct SerialLogView {
     /// The lines shown, and what they were worked out for.
     hits: Vec<usize>,
     hits_key: Option<(String, MatchMode, bool, Show, bool)>,
-    bad_query: bool,
+    /// Why the query can't be read (a regex's or a glob's error).
+    bad_query: Option<String>,
 }
 
 impl SerialLogView {
@@ -472,7 +473,7 @@ impl SerialLogView {
             ended: 0,
             hits: Vec::new(),
             hits_key: None,
-            bad_query: false,
+            bad_query: None,
         };
         v.read();
         v
@@ -564,8 +565,9 @@ impl SerialLogView {
             return;
         }
         // Matched as everywhere (crate::find): a line at a time.
-        let m = if self.query.is_empty() { None } else { crate::find::Matcher::build(mode, &self.query, crate::find::Target::Line, Some(case)).ok() };
-        self.bad_query = !self.query.is_empty() && m.is_none();
+        let built = if self.query.is_empty() { None } else { Some(crate::find::Matcher::build(mode, &self.query, crate::find::Target::Line, Some(case))) };
+        self.bad_query = built.as_ref().and_then(|b| b.as_ref().err().cloned());
+        let m = built.and_then(Result::ok);
         let hit = |l: &Line| show.shows(l.d) && m.as_ref().is_none_or(|m| m.matches(&l.text).is_some());
         match (self.hits_key.as_ref() == Some(&key), from) {
             (true, None) => {}
@@ -670,8 +672,12 @@ impl App {
             let (raw, mode, case, show, times) = (modes.serial_raw, modes.serial_mode, modes.serial_case, modes.serial_show, modes.serial_times);
             v.update(raw, mode, case, show);
             ui.horizontal(|ui| {
-                let note = if v.bad_query { "the query can't be read".to_string() } else { format!("{} of {} lines", v.hits.len(), v.lines.len()) };
-                ui.label(RichText::new(note).size(11.0).color(if v.bad_query { theme::error() } else { theme::text_faint() }));
+                // (The reason said, as in the Search tab: it was "can't be read".)
+                let note = match &v.bad_query {
+                    Some(e) => format!("the query can't be read: {e}"),
+                    None => format!("{} of {} lines", v.hits.len(), v.lines.len()),
+                };
+                ui.label(RichText::new(note).size(11.0).color(if v.bad_query.is_some() { theme::error() } else { theme::text_faint() }));
                 if !self.model.settings.records.serial_log.on {
                     ui.label(RichText::new("· serial logs are off (Privacy…)").size(11.0).color(theme::warn()));
                 }

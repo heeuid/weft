@@ -652,8 +652,9 @@ impl App {
             if !self.memos().is_empty() {
                 ui.add_space(14.0);
                 ui.label(RichText::new("Recent memos").size(12.0).color(theme::text_dim()));
-                self.win.memo_query.clear();
-                if let Some(p) = self.memo_rows(ui, 6, false) {
+                // (Not narrowed by a search typed elsewhere: this cleared
+                // the Memos window's at every frame.)
+                if let (Some(p), _) = self.memo_rows(ui, 6, "", None, false, false) {
                     self.apply_memo_pick(p);
                 }
             }
@@ -674,10 +675,18 @@ impl App {
         // shows so many (as VS Code's Open Editors, JetBrains' tab list).
         let tabs: Vec<(TabKind, usize, String, String)> = self.win.editor.tabs.iter().enumerate().map(|(i, t)| (t, &self.model.docs[t.doc], i)).map(|(t, f, i)| (TabKind::of(t, f, &memo_dir), i, tab_name(t, f, &memo_dir), tab_tip(t, f))).collect();
         let (mut pick, mut go, mut shut) = (None, None, None);
+        let q_id = self.win.id("tabs-q");
         ui.menu_button(RichText::new(format!("Tabs {}", tabs.len())).size(12.0).color(theme::text_dim()), |ui| {
             ui.set_width(360.0);
-            crate::widgets::field(ui, TextEdit::singleline(&mut self.win.memo_query).hint_text("search tabs and memos\u{2026}").desired_width(f32::INFINITY));
-            let tf = find::TextFilter::new(&self.win.memo_query);
+            // Its own search (it was the Memos window's), given the keys on
+            // opening; Up/Down through the tabs, then the memos; Enter.
+            let keys = crate::widgets::list_field(ui, &mut self.win.tabs_query, "search tabs and memos\u{2026}", f32::INFINITY, q_id, true, &mut self.win.tabs_sel, usize::MAX);
+            let keyed = keys.response.has_focus();
+            let sel = self.win.tabs_sel;
+            let query = self.win.tabs_query.clone();
+            let tf = find::TextFilter::new(&query);
+            let active = self.win.editor.active;
+            let mut n = 0;
             ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
                 for kind in [TabKind::File, TabKind::Git] {
                     let rows: Vec<_> = tabs.iter().filter(|t| t.0 == kind && (tf.hit(&t.2) || tf.hit(&t.3))).collect();
@@ -686,23 +695,33 @@ impl App {
                     }
                     ui.label(RichText::new(format!("{} \u{00b7} {}", kind.label(), rows.len())).size(11.5).color(theme::text_faint()));
                     for (k, i, name, tip) in rows {
+                        let chosen = keyed && n == sel;
                         ui.horizontal(|ui| {
                             let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                             icons::paint(ui.painter(), ir, k.icon(), theme::text_dim());
-                            let r = ui.selectable_label(*i == self.win.editor.active, RichText::new(weft_core::shown(name)).size(12.5)).on_hover_text(tip);
-                            if r.clicked() {
+                            // Marked: the row chosen by keys, else the tab shown.
+                            let r = ui.selectable_label(if keyed { chosen } else { *i == active }, RichText::new(weft_core::shown(name)).size(12.5)).on_hover_text(tip);
+                            if chosen && keys.moved {
+                                r.scroll_to_me(None);
+                            }
+                            if r.clicked() || (chosen && keys.enter) {
                                 go = Some(*i);
                             }
                             if icons::button(ui, Icon::Cross, "close").clicked() {
                                 shut = Some(*i);
                             }
                         });
+                        n += 1;
                     }
                     ui.add_space(4.0);
                 }
                 ui.label(RichText::new("Memos").size(11.5).color(theme::text_faint()));
-                pick = self.memo_rows(ui, usize::MAX, false);
+                let at = sel.checked_sub(n).filter(|_| keyed);
+                let (p, m) = self.memo_rows(ui, usize::MAX, &query, at, keys.moved, keys.enter);
+                pick = p;
+                n += m;
             });
+            self.win.tabs_sel = sel.min(n.saturating_sub(1));
             if pick.is_some() || go.is_some() {
                 ui.close_menu();
             }

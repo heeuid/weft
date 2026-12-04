@@ -61,14 +61,15 @@ impl App {
         let clashing = |keys: &[String], label: &str| keys.iter().any(|k| uses.get(k).is_some_and(|v| v.iter().any(|x| *x != label)));
         let changed_n = self.model.settings.keys.len();
         let clash_n = COMMANDS.iter().filter(|c| clashing(&self.keymap_labels(c.0), c.2)).count();
+        let q_id = self.win.id("keys-q");
+        let mut keys = None;
+        let mut rows_n = 0;
         crate::widgets::dialog(ctx, "Keyboard shortcuts", vec2(680.0, 600.0)).open(&mut open).resizable(true).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                let search = crate::widgets::field(ui, TextEdit::singleline(&mut w.query).hint_text("search commands or keys…").desired_width(ui.available_width() - 96.0));
-                // Opened: typing searches (as VS Code's keybindings).
-                if !w.searched {
-                    w.searched = true;
-                    search.request_focus();
-                }
+                // Opened: typing searches, Up/Down choose a command and
+                // Enter takes a key for it (as VS Code's keybindings).
+                let width = ui.available_width() - 96.0;
+                keys = Some(crate::widgets::list_field(ui, &mut w.query, "search commands or keys\u{2026}", width, q_id, true, &mut w.sel, usize::MAX));
                 if ui.add_enabled(changed_n > 0, egui::Button::new("Reset all")).on_hover_text("every command back to its default keys").clicked() {
                     reset_all = true;
                 }
@@ -84,6 +85,8 @@ impl App {
             });
             ui.add_space(2.0);
             ui.separator();
+            let keys = keys.take().expect("drawn");
+            let keyed = keys.response.has_focus();
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 let mut stripe = false;
                 for g in GROUPS {
@@ -102,14 +105,26 @@ impl App {
                     ui.add_space(2.0);
                     for (cmd, id, label, defaults) in rows {
                         stripe = !stripe;
+                        let chosen = keyed && rows_n == w.sel;
+                        rows_n += 1;
+                        if chosen && keys.enter {
+                            w.capture = Some(id);
+                            w.note = None;
+                            ui.memory_mut(|m| m.surrender_focus(q_id));
+                        }
                         let binds = self.bindings_of(id);
                         let custom = self.model.settings.keys.contains_key(*id);
                         let capturing = w.capture == Some(*id);
                         // One line per command: its name on the left; on the
                         // right its keys, the + to add one, and ↺ when changed.
                         let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+                        if chosen && keys.moved {
+                            ui.scroll_to_rect(row, None);
+                        }
                         let bg = if capturing {
                             theme::tint(theme::accent(), 40)
+                        } else if chosen {
+                            theme::tint(theme::accent(), 28)
                         } else if resp.hovered() {
                             theme::bg_hover()
                         } else if stripe {
@@ -197,10 +212,14 @@ impl App {
                         }
                     }
                 }
+                if rows_n == 0 {
+                    crate::widgets::none_found(ui, "no command matches");
+                }
                 ui.add_space(10.0);
                 ui.label(RichText::new(TERM_KEYS_ALWAYS).size(11.0).color(theme::text_faint()));
             });
         });
+        w.sel = w.sel.min(rows_n.saturating_sub(1));
         if reset_all {
             self.model.settings.keys.clear();
             self.rebuild_keys();

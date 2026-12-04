@@ -104,6 +104,9 @@ impl App {
                 if r.changed() || std::mem::take(&mut st.fresh) {
                     list = list.vertical_scroll_offset(0.0);
                 }
+                if items.is_empty() {
+                    crate::widgets::none_found(ui, "no command matches");
+                }
                 list.show(ui, |ui| {
                     for (i, (cmd, label, keys)) in items.iter().enumerate() {
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());

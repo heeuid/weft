@@ -48,6 +48,8 @@ pub struct History {
     /// their list.
     pub known: Vec<String>,
     pub ref_query: String,
+    /// The branch chosen there by Up and Down (Enter ticks it).
+    pub ref_sel: usize,
     /// What the list shows (its search and branches when it was asked for).
     shown: Option<(String, Find, bool, Vec<String>)>,
     asking: u64,
@@ -291,8 +293,12 @@ impl App {
                     h.refs.clear();
                 }
                 ui.separator();
-                crate::widgets::field(ui, TextEdit::singleline(&mut h.ref_query).hint_text("find a branch or tag\u{2026}").desired_width(f32::INFINITY));
+                // Given the keys on opening; Up/Down choose a branch, Enter
+                // ticks it (or unticks), the menu staying open.
+                let keys = crate::widgets::list_field(ui, &mut h.ref_query, "find a branch or tag\u{2026}", f32::INFINITY, ui.id().with("refs-q"), true, &mut h.ref_sel, usize::MAX);
+                let keyed = keys.response.has_focus();
                 let tf = crate::find::TextFilter::new(&h.ref_query);
+                let mut n = 0;
                 ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     if h.known.is_empty() {
                         ui.label(RichText::new("no branches yet").size(12.0).color(theme::text_faint()));
@@ -304,8 +310,20 @@ impl App {
                         }
                         ui.label(RichText::new(title).size(11.5).color(theme::text_faint()));
                         for r in names {
+                            let chosen = keyed && n == h.ref_sel;
+                            n += 1;
                             let mut on = h.refs.contains(&r);
-                            if ui.checkbox(&mut on, gitlog::ref_short(&r)).on_hover_text(&r).changed() {
+                            let resp = ui.checkbox(&mut on, gitlog::ref_short(&r)).on_hover_text(&r);
+                            if chosen {
+                                crate::widgets::row_fill(ui, resp.rect, true, false);
+                                if keys.moved {
+                                    resp.scroll_to_me(None);
+                                }
+                                if keys.enter {
+                                    on = !on;
+                                }
+                            }
+                            if resp.changed() || (chosen && keys.enter) {
                                 if on {
                                     h.refs.push(r.clone());
                                 } else {
@@ -315,7 +333,11 @@ impl App {
                             }
                         }
                     }
+                    if n == 0 && !h.known.is_empty() {
+                        crate::widgets::none_found(ui, "no branch or tag matches");
+                    }
                 });
+                h.ref_sel = h.ref_sel.min(n.saturating_sub(1));
             })
             .response
             .on_hover_text("which branches' commits the log shows: the one checked out, all, or those you tick");
