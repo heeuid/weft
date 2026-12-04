@@ -19,11 +19,13 @@ Added
 - **Text fields have a right-click menu**: Cut, Copy, Paste, Select all
   (Paste and Select all in a password field). They had none, so nothing
   could be pasted with the mouse.
-- **A path in the Files filter is gone to.** `/home/me/src`, `~/x`,
-  `C:\Users\me`, or `../x` and `./x` from the folder shown, typed or
-  pasted there shows that folder (Enter or a
-  click), or opens that file; one not there is said so. It was looked
-  for among the names under the folder, and nothing was found.
+- **A path can be typed in the Files filter.** `/home/me/src/`, `~/x`,
+  `C:\Users\me`, or `./x` and `../x` from the folder shown, is matched
+  with each file's full path, so what is under it shows and narrows as
+  it is typed (as VS Code's Quick Open). Only the part under the folder
+  was matched, and a full path found nothing. A path outside the folder
+  shown is offered as one row: Enter or a click shows that folder or
+  opens that file.
 - **The hover can be read.** What the server says of a word stays where
   it came when the pointer moves onto it, scrolls when long (it was cut
   at 40 lines), and its text can be selected and copied; it goes a moment

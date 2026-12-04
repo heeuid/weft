@@ -834,10 +834,13 @@ fn files_search_follows_hidden_files() {
     assert!(h.wait_for(20.0, |h| !h.shows("worktree-build") && h.shows("worktree-notes.txt")), "not shown: not found");
 }
 
-/// A path typed (or pasted) in the Files filter is gone to: a folder
-/// shown, a file opened; one not there said so. Not looked for among the
-/// names under the folder (nothing was found). And a text field's right
-/// click has Paste (it had no menu), the clipboard's text put in.
+/// A path typed (or pasted) in the Files filter is matched with each
+/// file's full path, narrowing as it is typed, as VS Code's Quick Open
+/// (only the part under the folder was matched: a full path found
+/// nothing); `~`, `./`, `../` made full; one outside the folder shown
+/// (in none of its names) gone to or opened when it is there. And a text
+/// field's right click has Paste (it had no menu), the clipboard's text
+/// put in.
 #[test]
 fn a_path_typed_in_files_is_gone_to() {
     let mut h = Harness::new(json!({"sidebar": true, "follow_cwd": false}));
@@ -851,33 +854,42 @@ fn a_path_typed_in_files_is_gone_to() {
     h.click_text("Paste");
     assert!(h.window_log.contains(&egui::ViewportCommand::RequestPaste), "the clipboard asked of the window");
     // (The window gives the field what is on the clipboard.)
-    let typed = format!("{}/", sub.display());
+    let typed = format!("{}/", root.display());
     h.frame(vec![egui::Event::Paste(typed.clone())]);
     h.frames(1);
     assert_eq!(h.app.win.side.filter, typed, "pasted in the field");
-    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: show this folder")), "a folder");
-    h.click_text("show this folder");
+    use crate::editfind::MatchMode;
+    for mode in [MatchMode::Fuzzy, MatchMode::Text] {
+        h.app.model.settings.find_mode = mode;
+        h.app.win.side.filter = typed.clone();
+        assert!(h.wait_for(20.0, |h| h.shows("inner.txt") && h.shows("seen.txt")), "{mode:?}: everything under the folder typed");
+        // Typed on, a letter at a time: fewer.
+        h.app.win.side.filter = format!("{typed}su");
+        assert!(h.wait_for(20.0, |h| h.shows("inner.txt") && !h.shows("seen.txt")), "{mode:?}: narrowed as it is typed");
+        h.app.win.side.filter = "./sub/".into();
+        assert!(h.wait_for(20.0, |h| h.shows("inner.txt") && !h.shows("seen.txt")), "{mode:?}: ./ from the folder shown");
+    }
+    // Outside the folder shown: gone to, opened; not there, nothing said.
     let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
-    assert_eq!(h.app.win.side.root.as_ref().map(|r| norm(&r.1)), Some(norm(&typed)), "shown in Files");
+    let sub_s = sub.display().to_string();
+    h.app.set_root("local", &sub_s.replace('\\', "/"));
+    h.app.win.side.filter = "../".into();
+    assert!(h.wait_for(20.0, |h| h.shows("outside this folder \u{00b7} click or Enter: show it")), "..: the folder above");
+    h.click_text("show it");
+    assert_eq!(h.app.win.side.root.as_ref().map(|r| norm(&r.1)), Some(norm(&root.display().to_string())), "shown in Files, no .. in it");
     assert!(h.app.win.side.filter.is_empty() && !h.app.win.side.follow, "the filter emptied; the terminal's folder no longer followed");
-    // From the folder shown: ./ and ../ (the .. taken out of the path).
-    h.app.win.side.filter = "./inner.txt".into();
-    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: open this file")), "./: in the folder shown");
-    h.app.win.side.filter = "../sub/..".into();
-    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: show this folder")), "..: its parent");
-    h.click_text("show this folder");
-    assert_eq!(h.app.win.side.root.as_ref().map(|r| norm(&r.1)), Some(norm(&root.display().to_string())), "the parent shown, no .. in it");
-    h.app.win.side.filter = "./sub/".into();
-    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: show this folder")), "./sub");
-    h.click_text("show this folder");
-    h.app.win.side.filter = format!("{}", sub.join("nope").display());
-    assert!(h.wait_for(20.0, |h| h.shows("not there")), "a path not there");
-    h.app.win.side.filter = format!("{}", sub.join("inner.txt").display());
-    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: open this file")), "a file");
-    h.click_text("open this file");
-    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path.ends_with("inner.txt"))), "opened");
+    h.app.set_root("local", &sub_s.replace('\\', "/"));
+    h.app.win.side.filter = format!("{}", root.join("nope").display());
+    h.frames(5);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.frames(5);
+    assert!(!h.shows("outside this folder"), "not there: nothing said (it is being typed)");
+    h.app.win.side.filter = format!("{}", root.join("seen.txt").display());
+    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: open it")), "a file outside");
+    h.click_text("open it");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path.ends_with("seen.txt"))), "opened");
     h.app.win.side.filter = "~".into();
-    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: show this folder")), "~: the home folder");
+    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: show it")), "~: the home folder");
 }
 
 /// A new memo takes typing at once, and its Save button writes it.

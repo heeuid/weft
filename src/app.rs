@@ -2169,6 +2169,8 @@ pub struct FindResult {
 pub struct FindIndex {
     /// (relative path, is dir), sorted.
     pub entries: Vec<(String, bool)>,
+    /// The same, each its full path (what a typed path is matched with).
+    pub full: Vec<(String, bool)>,
     pub truncated: bool,
     pub at: Instant,
     pub generation: u64,
@@ -4543,7 +4545,8 @@ impl App {
                     entries.sort();
                     let generation = self.model.find_index.values().map(|i| i.generation).max().unwrap_or(0) + 1;
                     let truncated = r["truncated"].as_bool().unwrap_or(false);
-                    self.model.find_index.insert((host.to_string(), root), FindIndex { entries, truncated, at: Instant::now(), generation, shown });
+                    let full = entries.iter().map(|(rel, d)| (join(&root, rel), *d)).collect();
+                    self.model.find_index.insert((host.to_string(), root), FindIndex { full, entries, truncated, at: Instant::now(), generation, shown });
                 } else {
                     self.toast(format!("file filter: {err}"), ToastKind::Error);
                 }

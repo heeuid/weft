@@ -177,13 +177,16 @@ impl App {
                 .on_hover_text(before.about());
         });
         ui.add_space(2.0);
-        if let Some(path) = typed_path(&self.win.side.filter) {
-            self.ui_go_to(ui, &host, &root, path, open_first);
-            return;
+        // A path typed (`/home/me/src/`, `~/x`, `../x`): matched with each
+        // file's full path, narrowing as it is typed, as VS Code's Quick
+        // Open; one outside the folder (not in its list) gone to when there.
+        let typed = typed_path(&self.win.side.filter).map(|t| self.full_typed(&host, &root, &t));
+        match &typed {
+            Some(abs) if !under(abs, &root, self.host_windows(&host)) => open_first = self.ui_go_to(ui, &host, abs, open_first),
+            _ => self.win.side.goto = None,
         }
-        self.win.side.goto = None;
         if !self.win.side.filter.trim().is_empty() {
-            self.ui_find_results(ui, &host, &root, open_first);
+            self.ui_find_results(ui, &host, &root, open_first, typed.as_deref());
             return;
         }
 
@@ -574,62 +577,71 @@ impl App {
         });
     }
 
-    /// The filter's matches under the root (instead of the tree while typing).
-    /// A path typed in the filter: what its host says of it, one row; a
-    /// click on it or Enter goes there (a folder) or opens it (a file).
-    fn ui_go_to(&mut self, ui: &mut Ui, host: &str, root: &str, typed: String, enter: bool) {
-        // `~` the host's home, `.` and `..` the folder shown; then the
-        // `.` and `..` in it taken out (`/a/../b` is `/b`), and no
-        // trailing slash.
+    /// A path typed in the filter made full: `~` the host's home, `.` and
+    /// `..` the folder shown, a Windows host's `\\` as `/`; its own `.` and
+    /// `..` taken out, a trailing slash kept (`/a/b/` is what is in b).
+    fn full_typed(&self, host: &str, root: &str, typed: &str) -> String {
         let home = self.model.conns.get(host).and_then(|c| c.home()).or_else(|| (host == "local").then(|| std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default().replace('\\', "/")));
         let mut path = match (typed.strip_prefix('~'), &home) {
             (Some(rest), Some(h)) if !h.is_empty() => format!("{}{rest}", h.trim_end_matches(['/', '\\'])),
             _ if typed.starts_with('.') => format!("{}/{typed}", root.trim_end_matches(['/', '\\'])),
-            _ => typed,
+            _ => typed.to_string(),
         };
         if self.host_windows(host) {
             path = path.replace('\\', "/");
         }
-        let path = tidy_path(&path);
+        let tidy = tidy_path(&path);
+        let last = path.rsplit(['/', '\\']).next().unwrap_or("");
+        if (path.ends_with(['/', '\\']) || last == "." || last == "..") && !tidy.ends_with('/') {
+            tidy + "/"
+        } else {
+            tidy
+        }
+    }
+
+    /// A path typed outside the folder shown (so in none of its names):
+    /// what its host says of it; there, one row, a click on it or Enter
+    /// goes there (a folder) or opens it (a file). Not there (yet, while it
+    /// is typed): nothing, and Enter left to the names found (true).
+    fn ui_go_to(&mut self, ui: &mut Ui, host: &str, full: &str, enter: bool) -> bool {
+        let path = tidy_path(full);
         if self.win.side.goto.as_ref().is_none_or(|g| g.host != host || g.path != path) {
             self.win.side.goto = Some(GoTo { host: host.to_string(), path: path.clone(), seen: GoToSeen::Asking, go: false });
             self.request(host, weft_core::agent::Op::Stat { path: path.clone() }, Pending::GoTo { path: path.clone() });
         }
         let seen = self.win.side.goto.as_ref().map(|g| g.seen.clone()).unwrap_or(GoToSeen::Asking);
-        let (icon, word, color) = match &seen {
-            GoToSeen::Asking => (Icon::Folder, "looking\u{2026}".to_string(), theme::text_faint()),
-            GoToSeen::There(true, _) => (Icon::Folder, "click or Enter: show this folder".into(), theme::text_faint()),
-            GoToSeen::There(false, _) => (Icon::File, "click or Enter: open this file".into(), theme::text_faint()),
-            GoToSeen::Missing => (Icon::File, "not there".into(), theme::error()),
-            GoToSeen::Failed(e) => (Icon::File, e.lines().last().unwrap_or(e).to_string(), theme::error()),
+        let (dir, shown) = match &seen {
+            GoToSeen::There(dir, full) => (*dir, full.clone()),
+            GoToSeen::Failed(e) => {
+                ui.label(RichText::new(format!("{path}: {}", e.lines().last().unwrap_or(e))).size(11.0).color(theme::error()));
+                return enter;
+            }
+            GoToSeen::Asking | GoToSeen::Missing => return enter,
         };
-        let there = matches!(seen, GoToSeen::There(..));
-        let shown = match &seen {
-            GoToSeen::There(_, full) => full.clone(),
-            _ => path.clone(),
-        };
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), if there { Sense::click() } else { Sense::hover() });
+        let word = if dir { "outside this folder \u{00b7} click or Enter: show it" } else { "outside this folder \u{00b7} click or Enter: open it" };
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
         let p = ui.painter();
-        if there && resp.hovered() {
+        if resp.hovered() {
             p.rect_filled(rect, CornerRadius::same(4), theme::bg_hover());
         }
-        let dir = matches!(seen, GoToSeen::There(true, _));
-        icons::paint(p, egui::Rect::from_min_size(pos2(rect.left() + 4.0, rect.top() + 3.0), vec2(16.0, 16.0)), icon, if dir { theme::ansi(4) } else { theme::text_faint() });
+        icons::paint(p, egui::Rect::from_min_size(pos2(rect.left() + 4.0, rect.top() + 3.0), vec2(16.0, 16.0)), if dir { Icon::Folder } else { Icon::File }, if dir { theme::ansi(4) } else { theme::text_faint() });
         let clip = rect.shrink2(vec2(4.0, 0.0));
         p.with_clip_rect(clip).text(pos2(rect.left() + 26.0, rect.top() + 11.0), Align2::LEFT_CENTER, &shown, FontId::proportional(13.0), theme::text());
-        p.with_clip_rect(clip).text(pos2(rect.left() + 26.0, rect.top() + 28.0), Align2::LEFT_CENTER, &word, FontId::proportional(11.0), color);
-        if matches!(seen, GoToSeen::Asking) {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
-        }
+        p.with_clip_rect(clip).text(pos2(rect.left() + 26.0, rect.top() + 28.0), Align2::LEFT_CENTER, word, FontId::proportional(11.0), theme::text_faint());
         if resp.clicked() || enter {
             if let Some(g) = self.win.side.goto.as_mut() {
                 g.go = true;
             }
             self.go_to_typed();
         }
+        ui.add_space(2.0);
+        false
     }
 
-    pub(in crate::ui_panels) fn ui_find_results(&mut self, ui: &mut Ui, host: &str, root: &str, open_first: bool) {
+    /// The filter's matches under the root (instead of the tree while
+    /// typing): with the names under it, or with their full paths when a
+    /// path is typed (`full`, made so by `full_typed`).
+    pub(in crate::ui_panels) fn ui_find_results(&mut self, ui: &mut Ui, host: &str, root: &str, open_first: bool, full: Option<&str>) {
         let key = (host.to_string(), root.to_string());
         // The names as hidden and git-ignored files are shown now (made
         // the other way, hidden files were still found after they were
@@ -649,13 +661,13 @@ impl App {
             });
             return;
         };
-        let query = self.win.side.filter.trim().to_string();
+        let query = full.map(String::from).unwrap_or_else(|| self.win.side.filter.trim().to_string());
         let mode = self.model.settings.find_mode;
         let rkey = (host.to_string(), root.to_string(), query.clone(), mode, index.generation);
         if self.win.find_result.as_ref().map(|r| r.key != rkey).unwrap_or(true) {
             let (hits, total, error) = match find::Matcher::new(mode, &query) {
                 Ok(m) => {
-                    let (h, t) = find::search(&m, &index.entries, 500);
+                    let (h, t) = find::search(&m, if full.is_some() { &index.full } else { &index.entries }, 500);
                     (h, t, None)
                 }
                 Err(e) => (Vec::new(), 0, Some(e)),
@@ -694,6 +706,14 @@ impl App {
             for (i, pos) in &res.hits[range] {
                 let (rel, dir) = &index.entries[*i];
                 let abs = join(root, rel);
+                let shift = if full.is_some() { abs.chars().count() - rel.chars().count() } else { 0 };
+                let shifted: Vec<usize>;
+                let pos = if shift > 0 {
+                    shifted = pos.iter().filter(|&&k| k >= shift).map(|k| k - shift).collect();
+                    &shifted
+                } else {
+                    pos
+                };
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                 let p = ui.painter();
                 if selected.as_deref() == Some(abs.as_str()) {
@@ -791,6 +811,13 @@ fn typed_path(q: &str) -> Option<String> {
     let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\');
     let from = |p: &str| q == p || q.starts_with(&format!("{p}/")) || q.starts_with(&format!("{p}\\"));
     (q.starts_with('/') || from("~") || from(".") || from("..") || drive || q.starts_with("\\\\")).then(|| q.to_string())
+}
+
+/// A full path in the folder shown (or it): matched among its names.
+fn under(full: &str, root: &str, windows: bool) -> bool {
+    let (f, r) = (tidy_path(full), tidy_path(root));
+    let (f, r) = if windows { (f.to_lowercase(), r.to_lowercase()) } else { (f, r) };
+    f == r || f.starts_with(&format!("{}/", r.trim_end_matches('/')))
 }
 
 /// A path with its `.` and `..` taken out and no trailing slash, its root
