@@ -1024,7 +1024,7 @@ impl App {
                 let bar = self.win.editor.find.get_or_insert_with(|| crate::editfind::FindBar { mode: last.editor_mode, case: last.editor_case, ..Default::default() });
                 if let Some(s) = picked {
                     bar.query = s;
-                    bar.cur = 0;
+                    bar.seek = true;
                 }
                 bar.replacing |= ctrl_h;
                 bar.focus = true;
@@ -1076,7 +1076,7 @@ impl App {
                     bar.focus = false;
                 }
                 if q.changed() {
-                    bar.cur = 0;
+                    bar.seek = true;
                     nav = 2;
                 }
                 if q.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -1091,6 +1091,7 @@ impl App {
                 took(&r);
                 if r.clicked() {
                     bar.case = !bar.case;
+                    bar.seek = true;
                     nav = 2;
                 }
                 let before = bar.mode;
@@ -1101,6 +1102,7 @@ impl App {
                 });
                 took(&r.response);
                 if bar.mode != before {
+                    bar.seek = true;
                     nav = 2;
                 }
                 let r = match &ms {
@@ -1179,7 +1181,15 @@ impl App {
             // Go to a match: select it (shown once the editor has the keyboard) and scroll to it.
             // As the bar is now when a replace, or the query, mode or Aa
             // changed this frame (the text hashed again only then).
-            let ms = if replaced.is_some() || nav == 2 { bar.matches_cached(&f.text).unwrap_or_default() } else { ms };
+            let ms = if replaced.is_some() || nav == 2 || bar.seek { bar.matches_cached(&f.text).unwrap_or_default() } else { ms };
+            // From the cursor: the match gone to (its selection, maybe not
+            // in the editor yet), else where the editor's cursor is.
+            if std::mem::take(&mut bar.seek) && !ms.is_empty() {
+                let at = self.win.editor.select.map(|s| s.0).or_else(|| TextEdit::load_state(ui.ctx(), edit_id).and_then(|s| s.cursor.char_range()).map(|r| r.primary.index.min(r.secondary.index)));
+                let byte = at.map_or(0, |c| f.text.char_indices().nth(c).map_or(f.text.len(), |(b, _)| b));
+                bar.cur = editfind::first_from(ms.iter().map(|m| m.0), byte);
+                nav = 2;
+            }
             if nav != 0 && !ms.is_empty() {
                 let n = ms.len();
                 bar.cur = match nav {

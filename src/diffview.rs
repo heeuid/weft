@@ -247,6 +247,9 @@ pub struct DiffFind {
     pub query: String,
     cur: usize,
     focus: bool,
+    /// Go next to the first match from the selection or the top of the
+    /// view (it was the first in the diff).
+    seek: bool,
     found: Option<(u64, Vec<Hit>)>,
 }
 
@@ -989,9 +992,9 @@ impl App {
             let one = d.sel_text().filter(|s| !s.is_empty() && !s.contains('\n'));
             let f = find.get_or_insert_with(|| DiffFind { query: d.found_last.clone(), ..Default::default() });
             if let Some(s) = one {
-                (f.query, f.cur) = (s, 0);
+                f.query = s;
             }
-            f.focus = true;
+            (f.focus, f.seek) = (true, true);
             nav = 2;
         }
         let mut close = false;
@@ -1012,7 +1015,7 @@ impl App {
                     crate::widgets::focus_all(ui, &q, f.query.chars().count());
                 }
                 if q.changed() {
-                    f.cur = 0;
+                    f.seek = true;
                     nav = 2;
                 }
                 if q.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -1086,6 +1089,13 @@ impl App {
         let mut jump_x: Option<f32> = None;
         if let Some(f) = find.as_mut() {
             let n = f.hits().len();
+            if std::mem::take(&mut f.seek) && n > 0 {
+                // (The view's scroll, as egui keeps it for the area below.)
+                let top = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(("diff", d.id))).map_or(0, |s| (s.offset.y / row_h).ceil() as usize);
+                let from = d.sel.map_or((top, 0), |s| s.span().0);
+                f.cur = crate::editfind::first_from(f.hits().iter().map(|h| (h.0, h.2)), from);
+                nav = 2;
+            }
             if n > 0 && nav != 0 {
                 f.cur = match nav {
                     1 => (f.cur + 1) % n,

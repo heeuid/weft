@@ -4133,6 +4133,51 @@ fn open_text(h: &mut Harness, name: &str, text: &str) -> (std::path::PathBuf, St
     (file, path)
 }
 
+/// Find in the editor goes from the cursor, as VS Code (it went to the
+/// first match in the file): opened from a word selected, that one; typed
+/// with the cursor further on, the next after it, round past the end; more
+/// typed, the same one while it still matches.
+#[test]
+fn editor_find_goes_from_the_cursor() {
+    let mut h = Harness::new(json!({}));
+    let (_file, path) = open_text(&mut h, "three.txt", "cat\ncat\ncat\n");
+    let id = crate::app::editor_id(h.app.win.win_no, h.app.win.editor.active, &path);
+    let place = |h: &mut Harness, a: usize, b: usize| {
+        let mut st = egui::TextEdit::load_state(&h.ctx, id).unwrap_or_default();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b))));
+        st.store(&h.ctx, id);
+        h.ctx.memory_mut(|m| m.request_focus(id));
+        h.frames(2);
+    };
+    // The second "cat" selected: Ctrl+F finds it, that one.
+    place(&mut h, 4, 7);
+    h.key(Key::F, Modifiers::CTRL);
+    h.frames(2);
+    assert!(h.shows("2/3"), "the one selected");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.app.win.editor.find = None;
+    // The cursor in the second: the third is next.
+    place(&mut h, 5, 5);
+    h.key(Key::F, Modifiers::CTRL);
+    h.frames(1);
+    h.type_text("ca");
+    h.frames(2);
+    assert!(h.shows("3/3"), "the next after the cursor");
+    h.type_text("t");
+    h.frames(2);
+    assert!(h.shows("3/3"), "the same one, still matching");
+    // After the last: round to the first.
+    h.key(Key::Escape, Modifiers::NONE);
+    h.app.win.editor.find = None;
+    place(&mut h, 11, 11);
+    h.key(Key::F, Modifiers::CTRL);
+    h.frames(1);
+    h.key(Key::A, Modifiers::COMMAND);
+    h.type_text("cat");
+    h.frames(2);
+    assert!(h.shows("1/3"), "round past the end");
+}
+
 /// Find in the editor counts the matches (with or without the case), steps
 /// through them and round, replaces one or all, reads a regex with groups,
 /// says when nothing matches or the pattern can't be read.
@@ -7029,6 +7074,12 @@ fn diff_tab_finds_selects_and_copies() {
     h.right_click(h.at_exact("beta four"));
     h.click(h.at_exact("Copy"));
     assert_eq!(h.copied.as_deref(), Some("beta TWO\ngamma three"));
+    // Find opened again goes from the selection: "beta TWO", the second
+    // (it went to the first in the diff).
+    h.key(Key::F, Modifiers::COMMAND);
+    assert!(h.wait_for(2.0, |h| h.has("2/3")), "from the selection: {:?}", texts(&h));
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
     h.copied = None;
     h.right_click(h.at_exact("beta four"));
     h.click(h.at_exact("Copy line"));

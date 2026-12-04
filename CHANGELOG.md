@@ -71,6 +71,10 @@ Fixed
   and `C:\Windows` none (paths were `C:\\Windows` there); it now matches
   the PID, user and command as shown, says "N of M processes" and when
   none matches, and lists every process (it stopped at 400 unsaid).
+- **Find in the editor and a diff went to the first match.** It now goes
+  from the cursor, as VS Code: the next match after it (round past the
+  end), the word selected when opened from one, the same match while
+  more is typed; in a diff, from the selection or the top of the view.
 
 ## 0.17.2
 

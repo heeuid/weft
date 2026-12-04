@@ -26,6 +26,10 @@ pub struct FindBar {
     pub cur: usize,
     /// Put the keyboard in the query field next frame.
     pub focus: bool,
+    /// Go next to the first match from the cursor (what is looked for
+    /// changed: typed, picked, its mode or case), as VS Code does: it was
+    /// the first in the file.
+    pub seek: bool,
     /// The last matches, and of what (the bar is drawn every frame: a long
     /// file is not searched again until something changed).
     pub cache: FindCache,
@@ -99,6 +103,12 @@ pub fn char_index(text: &str, byte: usize) -> usize {
     text[..byte.min(text.len())].chars().count()
 }
 
+/// The first of `starts` (in order) at or after `from`, else the first:
+/// where a find goes from the cursor, round past the end.
+pub fn first_from<T: PartialOrd + Copy>(starts: impl IntoIterator<Item = T>, from: T) -> usize {
+    starts.into_iter().position(|s| s >= from).unwrap_or(0)
+}
+
 /// 1-based line of a byte offset.
 pub fn line_of(text: &str, byte: usize) -> usize {
     text[..byte.min(text.len())].matches('\n').count() + 1
@@ -107,6 +117,16 @@ pub fn line_of(text: &str, byte: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_find_goes_from_the_cursor() {
+        assert_eq!(first_from([3, 10, 20], 0), 0);
+        assert_eq!(first_from([3, 10, 20], 10), 1, "one at the cursor is it");
+        assert_eq!(first_from([3, 10, 20], 11), 2);
+        assert_eq!(first_from([3, 10, 20], 21), 0, "round past the end");
+        assert_eq!(first_from([(1, 5), (2, 0)], (1, 6)), 1, "rows and columns");
+        assert_eq!(first_from(Vec::<usize>::new(), 4), 0);
+    }
 
     fn bar(q: &str, case: bool, regex: bool) -> FindBar {
         FindBar { query: q.into(), case, mode: if regex { MatchMode::Regex } else { MatchMode::Text }, ..Default::default() }
