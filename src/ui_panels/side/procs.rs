@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// A row's column as shown: its text (a number as written).
+fn cell(r: &serde_json::Value, c: usize) -> String {
+    r[c].as_str().map(String::from).unwrap_or_else(|| r[c].to_string())
+}
+
 impl App {
     pub(in crate::ui_panels) fn ui_procs(&mut self, ui: &mut Ui) {
         let host = self.active_host();
@@ -11,7 +16,7 @@ impl App {
         }
         ui.ctx().request_repaint_after(Duration::from_secs(3));
         ui.horizontal(|ui| {
-            crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.procs_filter).hint_text("filter").desired_width(ui.available_width() - 30.0));
+            crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.procs_filter).hint_text("filter: pid, user or command").desired_width(ui.available_width() - 30.0));
             if icons::button(ui, Icon::Refresh, "refresh").clicked() {
                 self.win.actions.push(Action::Procs);
             }
@@ -27,8 +32,11 @@ impl App {
             }
             Some(Ok(r)) => r.clone(),
         };
+        // Found by what is shown, PID, USER and COMMAND (it was the row's
+        // JSON: its quotes matched, a Windows path's \ was \\ there).
         let tf = find::TextFilter::new(&self.win.side.procs_filter);
-        let mut rows: Vec<_> = rows.into_iter().filter(|r| tf.hit(&r.to_string())).collect();
+        let all = rows.len();
+        let mut rows: Vec<_> = rows.into_iter().filter(|r| tf.hit(&format!("{} {} {}", cell(r, 0), cell(r, 2), cell(r, 6)))).collect();
         let (sc, asc) = self.win.side.procs_sort;
         rows.sort_by(|a, b| {
             let o = match (a[sc].as_f64(), b[sc].as_f64()) {
@@ -53,12 +61,17 @@ impl App {
                 }
             }
         });
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for r in rows.iter().take(400) {
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
-                if !ui.is_rect_visible(rect) {
-                    continue;
-                }
+        let shown = if rows.len() == all { format!("{all} processes") } else { format!("{} of {all} processes", rows.len()) };
+        ui.label(RichText::new(shown).size(11.0).color(theme::text_faint()));
+        if rows.is_empty() && all > 0 {
+            crate::widgets::none_found(ui, "no process matches");
+        }
+        // Every row, only those in view drawn (it stopped at 400, unsaid).
+        let row_h = 20.0;
+        ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h - ui.spacing().item_spacing.y, rows.len(), |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for r in &rows[range] {
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
                 let p = ui.painter();
                 if resp.hovered() {
                     p.rect_filled(rect, CornerRadius::same(3), theme::bg_hover());
@@ -69,7 +82,7 @@ impl App {
                 for (c, _, w) in cols {
                     let text = match c {
                         3 | 4 => format!("{:.1}", r[c].as_f64().unwrap_or(0.0)),
-                        _ => r[c].as_str().map(String::from).unwrap_or_else(|| r[c].to_string()),
+                        _ => cell(r, c),
                     };
                     let col = if c == 3 && cpu > 50.0 { theme::warn() } else if c == 6 { theme::text() } else { theme::text_dim() };
                     let max = if w == 0.0 { ((rect.right() - x) / 7.0) as usize } else { (w / 7.0) as usize };

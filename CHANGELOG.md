@@ -67,6 +67,10 @@ Fixed
   menu has a search of its own: it was the Memos window's, and an empty
   editor cleared that at every frame. The serial log says why a query
   can't be read.
+- **Procs' filter matched the rows' JSON.** A `"` matched every process
+  and `C:\Windows` none (paths were `C:\\Windows` there); it now matches
+  the PID, user and command as shown, says "N of M processes" and when
+  none matches, and lists every process (it stopped at 400 unsaid).
 
 ## 0.17.2
 

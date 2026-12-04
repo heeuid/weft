@@ -1044,7 +1044,9 @@ fn panels_split() {
     }
 }
 
-/// Procs lists this PC's processes (it said "remote only" before).
+/// Procs lists this PC's processes (it said "remote only" before), found
+/// by what is shown (not the row's JSON: a quote matched every row), the
+/// count said, every row there (it stopped at 400).
 #[test]
 fn procs_lists_this_pc() {
     use crate::app::SideTab;
@@ -1057,6 +1059,21 @@ fn procs_lists_this_pc() {
     h.app.win.side.procs_filter = me.clone();
     h.frames(3);
     assert!(h.has(&me), "this very process is in the list, by its pid");
+    let all = h.app.win.side.procs.as_ref().unwrap().as_ref().unwrap().len();
+    assert!(h.shows(&format!(" of {all} processes")), "the count said");
+    // Rows of our own (until the next look, 3 s on): a Windows path found
+    // as typed (\\ in the JSON); a CPU figure, not shown in the text
+    // matched, and the JSON's quotes find nothing.
+    h.app.win.side.procs = Some(Ok(vec![json!([7, 1, "me", 2.5, 0.1, 0, r"C:\Windows\a.exe -x"]), json!([8, 1, "me", 0.0, 0.1, 0, "b"])]));
+    h.app.win.side.procs_at = Some(crate::Instant::now());
+    h.app.win.side.procs_filter = r"C:\Windows".into();
+    h.frames(2);
+    assert!(h.shows("1 of 2 processes") && h.shows(r"C:\"), "the path as typed");
+    for q in ["2.5", "\""] {
+        h.app.win.side.procs_filter = q.into();
+        h.frames(2);
+        assert!(h.shows("no process matches"), "{q}: not the JSON");
+    }
 }
 
 /// Two Files panels side by side: a file's "Send to" offers the folder the

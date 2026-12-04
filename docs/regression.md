@@ -390,7 +390,7 @@ What the numbers don't show:
 | The eye menu shows and hides hidden files | `regress::files_show_hidden_from_the_eye_menu` |
 | The same from a row's menu; Esc cancels a delete | `regress::files_new_folder_rename_delete` |
 | The hint beside a dragged file leaves its row readable | `transfer::tests::the_drop_hint_leaves_its_row_readable` |
-| Procs on this PC: list and kill; in its panel | `host::tests::local_processes_list_and_kill`, `regress::procs_lists_this_pc` |
+| Procs on this PC: list and kill; in its panel, found by PID, USER and COMMAND as shown (not the row's JSON: quotes, doubled \ in paths), "N of M processes" said, a no-match line, every row (not 400) | `host::tests::local_processes_list_and_kill`, `regress::procs_lists_this_pc` |
 | A process list from another host is dropped | `app::tests::a_process_list_from_another_host_is_dropped` |
 | The structure holds (architecture.md 0.2/0.3/0.6): weft-core has no egui, the model draws nothing, egui ids carry the window, requests are typed, weft closes by its main window | `structure::weft_core_draws_nothing`, `the_model_does_not_draw`, `egui_ids_carry_the_window`, `requests_are_typed`, `weft_closes_by_its_main_window` (Close to the main window) |
 | Agent requests are typed (`agent::Op`); their JSON is what the agent has always read | `agent::tests::ops_are_the_agents_json` |
