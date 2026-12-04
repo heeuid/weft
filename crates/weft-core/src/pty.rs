@@ -137,7 +137,11 @@ fn pick_console_host(_setting: &str) -> ConsoleHost {
 
 pub struct Pty {
     master: Option<Box<dyn MasterPty + Send>>,
+    /// What is typed or pasted goes to its writing thread (ChannelWriter).
     writer: Box<dyn Write + Send>,
+    /// A terminal's writing thread, waited for before it closes (what was
+    /// sent last goes first).
+    writing: Option<thread::JoinHandle<()>>,
     /// What came, each piece with when it came (as it was read, not when
     /// the window next drew) and whether it is weft's own word (a serial
     /// port's "connected to", an error), not the other end's.
@@ -164,8 +168,25 @@ pub struct Pty {
 /// bytes.
 pub type Piece = (f64, bool, Vec<u8>);
 
-/// What a serial port's writes go through: its writing thread.
+/// What a terminal's or a serial port's writes go through: its writing
+/// thread.
 struct ChannelWriter(mpsc::Sender<Vec<u8>>);
+
+/// A terminal's writer on a thread of its own: a program that reads no
+/// input (busy, stopped, an ssh with its link gone) fills the terminal's
+/// input buffer, and the next write waits until it reads. On the window's
+/// thread that froze every window weft has, a big paste at once.
+fn write_on_thread(mut w: Box<dyn Write + Send>) -> (Box<dyn Write + Send>, thread::JoinHandle<()>) {
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let writing = thread::spawn(move || {
+        for bytes in rx {
+            if w.write_all(&bytes).and_then(|_| w.flush()).is_err() {
+                break;
+            }
+        }
+    });
+    (Box::new(ChannelWriter(tx)), writing)
+}
 
 impl Write for ChannelWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -261,7 +282,7 @@ impl Pty {
         let tree = child.process_id().map(Tree::of);
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        let (writer, writing) = write_on_thread(pair.master.take_writer().map_err(|e| e.to_string())?);
         let (tx, rx) = mpsc::channel::<Piece>();
         let exited = Arc::new(AtomicBool::new(false));
         let exited2 = exited.clone();
@@ -297,7 +318,7 @@ impl Pty {
                 wake();
             }
         });
-        Ok(Pty { master: Some(pair.master), writer, rx, child: Some(child), tree, exited, closed: Arc::new(AtomicBool::new(false)), drain: Arc::new(AtomicBool::new(false)), reported: false, opened: (cols, rows), code: None })
+        Ok(Pty { master: Some(pair.master), writer, writing: Some(writing), rx, child: Some(child), tree, exited, closed: Arc::new(AtomicBool::new(false)), drain: Arc::new(AtomicBool::new(false)), reported: false, opened: (cols, rows), code: None })
     }
 
     /// A serial port (COM3, /dev/ttyUSB0) as the terminal's other end, opened
@@ -396,7 +417,7 @@ impl Pty {
             exited2.store(true, Ordering::SeqCst);
             wake();
         });
-        Ok(Pty { master: None, writer: Box::new(ChannelWriter(wtx)), rx, child: None, tree: None, exited, closed, drain, reported: true, opened: (0, 0), code: None })
+        Ok(Pty { master: None, writer: Box::new(ChannelWriter(wtx)), writing: None, rx, child: None, tree: None, exited, closed, drain, reported: true, opened: (0, 0), code: None })
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
@@ -712,10 +733,25 @@ impl Drop for Pty {
             let _ = self.writer.write_all(b"\x1b[1;1R");
             let _ = self.writer.flush();
         }
+        // Its writing thread ends once it has written what it has (that
+        // report last): its channel closed here, not after this body.
+        drop(std::mem::replace(&mut self.writer, Box::new(std::io::sink())));
+        let writing = self.writing.take();
         // Closing a pseudo console can block until its output is drained:
         // on a thread, which `finish_closing` waits for before weft ends.
         if let Some(m) = self.master.take() {
-            let closer = thread::spawn(move || drop(m));
+            let closer = thread::spawn(move || {
+                // What was written goes first (Windows' console host takes
+                // no close before that report); a program that reads
+                // nothing more is not waited on for good.
+                if let Some(w) = writing {
+                    let until = Instant::now() + Duration::from_secs(2);
+                    while !w.is_finished() && Instant::now() < until {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                drop(m)
+            });
             // This crate's own tests open terminals without an app around
             // them, and the process ends with the last test: each waits
             // here for its close (weft itself does once, as it ends).
@@ -921,6 +957,28 @@ pub(crate) mod tests {
         drop(later);
         assert_eq!(finish_closing(Duration::from_secs(20)), 0, "every pseudo console was closed");
         assert_eq!(finish_closing(Duration::ZERO), 0, "and none is waiting");
+        no_console_host_is_left(&hosts);
+    }
+
+    /// A program that reads no input: a big paste into its terminal fills
+    /// the terminal's input buffer, and the writes after it wait. The
+    /// window's thread doesn't (it froze every window); the terminal still
+    /// closes as it should.
+    #[test]
+    fn writing_to_a_program_that_reads_nothing_does_not_wait() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let hosts = console_hosts();
+        let argv: Vec<String> = [python(), "-c", "import time; time.sleep(60)"].iter().map(|s| s.to_string()).collect();
+        let mut p = Pty::spawn(&argv, None, &[], 80, 24, || {}).expect("python");
+        thread::sleep(Duration::from_millis(700));
+        p.write(b"\x1b[1;1R");
+        let start = Instant::now();
+        for _ in 0..64 {
+            p.write(&[b'x'; 32 * 1024]);
+        }
+        assert!(start.elapsed() < Duration::from_secs(1), "2 MB written in {:?}", start.elapsed());
+        drop(p);
+        assert_eq!(finish_closing(Duration::from_secs(20)), 0, "the pseudo console was closed");
         no_console_host_is_left(&hosts);
     }
 
