@@ -133,8 +133,9 @@ impl Matcher {
     pub fn build(mode: MatchMode, query: &str, target: Target, case: Option<bool>) -> Result<Matcher, String> {
         let any_case = case.map(|c| !c);
         // (crlf: . never takes a line's \r, nor $ comes after it: an
-        // editor's text keeps them.)
-        let regex = |pat: &str, icase: bool| RegexBuilder::new(pat).case_insensitive(icase).multi_line(true).crlf(true).build().map_err(|e| e.to_string().lines().last().unwrap_or("bad regex").trim().to_string());
+        // editor's text keeps them. Not where a \r is asked for: \r$ finds
+        // the CRLF lines, and crlf puts no $ between \r and \n.)
+        let regex = |pat: &str, icase: bool| RegexBuilder::new(pat).case_insensitive(icase).multi_line(true).crlf(!pat.contains("\\r") && !pat.contains('\r')).build().map_err(|e| e.to_string().lines().last().unwrap_or("bad regex").trim().to_string());
         let path_whole = |q: &str| target == Target::Line || q.contains('/');
         let (kind, full_path) = match mode {
             MatchMode::Text => (Kind::Contains(regex(&regex::escape(query), any_case.unwrap_or(true))?), path_whole(query)),
@@ -173,9 +174,9 @@ impl Matcher {
         match &self.kind {
             Kind::Fuzzy(p) => fuzzy(p, s),
             Kind::Contains(re) | Kind::Regex(re) => {
-                // (An empty match is none, as in `find_in`: **/ or ^ found
-                // every line here and none in a search; nothing typed, all.)
-                let m = re.find_iter(target).find(|m| !m.is_empty()).or_else(|| self.query.is_empty().then(|| re.find(target)).flatten())?;
+                // (Any match, as grep's and the Search tab's: ^$ is an empty
+                // line; only marks leave empty ones out.)
+                let m = re.find(target)?;
                 let from = skip + target[..m.start()].chars().count();
                 Some((0, (from..from + target[m.start()..m.end()].chars().count()).collect()))
             }
@@ -702,9 +703,11 @@ mod tests {
         assert!(Matcher::build(MatchMode::Glob, "a[x\\-z]", Target::Line, None).unwrap().matches("ay").is_none(), "\\- is a -, no range");
         assert!(Matcher::build(MatchMode::Glob, "a[&&b]c", Target::Line, None).unwrap().matches("a&c").is_some(), "&& is &");
         assert!(Matcher::build(MatchMode::Glob, "[z-a]", Target::Line, None).is_err(), "a range going down");
-        // Only an empty match is none, as in a search (nothing typed: all).
+        // \r asked for: the CRLF lines (no crlf reading then).
+        assert_eq!(all(MatchMode::Regex, "\\r$"), ["\r"], "the CRLF line");
+        // A line matches as grep's (the Search tab's): an empty match too.
         let ml = |mode, q: &str, s: &str| Matcher::build(mode, q, Target::Line, None).unwrap().matches(s).is_some();
-        assert!(!ml(MatchMode::Glob, "**/", "a line") && !ml(MatchMode::Regex, "^", "a line") && ml(MatchMode::Text, "", "a line"));
+        assert!(ml(MatchMode::Regex, "^$", "") && !ml(MatchMode::Regex, "^$", "a line") && ml(MatchMode::Text, "", "a line"));
         assert!(all(MatchMode::Fuzzy, "gitvoid").is_empty(), "never across lines");
         // For grep -E: no Rust-only syntax.
         let grep = |mode, q: &str| Matcher::build(mode, q, Target::Line, None).unwrap().grep();

@@ -1724,6 +1724,12 @@ fn program_help(program: &str) -> String {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
+    // (A group of its own: kill_tree ends it, not weft's.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let Ok(child) = cmd.spawn() else { return format!("{}: could not be run", path.display()) };
     let (tx, rx) = std::sync::mpsc::channel();
     let pid = child.id();
@@ -1738,7 +1744,11 @@ fn program_help(program: &str) -> String {
             if t.is_empty() { format!("{} --help said nothing", path.display()) } else { t }
         }
         _ => {
+            // Asked, then made to (not yet waited for: its number is its own).
             weft_core::pty::kill_tree(pid);
+            if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                weft_core::pty::kill_tree_now(pid);
+            }
             format!("{} --help gave no answer in 5 s (it may be waiting for LSP on its input: such a server takes no --help)", path.display())
         }
     }

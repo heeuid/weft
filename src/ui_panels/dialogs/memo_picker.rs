@@ -16,8 +16,11 @@ impl App {
         // Found again when typed or the memos read again (each second), not
         // at each frame: the whole text of every memo.
         let all = self.memos();
-        let key = (query.to_string(), self.model.memo_cache.as_ref().map(|c| c.0));
-        if self.win.memo_found.as_ref().is_none_or(|f| f.0 != key) {
+        // (By what was typed: the empty editor's recent memos and the Memos
+        // window, drawn together, kept each its own.)
+        let read_at = self.model.memo_cache.as_ref().map(|c| c.0);
+        self.win.memo_found.retain(|_, f| f.0 == read_at);
+        if !self.win.memo_found.contains_key(query) {
             let found = all
                 .into_iter()
                 .filter(|m| tf.hit_any(&[&m.title, &m.text]))
@@ -27,9 +30,9 @@ impl App {
                     (m, line)
                 })
                 .collect();
-            self.win.memo_found = Some((key, found));
+            self.win.memo_found.insert(query.to_string(), (read_at, found));
         }
-        let memos: Vec<(MemoInfo, Option<String>)> = self.win.memo_found.as_ref().map(|f| f.1.iter().take(max).cloned().collect()).unwrap_or_default();
+        let memos: Vec<(MemoInfo, Option<String>)> = self.win.memo_found.get(query).map(|f| f.1.iter().take(max).cloned().collect()).unwrap_or_default();
         if memos.is_empty() {
             let msg = if query.trim().is_empty() { "no memos yet" } else { "no memo matches" };
             ui.label(RichText::new(msg).size(12.0).color(theme::text_faint()));

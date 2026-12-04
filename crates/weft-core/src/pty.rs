@@ -626,10 +626,24 @@ impl Tree {
         }
         #[cfg(not(windows))]
         {
-            let Ok(group) = i32::try_from(self.pid) else { return false };
-            // SAFETY: as `kill_tree`: plain integers; never ours (0) or init's (1).
-            group > 1 && unsafe { libc::kill(-group, libc::SIGKILL) == 0 }
+            kill_tree_now(self.pid)
         }
+    }
+}
+
+/// `kill_tree`, not asked: SIGKILL to the group elsewhere (one that
+/// ignored SIGTERM). Only for a group whose leader is not yet waited for,
+/// or was a moment ago (its number not yet another's).
+pub fn kill_tree_now(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        kill_tree(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let Ok(group) = i32::try_from(pid) else { return false };
+        // SAFETY: as `kill_tree`: plain integers; never ours (0) or init's (1).
+        group > 1 && unsafe { libc::kill(-group, libc::SIGKILL) == 0 }
     }
 }
 
@@ -643,6 +657,9 @@ pub fn end_child(child: &mut std::process::Child, tree: &Tree, grace: std::time:
     let end = std::time::Instant::now() + grace;
     while std::time::Instant::now() < end {
         if let Ok(Some(_)) = child.try_wait() {
+            // What it started may have ignored it (a browser under a
+            // renderer): its group ended too, a moment after.
+            tree.kill_now();
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));

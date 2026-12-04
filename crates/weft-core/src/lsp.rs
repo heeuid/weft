@@ -886,6 +886,13 @@ impl LocalServer {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
+        // A group of its own: ended with what it started (its group was
+        // weft's, which kill_tree never ends: nothing was).
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", program.display()))?;
         let pid = child.id();
         // (Ended with weft, should weft end first.)

@@ -122,10 +122,10 @@ pub struct WindowView {
     /// The Memos window's search, and its chosen row.
     pub memo_query: String,
     pub memo_sel: usize,
-    /// The memos found and the line each was found in, for (what was
-    /// typed, when the memos were read).
+    /// The memos found and the line each was found in, by what was typed
+    /// (with when the memos were read).
     #[allow(clippy::type_complexity)]
-    pub memo_found: Option<((String, Option<crate::Instant>), Vec<(crate::app::MemoInfo, Option<String>)>)>,
+    pub memo_found: HashMap<String, (Option<crate::Instant>, Vec<(crate::app::MemoInfo, Option<String>)>)>,
     /// The editor's Tabs menu's own (it was the Memos window's).
     pub tabs_query: String,
     pub tabs_sel: usize,
@@ -237,7 +237,7 @@ impl WindowView {
             keys_window: None,
             memo_query: String::new(),
             memo_sel: 0,
-            memo_found: None,
+            memo_found: HashMap::new(),
             tabs_query: String::new(),
             tabs_sel: 0,
             memo_picker: false,

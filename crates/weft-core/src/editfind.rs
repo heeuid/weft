@@ -87,12 +87,17 @@ impl FindBar {
 
     /// Replace every match; returns how many.
     pub fn replace_all(&self, text: &mut String) -> Result<usize, String> {
-        let n = self.matches(text)?.len();
-        if n == 0 {
+        if self.query.is_empty() {
             return Ok(0);
         }
         let matcher = self.matcher()?;
         let re = matcher.regex().ok_or("replacing works in text and regex modes")?;
+        // As many as are replaced: an empty match too (^ puts something
+        // before each line; it was counted none and nothing was done).
+        let n = re.find_iter(text).count();
+        if n == 0 {
+            return Ok(0);
+        }
         *text = if self.mode == MatchMode::Regex { re.replace_all(text, self.replace.as_str()).into_owned() } else { re.replace_all(text, NoExpand(&self.replace)).into_owned() };
         Ok(n)
     }
@@ -188,6 +193,12 @@ mod tests {
         assert_eq!(b.replace_all(&mut t).unwrap(), 1);
         assert_eq!(t, "bar[1] bar[2] $1 bar[3]");
         assert_eq!(char_index(&t, t.find("$1").unwrap()), 14);
+        // ^: before each line, each counted.
+        let mut t = "a\nb".to_string();
+        let mut b = bar("^", true, true);
+        b.replace = "// ".into();
+        assert_eq!(b.replace_all(&mut t).unwrap(), 2);
+        assert_eq!(t, "// a\n// b");
         assert_eq!(line_of("a\nb\nc", 4), 3);
     }
 }

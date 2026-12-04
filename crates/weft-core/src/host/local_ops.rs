@@ -109,6 +109,22 @@ pub fn file_mode(md: &std::fs::Metadata) -> String {
 /// cut, and said so.
 pub(in crate::host) const GIT_MAX: usize = 4 * 1024 * 1024;
 
+/// Asked to end (`kill_tree`) and not ended in two seconds (a hook that
+/// ignores SIGTERM, holding git's pipes): made to. (Not after it was
+/// waited for: `done`.)
+fn force_later(pid: u32, done: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < end {
+        if done.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if !done.load(std::sync::atomic::Ordering::SeqCst) {
+        crate::pty::kill_tree_now(pid);
+    }
+}
+
 /// git in a folder, its arguments as weft gives them (no shell), with what
 /// it prints and its exit code (the agent's `git` on this PC).
 pub(in crate::host) fn local_git(req: &Value) -> Result<Value, String> {
@@ -155,6 +171,7 @@ pub(in crate::host) fn local_git(req: &Value) -> Result<Value, String> {
                 if std::time::Instant::now() > end {
                     killed.store(true, std::sync::atomic::Ordering::SeqCst);
                     crate::pty::kill_tree(pid);
+                    force_later(pid, done);
                     return;
                 }
                 thread::sleep(std::time::Duration::from_millis(200));
@@ -176,6 +193,8 @@ pub(in crate::host) fn local_git(req: &Value) -> Result<Value, String> {
     let cut = text.len() > GIT_MAX;
     if cut {
         crate::pty::kill_tree(pid);
+        let done = done.clone();
+        thread::spawn(move || force_later(pid, done));
     }
     drop(stdout);
     let status = child.wait().map_err(|e| e.to_string());
