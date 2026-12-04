@@ -618,6 +618,12 @@ print(json.dumps({{'hits': hits, 'mine': mine, 'sys': s, 'path': g['_path']('/C:
         assert!(keys.contains(&"BatchMode=yes".to_string()));
         assert!(!pw.contains(&"BatchMode=yes".to_string()));
         assert!(pw.contains(&"NumberOfPasswordPrompts=1".to_string()));
+        // A link gone quiet ends the agent; the profile's own -o comes first
+        // (ssh keeps the first value), so it wins.
+        assert!(keys.contains(&"ServerAliveInterval=15".to_string()));
+        let mine = Profile::ssh("u@h -o ServerAliveInterval=60").agent_argv(false).unwrap();
+        let at = |v: &str| mine.iter().position(|a| a == v).unwrap();
+        assert!(at("ServerAliveInterval=60") < at("ServerAliveInterval=15"));
         let env = askpass_env("s3cret");
         assert!(env.iter().all(|(_, v)| !v.contains("s3cret")), "the password is not in ssh's environment");
         assert!(env.iter().any(|(k, _)| k == crate::secret::TICKET_VAR));

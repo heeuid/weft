@@ -229,6 +229,11 @@ impl Profile {
                 let auth = if password { "NumberOfPasswordPrompts=1" } else { "BatchMode=yes" };
                 let mut v: Vec<String> = ["ssh", "-T", "-o", auth, "-o", "ConnectTimeout=10"].iter().map(|s| s.to_string()).collect();
                 v.extend(args.iter().cloned());
+                // A link gone quiet (a VPN dropped, the PC slept) ends the
+                // agent in about 45 s, and what waited on it fails, instead
+                // of waiting on TCP for hours. After the profile's own
+                // arguments: ssh keeps the first value given, so theirs win.
+                v.extend(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"].iter().map(|s| s.to_string()));
                 v.push(target.clone());
                 v.push(self.agent_command(pythons));
                 Some(v)

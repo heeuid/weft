@@ -2002,6 +2002,22 @@ pub fn text_hash(text: &str) -> u64 {
 }
 
 impl Pending {
+    /// How long its answer may take (docs/architecture.md 0.4); past it, the
+    /// request fails in the window that asked, as if its agent were gone.
+    /// None: what was started to take as long as it takes (a git command,
+    /// a search, a copy of a tree, a language server's), which ends with
+    /// its connection when that is gone (ssh's keepalive).
+    pub fn deadline(&self) -> Option<Duration> {
+        let secs = match self {
+            Pending::GitDone { .. } | Pending::Grep(_) | Pending::FileOp { .. } | Pending::Lsp(_) | Pending::Xfer { step: crate::transfer::Step::Walk, .. } => return None,
+            // A whole file over a slow link, a big tree or work tree.
+            Pending::Open { .. } | Pending::Save { .. } | Pending::Tree { .. } | Pending::GitStatus { .. } | Pending::Xfer { .. } => 120,
+            Pending::GitLog { .. } | Pending::DiffDoc { .. } => 60,
+            _ => 30,
+        };
+        Some(Duration::from_secs(secs))
+    }
+
     /// Only for the view of the window that asked (a search's results, a
     /// history, a diff): dropped when that window is gone.
     pub fn for_window_only(&self) -> bool {
@@ -2258,6 +2274,7 @@ impl App {
                 panes: HashMap::new(),
                 next_pane: 1,
                 pending: HashMap::new(),
+                overdue: HashSet::new(),
                 focused_win: 0,
                 grep_jobs: 0,
                 tab_drag: None,
@@ -3225,7 +3242,7 @@ impl App {
     pub fn request(&mut self, host: &str, req: weft_core::agent::Op, pending: Pending) {
         self.ensure_conn(host);
         let id = self.model.conns.get_mut(host).unwrap().request(req);
-        self.model.pending.insert((host.to_string(), id), crate::model::Request { origin: crate::model::Origin { win: self.win.win_no }, what: pending });
+        self.model.pending.insert((host.to_string(), id), crate::model::Request { sent: Instant::now(), origin: crate::model::Origin { win: self.win.win_no }, what: pending });
     }
 
     pub fn list_dir(&mut self, host: &str, path: &str) {
@@ -3899,6 +3916,7 @@ impl App {
             // "saving" for ever, and a "Save and close" behind it; a folder
             // that never lists).
             if let Some(ConnStatus::Failed(why)) = self.model.conns.get(&h).map(|c| c.status.clone()) {
+                self.model.overdue.retain(|k| k.0 != h);
                 let waiting: Vec<u64> = self.model.pending.keys().filter(|(host, _)| host == &h).map(|k| k.1).collect();
                 for id in waiting {
                     self.handle_response(&h, json!({"id": id, "ok": false, "error": format!("agent offline: {why}")}));
@@ -3926,6 +3944,8 @@ impl App {
                 self.model.auth_prompt = Some((h.clone(), String::new()));
             }
         }
+
+        self.fail_overdue();
 
         // settings.json changed on disk: read again (store.rs).
         self.poll_prefs();
@@ -4149,9 +4169,47 @@ impl App {
     /// An agent's answer, handled in the window that asked; that window
     /// closed: what it brings for all is kept, what was only for its view
     /// is not (docs/architecture.md 0.3).
+    /// Requests past their deadline fail now, in the window that asked,
+    /// the way those of an agent that is gone do: a folder stops "loading",
+    /// a save says it failed (the file stays unsaved) instead of waiting
+    /// for good on a stuck disk or agent.
+    fn fail_overdue(&mut self) {
+        let now = Instant::now();
+        let mut overdue = Vec::new();
+        let mut next: Option<Duration> = None;
+        for (k, r) in &self.model.pending {
+            let Some(limit) = r.what.deadline() else { continue };
+            let gone = now.saturating_duration_since(r.sent);
+            if gone >= limit {
+                overdue.push((k.clone(), limit.as_secs()));
+            } else {
+                next = Some(next.map_or(limit - gone, |n| n.min(limit - gone)));
+            }
+        }
+        overdue.sort();
+        for ((host, id), secs) in overdue {
+            self.model.data.log(&format!("request {id} [{host}]: no answer in {secs} s, failed"));
+            self.model.overdue.insert((host.clone(), id));
+            self.handle_response(&host, json!({"id": id, "ok": false, "error": format!("no answer in {secs} s")}));
+        }
+        // Idle, nothing else draws a frame: one comes at the next deadline.
+        if let Some(n) = next {
+            self.model.ctx.request_repaint_after(n + Duration::from_millis(50));
+        }
+    }
+
     fn handle_response(&mut self, host: &str, r: Value) {
         let Some(id) = r.get("id").and_then(|v| v.as_u64()) else { return };
-        let Some(crate::model::Request { origin, what }) = self.model.pending.remove(&(host.to_string(), id)) else { return };
+        let Some(crate::model::Request { origin, what, .. }) = self.model.pending.remove(&(host.to_string(), id)) else {
+            // Failed already for want of it (fail_overdue): its answer is
+            // only told to the log (the agent's has it whole).
+            if self.model.overdue.remove(&(host.to_string(), id)) {
+                let ok = r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                let err = r.get("error").and_then(|v| v.as_str()).map(|e| format!(": {e}")).unwrap_or_default();
+                self.model.data.log(&format!("request {id} [{host}]: answered after its deadline (ok: {ok}{err})"));
+            }
+            return;
+        };
         if self.has_window(origin.win) {
             self.in_window(origin.win, |a| a.on_reply(host, what, r));
         } else if !what.for_window_only() {
@@ -4803,10 +4861,10 @@ mod tests {
         let row = json!([4242, 1, "root", 0.0, 0.1, "00:01", "sshd"]);
         h.app.win.side.procs_host = "local".into();
         h.app.win.side.procs = None;
-        h.app.model.pending.insert(("elsewhere".into(), 7), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Procs });
+        h.app.model.pending.insert(("elsewhere".into(), 7), crate::model::Request { sent: Instant::now(), origin: crate::model::Origin { win: 0 }, what: Pending::Procs });
         h.app.handle_response("elsewhere", json!({"id": 7, "ok": true, "procs": [row.clone()]}));
         assert!(h.app.win.side.procs.is_none(), "another host's list is not shown");
-        h.app.model.pending.insert(("local".into(), 8), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Procs });
+        h.app.model.pending.insert(("local".into(), 8), crate::model::Request { sent: Instant::now(), origin: crate::model::Origin { win: 0 }, what: Pending::Procs });
         h.app.handle_response("local", json!({"id": 8, "ok": true, "procs": [row]}));
         assert_eq!(h.app.win.side.procs.as_ref().and_then(|p| p.as_ref().ok()).map(|p| p.len()), Some(1));
     }
@@ -4823,13 +4881,13 @@ mod tests {
         let row = json!([4242, 1, "root", 0.0, 0.1, "00:01", "sshd"]);
         (h.app.win.side.procs_host, h.app.win.side.procs) = ("local".into(), None);
         (h.app.others[0].side.procs_host, h.app.others[0].side.procs) = ("local".into(), None);
-        h.app.model.pending.insert(("local".into(), 31), Request { origin: Origin { win: other }, what: Pending::Procs });
+        h.app.model.pending.insert(("local".into(), 31), Request { sent: Instant::now(), origin: Origin { win: other }, what: Pending::Procs });
         h.app.handle_response("local", json!({"id": 31, "ok": true, "procs": [row.clone()]}));
         assert!(h.app.win.side.procs.is_none(), "not in the window drawn now");
         assert!(h.app.others[0].side.procs.is_some(), "in the window that asked");
         // Asked in a window closed since: its panel's list is dropped.
         h.app.others[0].side.procs = None;
-        h.app.model.pending.insert(("local".into(), 32), Request { origin: Origin { win: 99 }, what: Pending::Procs });
+        h.app.model.pending.insert(("local".into(), 32), Request { sent: Instant::now(), origin: Origin { win: 99 }, what: Pending::Procs });
         h.app.handle_response("local", json!({"id": 32, "ok": true, "procs": [row]}));
         assert!(h.app.win.side.procs.is_none() && h.app.others[0].side.procs.is_none());
         // ...a file's save is not: the document is saved.
@@ -4837,14 +4895,14 @@ mod tests {
         let i = h.app.win.editor.tabs.len() - 1;
         let f = h.app.tab_doc_mut(i).unwrap();
         (f.host, f.path, f.scratch, f.dirty, f.saving, f.saving_of) = ("local".into(), "/d/a.txt".into(), false, true, true, Some(text_hash("one")));
-        h.app.model.pending.insert(("local".into(), 33), Request { origin: Origin { win: 99 }, what: Pending::Save { path: "/d/a.txt".into() } });
+        h.app.model.pending.insert(("local".into(), 33), Request { sent: Instant::now(), origin: Origin { win: 99 }, what: Pending::Save { path: "/d/a.txt".into() } });
         h.app.handle_response("local", json!({"id": 33, "ok": true, "mtime": 5.0}));
         let f = h.app.tab_doc(i).unwrap();
         assert!(!f.dirty && !f.saving && f.mtime == Some(5.0));
         // ...nor the names a file filter indexes (every window's, and
         // waited on by any window filtering that folder).
         h.app.model.find_inflight.insert(("local".into(), "/d".into()));
-        h.app.model.pending.insert(("local".into(), 34), Request { origin: Origin { win: 99 }, what: Pending::Tree { root: "/d".into(), shown: (false, false) } });
+        h.app.model.pending.insert(("local".into(), 34), Request { sent: Instant::now(), origin: Origin { win: 99 }, what: Pending::Tree { root: "/d".into(), shown: (false, false) } });
         h.app.handle_response("local", json!({"id": 34, "ok": true, "entries": [["a.txt", false]]}));
         assert!(h.app.model.find_inflight.is_empty() && h.app.model.find_index.contains_key(&("local".to_string(), "/d".to_string())));
     }
@@ -4908,7 +4966,7 @@ mod tests {
         h.app.model.docs[h.app.win.editor.tabs[i].doc].saving = true;
         h.app.model.docs[h.app.win.editor.tabs[i].doc].saving_of = Some(text_hash("one"));
         h.app.model.docs[h.app.win.editor.tabs[i].doc].text.push_str(" two");
-        h.app.model.pending.insert(("local".into(), 21), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/a.txt".into() } });
+        h.app.model.pending.insert(("local".into(), 21), crate::model::Request { sent: Instant::now(), origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/a.txt".into() } });
         h.app.handle_response("local", json!({"id": 21, "ok": true, "mtime": 7.0}));
         let f = h.app.tab_doc(i).unwrap();
         assert!(f.dirty && !f.saving && f.saved_at.is_none(), "still unsaved, and not marked saved");
@@ -4917,7 +4975,7 @@ mod tests {
         let j = open(&mut h, "/d/b.txt", "same");
         h.app.model.docs[h.app.win.editor.tabs[j].doc].saving = true;
         h.app.model.docs[h.app.win.editor.tabs[j].doc].saving_of = Some(text_hash("same"));
-        h.app.model.pending.insert(("local".into(), 22), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/b.txt".into() } });
+        h.app.model.pending.insert(("local".into(), 22), crate::model::Request { sent: Instant::now(), origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/b.txt".into() } });
         h.app.handle_response("local", json!({"id": 22, "ok": true, "mtime": 8.0}));
         let f = h.app.tab_doc(j).unwrap();
         assert!(!f.dirty && f.saved_at.is_some());
@@ -4934,7 +4992,7 @@ mod tests {
         h.app.open_scratch("x", "text".into());
         let f = h.app.tab_doc_mut(h.app.win.editor.tabs.len() - 1).unwrap();
         (f.host, f.path, f.scratch, f.saving, f.dirty) = ("t".into(), "/d/a.txt".into(), false, true, true);
-        h.app.model.pending.insert(("t".into(), 9001), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/a.txt".into() } });
+        h.app.model.pending.insert(("t".into(), 9001), crate::model::Request { sent: Instant::now(), origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/a.txt".into() } });
         h.frames(3);
         let f = h.app.tab_doc(h.app.win.editor.tabs.len() - 1).unwrap();
         assert!(!f.saving && f.dirty, "the save failed: not saving any more, still unsaved");
@@ -4944,6 +5002,48 @@ mod tests {
         h.app.save_file(h.app.win.editor.tabs.len() - 1, false);
         h.frames(3);
         assert!(!h.app.model.docs[h.app.win.editor.tabs.last().unwrap().doc].saving);
+    }
+
+    /// No answer by its deadline (a stuck disk, a stuck agent): the request
+    /// fails in the window that asked, and the log says so. A folder stops
+    /// "loading", a save says it failed and the file stays unsaved; what is
+    /// meant to take long (a git command) waits on; a late answer is only
+    /// logged, the file still unsaved.
+    #[test]
+    fn a_request_without_an_answer_fails_at_its_deadline() {
+        use crate::model::{Origin, Request};
+        let mut h = crate::testkit::Harness::new(json!({}));
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(200)).unwrap();
+        let ask = |h: &mut crate::testkit::Harness, id: u64, sent: Instant, what: Pending| {
+            h.app.model.pending.insert(("local".into(), id), Request { sent, origin: Origin { win: h.app.win.win_no }, what });
+        };
+        h.app.model.inflight.insert(("local".into(), "/d".into()));
+        ask(&mut h, 41, long_ago, Pending::List { path: "/d".into() });
+        ask(&mut h, 42, long_ago, Pending::GitDone { top: "/d".into(), what: "push".into() });
+        ask(&mut h, 43, Instant::now(), Pending::Procs);
+        h.app.open_scratch("x", "one".into());
+        let i = h.app.win.editor.tabs.len() - 1;
+        let f = h.app.tab_doc_mut(i).unwrap();
+        (f.host, f.path, f.scratch, f.dirty, f.saving, f.saving_of) = ("local".into(), "/d/a.txt".into(), false, true, true, Some(text_hash("one")));
+        ask(&mut h, 44, long_ago, Pending::Save { path: "/d/a.txt".into() });
+
+        h.app.fail_overdue();
+        let mut left: Vec<u64> = h.app.model.pending.keys().map(|k| k.1).collect();
+        left.sort();
+        assert_eq!(left, [42, 43], "a git command and a fresh request wait on");
+        assert!(h.app.model.inflight.is_empty(), "the folder is not loading any more");
+        let listed = h.app.model.dir_cache.get(&("local".to_string(), "/d".to_string()));
+        assert_eq!(listed.and_then(|l| l.error.as_deref()), Some("no answer in 30 s"));
+        let f = h.app.tab_doc(i).unwrap();
+        assert!(f.dirty && !f.saving, "unsaved, and not saving");
+        assert!(h.app.win.toasts.iter().any(|t| t.text == "save failed: no answer in 120 s"));
+
+        h.app.handle_response("local", json!({"id": 44, "ok": true, "mtime": 5.0}));
+        assert!(h.app.tab_doc(i).unwrap().dirty, "a late answer changes nothing");
+        assert_eq!(h.app.model.overdue.iter().map(|k| k.1).collect::<Vec<_>>(), [41], "answered: forgotten");
+        let log = std::fs::read_dir(h.app.model.data.root.join("logs")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("weft-")).map(|e| std::fs::read_to_string(e.path()).unwrap_or_default()).collect::<String>();
+        assert!(log.contains("request 41 [local]: no answer in 30 s, failed"), "{log}");
+        assert!(log.contains("request 44 [local]: answered after its deadline (ok: true)"), "{log}");
     }
 
     /// The network went away a while (a VPN dropped): the agent ended and
@@ -4980,13 +5080,13 @@ mod tests {
         h.app.open_scratch("x", "text".into());
         let f = h.app.tab_doc_mut(h.app.win.editor.tabs.len() - 1).unwrap();
         (f.host, f.path, f.scratch, f.saving, f.dirty) = ("local".into(), "/d/old.txt".into(), false, true, true);
-        h.app.model.pending.insert(("local".into(), 9), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/old.txt".into() } });
+        h.app.model.pending.insert(("local".into(), 9), crate::model::Request { sent: Instant::now(), origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/old.txt".into() } });
         h.app.file_renamed("local", "/d/old.txt", "/d/new.txt");
         h.app.handle_response("local", json!({"id": 9, "ok": true, "mtime": 5.0}));
         let f = h.app.tab_doc(h.app.win.editor.tabs.len() - 1).unwrap();
         assert_eq!((f.path.as_str(), f.saving, f.dirty), ("/d/new.txt", false, false));
         // A folder renamed: what is under it follows too.
-        h.app.model.pending.insert(("local".into(), 10), crate::model::Request { origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/new.txt".into() } });
+        h.app.model.pending.insert(("local".into(), 10), crate::model::Request { sent: Instant::now(), origin: crate::model::Origin { win: 0 }, what: Pending::Save { path: "/d/new.txt".into() } });
         h.app.file_renamed("local", "/d", "/e");
         assert_eq!(h.app.model.docs[h.app.win.editor.tabs.last().unwrap().doc].path, "/e/new.txt");
         assert!(matches!(h.app.model.pending.get(&("local".to_string(), 10)), Some(crate::model::Request { what: Pending::Save { path }, .. }) if path == "/e/new.txt"));

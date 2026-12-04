@@ -20,6 +20,9 @@ pub struct AppModel {
     pub next_pane: usize,
     /// Requests to the agents waiting for their answer, by (host, id).
     pub pending: HashMap<(String, u64), Request>,
+    /// Requests failed for want of an answer by their deadline (their late
+    /// answer, if it comes, is logged).
+    pub overdue: HashSet<(String, u64)>,
     /// The window (its number) the OS last gave the keyboard: app-wide
     /// notices are shown there (docs/architecture.md 0.4).
     pub focused_win: u64,
@@ -229,4 +232,6 @@ pub struct Origin {
 pub struct Request {
     pub origin: Origin,
     pub what: Pending,
+    /// When it was sent: its deadline counts from here (Pending::deadline).
+    pub sent: Instant,
 }
