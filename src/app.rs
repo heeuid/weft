@@ -2375,6 +2375,15 @@ impl App {
             let what: String = what.lines().next().unwrap_or("").chars().take(200).collect();
             app.toast(format!("weft ended unexpectedly last time: {what} (its log in data/logs says where)"), ToastKind::Error);
         }
+        // state.json was not JSON (instances::read): its windows and tabs
+        // did not come back; said once, not only in the log.
+        let state_bad = app.model.data.path("state-bad");
+        if state_bad.exists() {
+            if let Err(e) = std::fs::remove_file(&state_bad) {
+                app.model.data.log(&format!("{}: not removed: {e}", state_bad.display()));
+            }
+            app.toast("state.json was damaged: the windows and tabs in it did not come back (it is kept in data as state.json.bad)", ToastKind::Error);
+        }
         // From before state.json: weft's part moved out of settings.json.
         if loaded.to_move {
             app.move_state_out();
@@ -5103,6 +5112,27 @@ mod tests {
         h.app.model.pending.insert(("local".into(), 51), Request { sent: Instant::now(), origin: Origin { win: h.app.win.win_no }, what: Pending::Save { path: "/d/gone.txt".into() } });
         h.app.handle_response("local", json!({"id": 51, "ok": false, "error": "No space left on device"}));
         assert!(h.app.win.toasts.iter().any(|t| t.text == "/d/gone.txt: not saved: No space left on device (its tab was closed: what it had is gone)"));
+    }
+
+    /// A damaged state.json is said at the start, once, not only logged.
+    #[test]
+    fn a_damaged_state_is_said() {
+        let mut h = crate::testkit::Harness::new(json!({}));
+        let state = h.app.model.data.path("state.json");
+        std::fs::write(&state, "{\"windows\": [cut short").unwrap();
+        // Started again without this one saving on its way out.
+        let reopen = |h: &mut crate::testkit::Harness| {
+            h.app.model.window_lock = None;
+            h.app = App::new_in(h.ctx.clone(), crate::host::DataDir::at(&h.dir));
+        };
+        reopen(&mut h);
+        let said = |h: &crate::testkit::Harness| h.app.win.toasts.iter().any(|t| t.text.starts_with("state.json was damaged"));
+        assert!(said(&h));
+        assert!(h.app.model.data.path("state.json.bad").exists());
+        // Its state saved (as it does while it runs): whole again.
+        assert!(h.app.save_state(true));
+        reopen(&mut h);
+        assert!(!said(&h), "once");
     }
 
     /// weft ended on a panic: the next start says so, once, with where.

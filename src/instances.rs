@@ -101,6 +101,12 @@ pub fn windows_of(text: &str) -> (Windows, bool) {
 /// times; still not to be read, Err (nothing is written over it then).
 /// Read but not JSON: kept as state.json.bad, and no windows.
 fn read(data: &DataDir) -> std::io::Result<(Windows, bool, bool)> {
+    read_as(data, false)
+}
+
+/// `read`; at a start, a state.json not JSON is also said in the window
+/// (not at a save: its windows were said gone already, and the save mends it).
+fn read_as(data: &DataDir, at_start: bool) -> std::io::Result<(Windows, bool, bool)> {
     let path = data.path("state.json");
     let mut tries = 0;
     loop {
@@ -116,6 +122,10 @@ fn read(data: &DataDir) -> std::io::Result<(Windows, bool, bool)> {
                     }
                     let _ = std::fs::copy(&path, data.path("state.json.bad"));
                     data.log("state.json is not JSON: kept as state.json.bad, the windows in it not opened");
+                    // Said in the window too (App::new), once.
+                    if at_start {
+                        let _ = std::fs::write(data.path("state-bad"), "");
+                    }
                 }
                 let (w, old) = windows_of(&t);
                 return Ok((w, true, old));
@@ -179,7 +189,7 @@ fn claim_waiting(data: &DataDir, wanted: Option<&str>, reopen: bool, restore: &s
     }
     let _held = state_lock(data);
     // Not to be read just now: a new window, nothing written over it.
-    let (mut windows, had_state, old_form, readable) = match read(data) {
+    let (mut windows, had_state, old_form, readable) = match read_as(data, true) {
         Ok((w, had, old)) => (w, had, old, true),
         Err(e) => {
             data.log(&format!("state.json not read ({e}): a new window, the others left as they are"));
