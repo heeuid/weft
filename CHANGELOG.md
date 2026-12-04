@@ -5,6 +5,31 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
+## Unreleased
+
+Fixed
+- **Nothing waits for good.** A request with no answer (a stuck disk, a
+  host that stopped answering) fails after its time (30 s to 2 min by
+  kind) in the window that asked: a folder stops loading, a save says it
+  failed and the file stays unsaved. ssh notices a dead connection within
+  45 s. A search with many errors, a stuck process list, a hung mermaid
+  renderer and a program that reads no input no longer hold anything.
+- **Nothing is lost unsaid.** A memo that can't be written asks before
+  it closes instead of being closed with what it had. A write that fails
+  partway says the file on disk may be cut short (the text is still in
+  the editor). A save that fails after its tab was closed is said.
+- **No failure passes for success.** Deleting a memo says so only when
+  it was deleted; a file that can't be looked at is not shown as deleted
+  on disk; a folder copy fails instead of leaving out what it could not
+  read; a settings.json that can't be read is not taken for none (and
+  not written over).
+- **Crashes are told.** A crash is said at the next start with where (its
+  log has the rest); so is a damaged state.json. A panic in this PC's
+  backend or in the diagram renderer fails that one thing, not the app.
+- Errors said once, not repeated (memo autosave, settings, a serial log
+  that can't be written); more of them in weft's log (local failures, a
+  language server's end, an agent's stray output).
+
 ## 0.17.1
 
 Fixed

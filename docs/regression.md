@@ -476,6 +476,26 @@ What the numbers don't show:
 | The Fonts window: built-in fonts, the filter, the terminal font and the icon font each from its tab, a file that is no font is said and the built-in one used | `regress::the_font_window_sets_fonts` |
 | Privacy: what is kept and where, a rule switched off and on, Delete all commands, the passwords switch, Esc | `regress::the_privacy_window_keeps_and_deletes` |
 
+## Errors and failures
+
+Something that fails is said where it was asked, in weft's log too, and
+nothing waits on it for good (docs/architecture.md 0.4).
+
+| What | Test |
+|---|---|
+| A request with no answer fails at its deadline in the window that asked (a folder stops loading, a save says it failed); a late answer is only logged | `app::tests::a_request_without_an_answer_fails_at_its_deadline` |
+| A closed window's search is stopped on its host | `app::tests::a_closed_windows_search_is_stopped` |
+| A panic in this PC's backend is answered as an error, and the thread goes on | `host::tests::a_panic_is_answered_as_an_error` |
+| A crash is said at the next start, once, with where; a damaged state.json too | `app::tests::a_crash_is_told_at_the_next_start`, `a_damaged_state_is_said` |
+| A memo that can't be written is said once and asks before it closes; a save that fails after its tab closed is still said | `app::tests::a_memo_not_written_asks_before_it_closes`, `a_failed_save_of_a_closed_tab_is_said` |
+| A device is not read as a file (unix); a file behind a folder with no right to it is an error, not gone (unix) | `host::tests::a_device_is_not_read`, `a_file_that_cannot_be_looked_at_is_not_gone` |
+| A search whose grep writes many errors ends (its stderr read as it comes) | `host::tests::a_search_with_many_errors_ends` |
+| Writing to a program that reads nothing does not hold the window | `pty::writing_to_a_program_that_reads_nothing_does_not_wait` |
+| A hung mermaid renderer is ended at its limit | `mermaid::tests::a_renderer_that_hangs_is_ended` |
+| A serial log that can't be written is said once | `serial_log::tests::a_log_not_written_is_said_once` |
+| A broken font file is refused, not loaded | `theme::tests::a_broken_font_is_refused` |
+| A link's percent-escapes take any text (no panic on a cut character) | `term::tests::percent_decode_takes_any_text` |
+
 ## The test tools themselves
 
 | What | Test |
