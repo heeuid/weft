@@ -5,7 +5,7 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something is added, the last one when
 things are only fixed.
 
-## Unreleased
+## 0.18.0
 
 Added
 - **Go back after Go to definition.** Ctrl+Alt+- goes back to where the
