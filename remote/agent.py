@@ -164,9 +164,17 @@ def op_write(req):
         if abs(cur - float(expect)) > 1e-6:
             return {"path": p, "conflict": True, "mtime": cur}
     data = base64.b64decode(req["b64"]) if "b64" in req else req.get("text", "").encode("utf-8")
-    # Write in place so ownership, mode and hard links of the user's file are kept.
-    with open(p, "wb") as f:
-        f.write(data)
+    # Write in place so ownership, mode and hard links of the user's file are
+    # kept. A write that fails once it began (a full disk) has cut the file
+    # short: said, the text still in the editor to save.
+    f = open(p, "wb")
+    try:
+        with f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        raise OSError("%s (the file on disk may now be cut short; the text is still in the editor: save it again, or elsewhere)" % e)
     return {"path": p, "size": len(data), "mtime": os.stat(p).st_mtime}
 
 

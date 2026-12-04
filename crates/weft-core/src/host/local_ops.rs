@@ -226,6 +226,9 @@ pub(in crate::host) fn hidden_by(meta: impl FnOnce() -> Option<std::fs::Metadata
     !show_hidden && name.starts_with('.')
 }
 
+/// Said of a write that failed once it began (the agent's says the same).
+const CUT_SHORT: &str = "the file on disk may now be cut short; the text is still in the editor: save it again, or elsewhere";
+
 pub(in crate::host) fn local_op(req: &Value) -> Value {
     local_op_until(req, &AtomicBool::new(false))
 }
@@ -328,7 +331,12 @@ fn local_op_inner(req: &Value, stop: &AtomicBool) -> Value {
                 Some(b) => base64::engine::general_purpose::STANDARD.decode(b).map_err(|e| e.to_string())?,
                 None => s("text").into_bytes(),
             };
-            std::fs::write(&p, &data).map_err(|e| e.to_string())?;
+            // In place (its owner, mode and links kept, as editors do). A
+            // write that fails once it began (a full disk) has cut the
+            // file short: said, the text still in the editor to save.
+            let mut f = std::fs::File::create(&p).map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut f, &data).and_then(|_| f.sync_all()).map_err(|e| format!("{e} ({CUT_SHORT})"))?;
+            drop(f);
             let md = std::fs::metadata(&p).map_err(|e| e.to_string())?;
             Ok(json!({"path": p, "size": data.len(), "mtime": mtime_of(&md)}))
         }
