@@ -68,6 +68,8 @@ pub fn list_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32, id: Id
     let response = field(ui, egui::TextEdit::singleline(text).id(id).hint_text(hint).desired_width(width));
     if appeared || asked {
         focus_all(ui, &response, text.chars().count());
+        // Opened again: from the first row (not where it was left).
+        *sel = 0;
     }
     if response.changed() {
         *sel = 0;

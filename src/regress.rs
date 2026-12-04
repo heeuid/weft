@@ -5302,6 +5302,10 @@ fn the_tab_count_lists_every_tab() {
     h.key(Key::ArrowUp, Modifiers::NONE);
     h.key(Key::Enter, Modifiers::NONE);
     assert!(h.wait_for(5.0, |h| h.app.win.active_tab == 2), "the third, chosen by keys");
+    // Opened again: from the first row, not where it was left.
+    open(&mut h);
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.wait_for(5.0, |h| h.app.win.active_tab == 0), "from the first row again");
     // × closes a tab, the list stays open. (The last row: after the search
     // above showed none, the list was left that short, the rows below cut
     // off.)
@@ -7399,6 +7403,15 @@ fn the_history_finds_and_shows_commits() {
     h.key(Key::A, Modifiers::COMMAND);
     h.type_text(&whole);
     assert!(h.wait_for(15.0, |h| h.shows("on the side") && !h.shows("the needle commit") && !h.shows("first commit")), "by the path {whole}: {:?}", h.app.win.git.history.values().next().map(|x| x.error.clone()));
+    // Content (git log -S, the whole history read): on Enter only.
+    h.app.win.git.history.values_mut().next().unwrap().find = weft_core::gitlog::Find::Content;
+    h.key(Key::A, Modifiers::COMMAND);
+    h.type_text("two");
+    h.frames(40);
+    assert!(h.shows("on the side") && !h.shows("the needle commit"), "not asked while typed");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.wait_for(15.0, |h| h.shows("the needle commit") && !h.shows("on the side")), "Enter: found");
+    h.click(h.at_exact("two"));
     h.app.win.git.history.values_mut().next().unwrap().find = weft_core::gitlog::Find::Message;
     h.key(Key::A, Modifiers::COMMAND);
     h.type_text("needle");
@@ -7965,6 +7978,17 @@ fn the_search_tab_searches_as_typed() {
     let line = hit[2].as_str().unwrap();
     let marks: Vec<&str> = hit[3].as_array().unwrap().iter().map(|m| &line[m[0].as_u64().unwrap() as usize..m[1].as_u64().unwrap() as usize]).collect();
     assert_eq!(marks, ["println!(\"needle here"]);
+    // The folder alone changed (the terminal followed): not searched
+    // again by itself, said.
+    let (host, root) = h.app.win.side.root.clone().unwrap();
+    let focused = h.ctx.memory(|m| m.focused());
+    h.app.win.side.root = Some((host.clone(), format!("{root}/elsewhere")));
+    h.frames(30);
+    assert!(h.app.win.side.grep_key.as_ref().is_some_and(|k| k.1 == root) && h.app.win.side.grep.as_ref().is_some_and(|g| g["hits"].as_array().is_some_and(|a| a.len() == 1)), "not searched again, the results kept");
+    assert!(h.shows("Enter or Search to search here"), "said");
+    assert_eq!(h.ctx.memory(|m| m.focused()), focused, "the field kept the keyboard (the line said above it moved its id)");
+    h.app.win.side.root = Some((host, root));
+    h.frames(2);
     // Emptied: no results, at once.
     h.key(Key::A, Modifiers::COMMAND);
     h.key(Key::Backspace, Modifiers::NONE);

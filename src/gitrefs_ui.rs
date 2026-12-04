@@ -159,6 +159,7 @@ impl App {
 
     /// The Branches section of the Git tab. `clean`: nothing to stash.
     pub fn ui_git_refs(&mut self, ui: &mut Ui, host: &str, top: &str, clean: bool) {
+        let q_id = self.win.panel_id(("git-refs-q", host, top));
         let key = (host.to_string(), top.to_string());
         if !self.model.git.refs.contains_key(&key) {
             self.refs_ask(host, top);
@@ -183,7 +184,7 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         ui.horizontal(|ui| {
-            crate::widgets::field(ui, TextEdit::singleline(&mut v.query).hint_text("find a branch, tag or stash\u{2026}").desired_width((ui.available_width() - 40.0).max(80.0)));
+            crate::widgets::field(ui, TextEdit::singleline(&mut v.query).id(q_id).hint_text("find a branch, tag or stash\u{2026}").desired_width((ui.available_width() - 40.0).max(80.0)));
             if crate::icons::button(ui, crate::icons::Icon::Refresh, "read them again").clicked() {
                 ask = true;
             }

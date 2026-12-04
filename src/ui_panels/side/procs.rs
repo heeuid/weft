@@ -9,6 +9,7 @@ fn cell(r: &serde_json::Value, c: usize) -> String {
 
 impl App {
     pub(in crate::ui_panels) fn ui_procs(&mut self, ui: &mut Ui) {
+        let filter_id = self.win.panel_id("procs-filter");
         let host = self.active_host();
         let stale = self.win.side.procs_host != host || self.win.side.procs_at.map(|t| t.elapsed() > Duration::from_secs(3)).unwrap_or(true);
         if stale {
@@ -16,7 +17,7 @@ impl App {
         }
         ui.ctx().request_repaint_after(Duration::from_secs(3));
         ui.horizontal(|ui| {
-            crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.procs_filter).hint_text("filter: pid, user or command").desired_width(ui.available_width() - 30.0));
+            crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.procs_filter).id(filter_id).hint_text("filter: pid, user or command").desired_width(ui.available_width() - 30.0));
             if icons::button(ui, Icon::Refresh, "refresh").clicked() {
                 self.win.actions.push(Action::Procs);
             }

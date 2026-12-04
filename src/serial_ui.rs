@@ -592,6 +592,7 @@ impl App {
     }
 
     pub fn ui_serial_log(&mut self, ctx: &egui::Context) {
+        let q_id = self.win.id("serial-log-q");
         let Some(mut v) = self.win.serial_log.take() else { return };
         let mut open = true;
         let mut reread = false;
@@ -661,7 +662,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 200.0).max(120.0);
-                crate::widgets::field(ui, TextEdit::singleline(&mut v.query).hint_text("search lines…").desired_width(w));
+                crate::widgets::field(ui, TextEdit::singleline(&mut v.query).id(q_id).hint_text("search lines…").desired_width(w));
                 egui::ComboBox::from_id_salt("serial-log-mode").width(58.0).selected_text(RichText::new(modes.serial_mode.label()).size(12.0)).show_ui(ui, |ui| {
                     for m in MatchMode::ALL {
                         ui.selectable_value(&mut modes.serial_mode, m, m.label()).on_hover_text(m.about());

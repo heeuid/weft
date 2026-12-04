@@ -42,7 +42,8 @@ Fixed
 - **The Search tab waited for Enter.** It now searches as you type (a
   moment after the last key, one search, as VS Code's), and again when
   ignore case, the mode, hidden or ignored is changed; emptied, the
-  results go. A bad regex is said under the field instead of a toast, as
+  results go (the folder alone changing, as the terminal is followed,
+  waits for Enter, said). A bad regex is said under the field instead of a toast, as
   is a search the host could not do, and the hint shows a line's text
   (it showed path examples).
 - **A glob in lines had to match the whole line.** In the Search tab,
@@ -76,8 +77,9 @@ Fixed
   end), the word selected when opened from one, the same match while
   more is typed; in a diff, from the selection or the top of the view.
 - **The Git log's search waited for Enter and took words as a phrase.**
-  It now finds as you type (a hash still on Enter: part of one is no
-  commit), a message by its words in any order, and a path typed whole
+  It now finds as you type (a hash and content still on Enter: part of
+  a hash is no commit, and git log -S reads the whole history), a
+  message by its words in any order, and a path typed whole
   (as copied, with `\` on Windows, any case of the drive) as the work
   tree's.
 

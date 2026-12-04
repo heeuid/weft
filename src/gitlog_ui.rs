@@ -235,6 +235,7 @@ impl App {
 
     /// The History section of the Git tab.
     pub fn ui_git_history(&mut self, ui: &mut Ui, host: &str, top: &str) {
+        let q_id = self.win.panel_id(("git-log-q", host, top));
         let key = (host.to_string(), top.to_string());
         if self.win.git.history.get(&key).is_none_or(|h| h.shown.is_none()) {
             self.history_ask(host, top, false);
@@ -258,7 +259,7 @@ impl App {
         }
         // The search.
         ui.horizontal(|ui| {
-            let r = crate::widgets::field(ui, TextEdit::singleline(&mut h.query).hint_text(h.find.hint()).desired_width((ui.available_width() - 90.0).max(80.0)));
+            let r = crate::widgets::field(ui, TextEdit::singleline(&mut h.query).id(q_id).hint_text(h.find.hint()).desired_width((ui.available_width() - 90.0).max(80.0)));
             if r.changed() {
                 h.typed_at = Some(Instant::now());
             }
@@ -320,9 +321,10 @@ impl App {
                             let chosen = keyed && n == h.ref_sel;
                             n += 1;
                             let mut on = h.refs.contains(&r);
+                            let under = ui.painter().add(egui::Shape::Noop);
                             let resp = ui.checkbox(&mut on, gitlog::ref_short(&r)).on_hover_text(&r);
                             if chosen {
-                                crate::widgets::row_fill(ui, resp.rect, true, false);
+                                ui.painter().set(under, egui::Shape::rect_filled(resp.rect.expand(2.0), egui::CornerRadius::same(4), theme::tint(theme::accent(), 45)));
                                 if keys.moved {
                                     resp.scroll_to_me(None);
                                 }
@@ -366,11 +368,18 @@ impl App {
             }
         });
         // Found as typed, 0.4 s after the last key (it was on Enter only),
-        // as the Search tab; a hash on Enter (part of one is no commit).
+        // as the Search tab. On Enter: a hash (part of one is no commit),
+        // content (git log -S reads the whole history: not one per pause)
+        // and a whole path not yet in the work tree (git: "outside").
         if let Some(t) = h.typed_at {
             let shown = h.shown.as_ref().map(|s| (s.0.as_str(), s.1));
             let wait = if h.query.trim().is_empty() { std::time::Duration::ZERO } else { std::time::Duration::from_millis(400) };
-            if ask || h.find == Find::Hash || shown == Some((h.query.as_str(), h.find)) {
+            let on_enter = match h.find {
+                Find::Hash | Find::Content => !h.query.trim().is_empty(),
+                Find::Path => gitlog::looks_absolute(&gitlog::tree_path(top, &h.query)),
+                _ => false,
+            };
+            if ask || on_enter || shown == Some((h.query.as_str(), h.find)) {
                 h.typed_at = None;
             } else if t.elapsed() >= wait {
                 (ask, h.typed_at) = (true, None);

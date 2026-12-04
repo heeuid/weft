@@ -52,7 +52,14 @@ impl App {
     fn grep_when_changed(&mut self, ui: &Ui) {
         const WAIT: Duration = Duration::from_millis(300);
         let now = self.grep_key_now();
-        if now == self.win.side.grep_key || self.win.actions.iter().any(|a| matches!(a, Action::Grep)) {
+        // Only what was typed or chosen here searches again: the folder
+        // alone changed (the Files tab following the terminal's cd, maybe
+        // to / on a remote host) waits for Enter or Search, said below.
+        let place_only = match (&now, &self.win.side.grep_key) {
+            (Some(a), Some(b)) => (a.0 != b.0 || a.1 != b.1) && (a.2, &a.3, a.4, a.5, a.6) == (b.2, &b.3, b.4, b.5, b.6),
+            _ => false,
+        };
+        if now == self.win.side.grep_key || place_only || self.win.actions.iter().any(|a| matches!(a, Action::Grep)) {
             self.win.side.grep_due = None;
             return;
         }
@@ -74,9 +81,14 @@ impl App {
             return;
         };
         ui.label(RichText::new(format!("in {host}:{}", weft_core::shown(&root))).size(11.5).color(theme::text_faint()));
+        if let Some(k) = self.win.side.grep_key.as_ref().filter(|k| (k.0 != host || k.1 != root) && !k.3.is_empty()) {
+            ui.label(RichText::new(format!("found in {}:{} \u{00b7} Enter or Search to search here", k.0, weft_core::shown(&k.1))).size(11.5).color(theme::warn()));
+        }
         // Searched as typed (a moment after the last key, as VS Code's),
         // Enter or Search at once; a bad pattern said under it.
-        let r = crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.grep_q).hint_text(self.win.side.grep_mode.line_hint()).desired_width(f32::INFINITY));
+        // (Its own id: a line said above it does not take its keyboard.)
+        let q_id = self.win.panel_id("grep-q");
+        let r = crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.grep_q).id(q_id).hint_text(self.win.side.grep_mode.line_hint()).desired_width(f32::INFINITY));
         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             self.win.actions.push(Action::Grep);
         }

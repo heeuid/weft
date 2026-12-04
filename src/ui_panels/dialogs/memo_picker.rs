@@ -13,7 +13,7 @@ impl App {
     pub(in crate::ui_panels) fn memo_rows(&mut self, ui: &mut Ui, max: usize, query: &str, chosen: Option<usize>, moved: bool, take: bool) -> (Option<MemoPick>, usize) {
         let mut pick = None;
         let tf = find::TextFilter::new(query);
-        let memos: Vec<MemoInfo> = self.memos().into_iter().filter(|m| tf.hit(&format!("{}\n{}", m.title, m.text))).take(max).collect();
+        let memos: Vec<MemoInfo> = self.memos().into_iter().filter(|m| tf.hit_any(&[&m.title, &m.text])).take(max).collect();
         if memos.is_empty() {
             let msg = if query.trim().is_empty() { "no memos yet" } else { "no memo matches" };
             ui.label(RichText::new(msg).size(12.0).color(theme::text_faint()));

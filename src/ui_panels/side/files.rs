@@ -4,6 +4,7 @@ use super::*;
 
 impl App {
     pub(in crate::ui_panels) fn ui_files(&mut self, ui: &mut Ui) {
+        let filter_id = self.win.panel_id("files-filter");
         if self.win.side.root.is_none() {
             let host = self.active_host();
             let dir = self
@@ -161,7 +162,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let w = (ui.available_width() - 72.0).max(60.0);
-            let r = crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.filter).hint_text(self.model.settings.find_mode.hint()).desired_width(w));
+            let r = crate::widgets::field(ui, TextEdit::singleline(&mut self.win.side.filter).id(filter_id).hint_text(self.model.settings.find_mode.hint()).desired_width(w));
             open_first = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             // One dropdown for the match mode.
             let before = self.model.settings.find_mode;

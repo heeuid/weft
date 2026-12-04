@@ -515,6 +515,11 @@ impl TextFilter {
         self.0.iter().all(|m| m.matches(s).is_some())
     }
 
+    /// Each word found in one of `parts` (a title, a text), none joined.
+    pub fn hit_any(&self, parts: &[&str]) -> bool {
+        self.0.iter().all(|m| parts.iter().any(|p| m.matches(p).is_some()))
+    }
+
     /// Byte ranges of each place in `s`, in order and joined where they
     /// touch (none when nothing is typed).
     pub fn find_in(&self, s: &str) -> Vec<(usize, usize)> {
@@ -684,6 +689,9 @@ mod tests {
     /// "ctrl shift f"), its marks joined; the terminal's takes a phrase.
     #[test]
     fn a_list_filter_takes_words() {
+        let tf = TextFilter::new("groceries needle");
+        assert!(tf.hit_any(&["Groceries", "the needle line"]) && !tf.hit_any(&["Groceries", "milk"]), "words over parts");
+        assert!(TextFilter::new("").hit_any(&[]), "nothing typed: all");
         let f = TextFilter::new("ctrl shift f");
         assert!(f.hit("Find in scrollback  Ctrl+Shift+F") && !f.hit("Ctrl+F"));
         assert!(TextFilter::new("  ").hit("anything"), "nothing typed: everything");

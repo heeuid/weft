@@ -1091,9 +1091,11 @@ impl App {
             let n = f.hits().len();
             if std::mem::take(&mut f.seek) && n > 0 {
                 // (The view's scroll, as egui keeps it for the area below.)
-                let top = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(("diff", d.id))).map_or(0, |s| (s.offset.y / row_h).ceil() as usize);
-                let from = d.sel.map_or((top, 0), |s| s.span().0);
-                f.cur = crate::editfind::first_from(f.hits().iter().map(|h| (h.0, h.2)), from);
+                // (id_salt makes an Id of the salt first.)
+                let top = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(egui::Id::new(("diff", d.id)))).map_or(0, |s| (s.offset.y / row_h).ceil() as usize);
+                // (Row, side, character: the hits' order, side by side too.)
+                let from = d.sel.map_or((top, 0, 0), |s| (s.span().0 .0, s.side, s.span().0 .1));
+                f.cur = crate::editfind::first_from(f.hits().iter().map(|h| (h.0, h.1, h.2)), from);
                 nav = 2;
             }
             if n > 0 && nav != 0 {

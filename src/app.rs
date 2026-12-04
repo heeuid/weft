@@ -1952,8 +1952,9 @@ pub struct MemoInfo {
     pub preview: String,
     /// Last change, unix seconds.
     pub modified: f64,
-    /// All of it: a memo is found by any of its text.
-    pub text: String,
+    /// All of it: a memo is found by any of its text. (Shared: the list
+    /// is handed out at every frame.)
+    pub text: std::sync::Arc<str>,
 }
 
 /// What was clicked in the memo list.
@@ -1986,7 +1987,7 @@ pub fn read_memos(dir: &str) -> Vec<MemoInfo> {
                     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
                     let title = memo_title(lines.next().unwrap_or(""));
                     let preview: String = lines.next().unwrap_or("").chars().take(80).collect();
-                    Some(MemoInfo { path, title, preview, modified, text })
+                    Some(MemoInfo { path, title, preview, modified, text: text.into() })
                 })
                 .collect()
         })

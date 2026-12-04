@@ -184,6 +184,13 @@ impl WindowView {
         egui::Id::new(("window", self.win_no, name))
     }
 
+    /// A widget's own id in the panel being drawn (a side panel's tab may
+    /// show in two panels): a field keeps the keyboard whatever is shown
+    /// above it (an id made from the widgets before it changed with them).
+    pub fn panel_id(&self, name: impl std::hash::Hash) -> egui::Id {
+        egui::Id::new(("window", self.win_no, self.drawing, name))
+    }
+
     /// Window number `no`: as weft starts, nothing open in it yet.
     pub fn new(no: u64, viewport: ViewportId, state: WindowState, side: SideState) -> WindowView {
         WindowView {
