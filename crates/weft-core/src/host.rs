@@ -985,6 +985,48 @@ print(json.dumps(out))
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// rg or grep with much to say on stderr (a search of / : "Permission
+    /// denied" for every folder it can't read) while it finds: the agent
+    /// reads both as they come, instead of the two waiting on each other
+    /// for good once that pipe is full.
+    #[test]
+    fn a_search_with_many_errors_ends() {
+        let dir = std::env::temp_dir().join(format!("weft-grep-loud-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f.txt"), "x\n").unwrap();
+        let root = dir.display().to_string();
+        let src = concat!(env!("CARGO_MANIFEST_DIR"), "/../../remote/agent.py").replace('\\', "/");
+        // Each search's program, whatever it is asked: 300 KB of errors,
+        // then one line found (rg's form, grep's), and "trouble" (2).
+        let script = format!(
+            r#"import json,sys,subprocess
+src=open(r'{src}',encoding='utf-8').read().split('\ndef main')[0]
+exec(src)
+real=subprocess.Popen
+def loud(found):
+    code="import sys;sys.stderr.write('denied\\n'*60000);sys.stderr.flush();sys.stdout.write(%r);sys.stdout.flush();sys.exit(2)" % found
+    return lambda cmd,*a,**k: real([sys.executable,'-c',code],*a,**k)
+subprocess.Popen=loud('f.txt'+chr(0)+'1:x\n')
+rg=_grep_rg('rg',sys.argv[1],'x',False,False,True,100,200)
+subprocess.Popen=loud('f.txt:1:x\n')
+gr=_grep_grep(sys.argv[1],'x',False,False,True,100,200)
+print(json.dumps([len(rg),len(gr)]))"#
+        );
+        let mut child = std::process::Command::new(crate::pty::tests::python()).arg("-c").arg(&script).arg(&root).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().expect("python");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let ended = child.try_wait().unwrap().is_some();
+        if !ended {
+            let _ = child.kill();
+        }
+        let out = child.wait_with_output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(ended, "the search ended");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[1, 1]", "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     /// A fixture file is hidden, is ignored (None: never searched).
     type Kind = Option<(bool, bool)>;
 

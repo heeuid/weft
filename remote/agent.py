@@ -728,6 +728,30 @@ def _ere_crlf(p):
     return "".join(out)
 
 
+def _drain(stream, keep=4096):
+    """Read `stream` to its end on a thread, keeping its first `keep` bytes:
+    read only after stdout's end, a program's full stderr pipe (64 KB of
+    "Permission denied" from a search of /) stopped it writing, and the
+    agent waited on its stdout for good. Returns what gives them, once the
+    stream has ended."""
+    got = []
+
+    def run():
+        size = 0
+        for chunk in iter(lambda: stream.read(65536), b""):
+            if size < keep:
+                got.append(chunk[:keep - size])
+                size += len(got[-1])
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+
+    def result():
+        t.join()
+        return b"".join(got)
+    return result
+
+
 def _grep_watch(proc, stop):
     """Kill `proc` once `stop` is set, unless it ended first."""
     if stop is None:
@@ -758,6 +782,7 @@ def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max, stop=No
     cmd += ["-e", pattern, "--", root]
     proc = subprocess.Popen(_args(cmd), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     _grep_watch(proc, stop)
+    errors = _drain(proc.stderr)
     hits = []
     for raw in proc.stdout:
         path, _, rest = raw.partition(b"\0")
@@ -767,8 +792,8 @@ def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max, stop=No
         if len(hits) >= limit:
             proc.kill()
             break
-    err = proc.stderr.read().decode("utf-8", "replace").strip()
     proc.wait()
+    err = errors().decode("utf-8", "replace").strip()
     # As grep: 0 found, 1 none, 2 trouble (a bad pattern; unreadable files
     # alongside hits).
     if proc.returncode not in (0, 1) and not hits and not (stop is not None and stop.is_set()):
@@ -845,6 +870,7 @@ def _grep_grep(root, pattern, icase, hidden, ignored, limit, line_max, stop=None
     cmd += ["--"] + entries
     proc = subprocess.Popen(_args(cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=_args([root])[0], env=_utf8_env())
     _grep_watch(proc, stop)
+    errors = _drain(proc.stderr)
     try:
         if os.name == "nt":
             proc.stdin.write((ere + "\n").encode("utf-8"))
@@ -873,8 +899,8 @@ def _grep_grep(root, pattern, icase, hidden, ignored, limit, line_max, stop=None
             break
     flush()
     del hits[limit:]
-    proc.stderr.read()
     proc.wait()
+    errors()
     # 0 found, 1 none; 2 is trouble (unreadable files give it alongside
     # hits); anything else, grep itself failed (not when stopped).
     if proc.returncode not in (0, 1) and not hits and not (stop is not None and stop.is_set()):
