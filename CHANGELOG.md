@@ -19,8 +19,9 @@ Added
 - **Text fields have a right-click menu**: Cut, Copy, Paste, Select all
   (Paste and Select all in a password field). They had none, so nothing
   could be pasted with the mouse.
-- **A path in the Files filter is gone to.** `/home/me/src`, `~/x` or
-  `C:\Users\me` typed or pasted there shows that folder (Enter or a
+- **A path in the Files filter is gone to.** `/home/me/src`, `~/x`,
+  `C:\Users\me`, or `../x` and `./x` from the folder shown, typed or
+  pasted there shows that folder (Enter or a
   click), or opens that file; one not there is said so. It was looked
   for among the names under the folder, and nothing was found.
 - **The hover can be read.** What the server says of a word stays where

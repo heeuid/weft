@@ -178,7 +178,7 @@ impl App {
         });
         ui.add_space(2.0);
         if let Some(path) = typed_path(&self.win.side.filter) {
-            self.ui_go_to(ui, &host, path, open_first);
+            self.ui_go_to(ui, &host, &root, path, open_first);
             return;
         }
         self.win.side.goto = None;
@@ -577,20 +577,20 @@ impl App {
     /// The filter's matches under the root (instead of the tree while typing).
     /// A path typed in the filter: what its host says of it, one row; a
     /// click on it or Enter goes there (a folder) or opens it (a file).
-    fn ui_go_to(&mut self, ui: &mut Ui, host: &str, typed: String, enter: bool) {
-        // `~` the host's home; no trailing slash but a root's.
+    fn ui_go_to(&mut self, ui: &mut Ui, host: &str, root: &str, typed: String, enter: bool) {
+        // `~` the host's home, `.` and `..` the folder shown; then the
+        // `.` and `..` in it taken out (`/a/../b` is `/b`), and no
+        // trailing slash.
         let home = self.model.conns.get(host).and_then(|c| c.home()).or_else(|| (host == "local").then(|| std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default().replace('\\', "/")));
         let mut path = match (typed.strip_prefix('~'), &home) {
             (Some(rest), Some(h)) if !h.is_empty() => format!("{}{rest}", h.trim_end_matches(['/', '\\'])),
+            _ if typed.starts_with('.') => format!("{}/{typed}", root.trim_end_matches(['/', '\\'])),
             _ => typed,
         };
         if self.host_windows(host) {
             path = path.replace('\\', "/");
         }
-        let root_len = if path.as_bytes().get(1) == Some(&b':') { 3 } else { 1 };
-        while path.len() > root_len && path.ends_with(['/', '\\']) {
-            path.pop();
-        }
+        let path = tidy_path(&path);
         if self.win.side.goto.as_ref().is_none_or(|g| g.host != host || g.path != path) {
             self.win.side.goto = Some(GoTo { host: host.to_string(), path: path.clone(), seen: GoToSeen::Asking, go: false });
             self.request(host, weft_core::agent::Op::Stat { path: path.clone() }, Pending::GoTo { path: path.clone() });
@@ -783,10 +783,64 @@ impl App {
 }
 
 /// A path typed in the filter, not a name looked for: `/…`, `~`, `~/…`,
-/// `C:\…` or `C:/…`, `\\server\…`.
+/// `C:\…` or `C:/…`, `\\server\…`, and the folder shown's `.`, `..`,
+/// `./…`, `../…`.
 fn typed_path(q: &str) -> Option<String> {
     let q = q.trim();
     let b = q.as_bytes();
     let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\');
-    (q.starts_with('/') || q == "~" || q.starts_with("~/") || q.starts_with("~\\") || drive || q.starts_with("\\\\")).then(|| q.to_string())
+    let from = |p: &str| q == p || q.starts_with(&format!("{p}/")) || q.starts_with(&format!("{p}\\"));
+    (q.starts_with('/') || from("~") || from(".") || from("..") || drive || q.starts_with("\\\\")).then(|| q.to_string())
+}
+
+/// A path with its `.` and `..` taken out and no trailing slash, its root
+/// (`/`, `C:/`, `//server`) kept: `/a/./b/../c/` is `/a/c`; `..` past the
+/// root stays at the root, as a shell's `cd`.
+fn tidy_path(p: &str) -> String {
+    let b = p.as_bytes();
+    let (root, rest) = if b.len() >= 2 && b[1] == b':' {
+        (format!("{}/", &p[..2]), p[2..].trim_start_matches('/'))
+    } else if let Some(rest) = p.strip_prefix("//") {
+        ("//".to_string(), rest)
+    } else if let Some(rest) = p.strip_prefix('/') {
+        ("/".to_string(), rest)
+    } else {
+        (String::new(), p)
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                // (A share's server name is not a folder to leave.)
+                if parts.len() > usize::from(root == "//") {
+                    parts.pop();
+                }
+            }
+            s => parts.push(s),
+        }
+    }
+    format!("{root}{}", parts.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_path_is_tidied() {
+        assert_eq!(tidy_path("/home/A/B/C/"), "/home/A/B/C");
+        assert_eq!(tidy_path("/home/A/./B/../C"), "/home/A/C");
+        assert_eq!(tidy_path("/home/../.."), "/");
+        assert_eq!(tidy_path("/"), "/");
+        assert_eq!(tidy_path("C:/Users/me/../you/"), "C:/Users/you");
+        assert_eq!(tidy_path("C:/.."), "C:/");
+        assert_eq!(tidy_path("//server/share/../.."), "//server");
+        for q in ["/x", "~", "~/x", "..", "../x", ".", "./x", "..\\x", "C:\\x", "c:/x", "\\\\srv\\x"] {
+            assert!(typed_path(q).is_some(), "{q}");
+        }
+        for q in ["main", "src/main", ".git", "..x", "~x", "C:x"] {
+            assert!(typed_path(q).is_none(), "{q}");
+        }
+    }
 }

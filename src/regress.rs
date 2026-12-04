@@ -860,6 +860,16 @@ fn a_path_typed_in_files_is_gone_to() {
     let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
     assert_eq!(h.app.win.side.root.as_ref().map(|r| norm(&r.1)), Some(norm(&typed)), "shown in Files");
     assert!(h.app.win.side.filter.is_empty() && !h.app.win.side.follow, "the filter emptied; the terminal's folder no longer followed");
+    // From the folder shown: ./ and ../ (the .. taken out of the path).
+    h.app.win.side.filter = "./inner.txt".into();
+    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: open this file")), "./: in the folder shown");
+    h.app.win.side.filter = "../sub/..".into();
+    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: show this folder")), "..: its parent");
+    h.click_text("show this folder");
+    assert_eq!(h.app.win.side.root.as_ref().map(|r| norm(&r.1)), Some(norm(&root.display().to_string())), "the parent shown, no .. in it");
+    h.app.win.side.filter = "./sub/".into();
+    assert!(h.wait_for(20.0, |h| h.shows("click or Enter: show this folder")), "./sub");
+    h.click_text("show this folder");
     h.app.win.side.filter = format!("{}", sub.join("nope").display());
     assert!(h.wait_for(20.0, |h| h.shows("not there")), "a path not there");
     h.app.win.side.filter = format!("{}", sub.join("inner.txt").display());
