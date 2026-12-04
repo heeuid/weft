@@ -33,6 +33,13 @@ Added
 - Help has a Language servers section (what they do, the keys, where
   to set them, what clangd needs).
 
+Fixed
+- **Find in scrollback went to the oldest hit first.** The newest (the
+  bottom one) is now shown as you type, Enter goes up to older ones and
+  Shift+Enter down, as VS Code's and iTerm's; an up arrow next to the
+  down one. It starts from the text selected, and Ctrl+Shift+F with it
+  open takes the field again instead of closing it.
+
 ## 0.17.2
 
 Fixed

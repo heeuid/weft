@@ -3470,39 +3470,63 @@ fn a_command_block_has_its_buttons() {
     assert_eq!(h.app.model.panes[&pane].scroll, 0);
 }
 
-/// Find in scrollback: the count, Enter and Shift+Enter step through the
-/// hits (and bring them into view), Aa is case, × closes.
+/// Find in scrollback, as VS Code's and iTerm's: the newest hit (the
+/// bottom one) shown as it is typed, Enter goes up to older ones and
+/// Shift+Enter down (Enter went to the oldest first), both arrows; Aa is
+/// case, × closes. Opened with a word selected, that word is looked for;
+/// Ctrl+Shift+F with it open takes the field again (it closed it).
 #[test]
 fn find_in_scrollback_steps_through_the_hits() {
     let (mut h, _file) = shell_harness();
     let pane = h.app.active_pane_id().unwrap();
     let cur = |h: &Harness| h.app.model.panes[&pane].search.as_ref().map(|s| (s.cur, s.hits.len()));
     h.command("find");
+    assert!(!h.shows("line-09"), "scrolled off");
     h.type_text("LINE-0");
     h.frames(2);
-    assert_eq!(cur(&h), Some((9, 10)), "line-00 to line-09, any case; the last is the current one");
+    assert_eq!(cur(&h), Some((9, 10)), "line-00 to line-09, any case; the newest the current one");
     assert!(h.shows("10/10"));
-    assert!(!h.shows("line-00"));
+    assert!(h.shows("line-09"), "shown as it is typed");
     h.key(Key::Enter, Modifiers::NONE);
-    assert_eq!(cur(&h), Some((0, 10)), "Enter: the first hit");
-    assert!(h.shows("1/10"));
+    assert_eq!(cur(&h), Some((8, 10)), "Enter: up, the one before");
+    assert!(h.shows("9/10"));
+    for _ in 0..8 {
+        h.key(Key::Enter, Modifiers::NONE);
+    }
+    assert_eq!(cur(&h), Some((0, 10)));
     assert!(h.shows("line-00"), "brought into view");
     h.key(Key::Enter, Modifiers::NONE);
-    assert_eq!(cur(&h), Some((1, 10)));
+    assert_eq!(cur(&h), Some((9, 10)), "and round to the newest");
     h.key(Key::Enter, Modifiers::SHIFT);
-    assert_eq!(cur(&h), Some((0, 10)), "Shift+Enter: back");
-    h.key(Key::Enter, Modifiers::SHIFT);
-    assert_eq!(cur(&h), Some((9, 10)), "and round to the last");
-    h.click_icon("next (Enter)");
-    assert_eq!(cur(&h), Some((0, 10)), "the arrow steps too");
+    assert_eq!(cur(&h), Some((0, 10)), "Shift+Enter: down, round to the oldest");
+    h.click_icon("next, below (Shift+Enter)");
+    assert_eq!(cur(&h), Some((1, 10)), "the down arrow");
+    h.click_icon("previous, above (Enter)");
+    assert_eq!(cur(&h), Some((0, 10)), "the up arrow");
     // Aa: the case counts, and LINE-0 is nowhere.
     let aa = h.texts.iter().filter(|(t, _)| t == "Aa").map(|(_, r)| r.center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
     h.click(aa);
     h.frames(2);
     assert_eq!(cur(&h).map(|c| c.1), Some(0));
     assert!(h.shows("0/0"));
+    h.click(aa);
+    h.frames(2);
+    assert_eq!(cur(&h), Some((9, 10)), "Aa again: found again, the newest");
     h.click_icon("close (Esc)");
     assert!(h.app.model.panes[&pane].search.is_none());
+    // A word selected: opened with it.
+    h.double_click(cell(&h, "line-00"));
+    h.command("find");
+    h.frames(2);
+    assert_eq!(h.app.model.panes[&pane].search.as_ref().map(|s| s.query.as_str()), Some("line-00"), "the selection looked for");
+    assert_eq!(cur(&h), Some((0, 1)));
+    // Ctrl+Shift+F again: still open, the field taken (it closed).
+    h.click(cell(&h, "word-00"));
+    h.command("find");
+    h.frames(2);
+    assert!(h.app.model.panes[&pane].search.is_some(), "not closed");
+    h.type_text("x");
+    assert_eq!(h.app.model.panes[&pane].search.as_ref().map(|s| s.query.as_str()), Some("x"), "typed over what was there");
 }
 
 /// The status bar: the text and UI size buttons, and for a host whose agent

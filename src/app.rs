@@ -1138,6 +1138,9 @@ pub struct SearchState {
     pub cur: usize,
     pub seen_generation: u64,
     pub focus: bool,
+    /// The hits to be found again, the newest shown (opened with a
+    /// selection, Aa turned).
+    pub fresh: bool,
 }
 
 pub struct Composer {

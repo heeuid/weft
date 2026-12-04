@@ -10,6 +10,7 @@ pub enum Icon {
     File,
     ChevronRight,
     ChevronDown,
+    ChevronUp,
     Check,
     Cross,
     Rerun,
@@ -63,6 +64,7 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::ChevronRight => line(&[(6.0, 4.0), (10.0, 8.0), (6.0, 12.0)]),
         Icon::ChevronDown => line(&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]),
+        Icon::ChevronUp => line(&[(4.0, 10.0), (8.0, 6.0), (12.0, 10.0)]),
         Icon::Up => {
             line(&[(4.0, 7.0), (8.0, 3.0), (12.0, 7.0)]);
             line(&[(8.0, 3.0), (8.0, 13.0)]);

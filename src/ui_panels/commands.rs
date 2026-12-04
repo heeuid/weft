@@ -470,13 +470,23 @@ impl App {
             }
             Cmd::Editor => self.win.editor.visible = !self.win.editor.visible,
             Cmd::Find => {
+                // Opened with the text selected (one line of it), or the
+                // last looked for; open already: the field taken again (it
+                // was closed), the selection then looked for, as VS Code.
                 if let Some(p) = pane.and_then(|id| self.model.panes.get_mut(&id)) {
-                    p.search = match p.search.take() {
-                        Some(_) => None,
-                        None => Some(SearchState { query: String::new(), icase: self.model.settings.search.terminal_icase, hits: Vec::new(), cur: 0, seen_generation: u64::MAX, focus: true }),
-                    };
-                    if p.search.is_none() {
-                        self.win.focus_term = true;
+                    let picked = p.sel.map(|s| crate::ui_term::selection_text(&p.term, s)).filter(|t| !t.trim().is_empty() && !t.contains('\n'));
+                    match p.search.as_mut() {
+                        Some(s) => {
+                            if let Some(t) = picked {
+                                s.query = t;
+                                s.fresh = true;
+                            }
+                            s.focus = true;
+                        }
+                        None => {
+                            let query = picked.unwrap_or_default();
+                            p.search = Some(SearchState { fresh: !query.is_empty(), query, icase: self.model.settings.search.terminal_icase, hits: Vec::new(), cur: 0, seen_generation: u64::MAX, focus: true });
+                        }
                     }
                 }
             }

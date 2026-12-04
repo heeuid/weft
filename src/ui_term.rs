@@ -2235,18 +2235,20 @@ impl App {
             s.seen_generation = p.term.generation;
             s.cur = s.cur.min(s.hits.len().saturating_sub(1));
         }
-        let rect = Rect::from_min_size(pos2(inner.right() - 360.0, inner.top() + 2.0), vec2(356.0, 32.0));
+        let rect = Rect::from_min_size(pos2(inner.right() - 384.0, inner.top() + 2.0), vec2(380.0, 32.0));
         ui.painter().rect_filled(rect, CornerRadius::same(6), theme::bg_raised());
         ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0_f32, theme::border()), StrokeKind::Inside);
         let sid = Id::new(("search", id));
         let mut jump: Option<i32> = None;
         let mut close = false;
+        // Enter: up to the match before (older), Shift+Enter: down, as VS
+        // Code's and iTerm's terminal find (the newest at the bottom).
         if ui.memory(|m| m.has_focus(sid)) {
             if take_key(ui, Key::Enter, |m| !m.shift) {
-                jump = Some(1);
+                jump = Some(-1);
             }
             if take_key(ui, Key::Enter, |m| m.shift) {
-                jump = Some(-1);
+                jump = Some(1);
             }
         }
         // Esc already took the focus (egui, before the frame): with nobody
@@ -2261,25 +2263,34 @@ impl App {
             let r = crate::widgets::field(ui, TextEdit::singleline(&mut s.query).id(sid).desired_width(170.0).hint_text("find in scrollback"));
             if s.focus {
                 r.request_focus();
+                // (Opened again: what is in it selected, to type over.)
+                let mut st = TextEdit::load_state(ui.ctx(), sid).unwrap_or_default();
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(s.query.chars().count()))));
+                st.store(ui.ctx(), sid);
                 s.focus = false;
             }
-            if r.changed() {
-                // The new hits at once, the last of them the current one:
-                // Enter then goes to the first. (Counted from the hits of
-                // the text before, the first Enter after the first text
-                // typed went to the second hit.)
+            if r.changed() || s.fresh {
+                // The new hits at once, the newest (the bottom one) the
+                // current one, shown as it is typed; Enter goes up from it.
                 s.hits = p.term.search(&s.query, s.icase);
                 s.seen_generation = p.term.generation;
                 s.cur = s.hits.len().saturating_sub(1);
+                s.fresh = false;
+                if !s.hits.is_empty() {
+                    jump = jump.or(Some(0));
+                }
             }
             let label = if s.hits.is_empty() { "0/0".to_string() } else { format!("{}/{}", s.cur + 1, s.hits.len()) };
             ui.label(egui::RichText::new(label).size(11.5).color(theme::text_dim()));
             if ui.selectable_label(s.icase, "Aa").on_hover_text("ignore case").clicked() {
                 s.icase = !s.icase;
-                s.seen_generation = u64::MAX;
+                s.fresh = true;
                 remember_icase = Some(s.icase);
             }
-            if icons::button(ui, Icon::ChevronDown, "next (Enter)").clicked() {
+            if icons::button(ui, Icon::ChevronUp, "previous, above (Enter)").clicked() {
+                jump = Some(-1);
+            }
+            if icons::button(ui, Icon::ChevronDown, "next, below (Shift+Enter)").clicked() {
                 jump = Some(1);
             }
             if icons::button(ui, Icon::Cross, "close (Esc)").clicked() {
