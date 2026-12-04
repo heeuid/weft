@@ -80,7 +80,7 @@ const FEATURES_KO: &[(&str, &str)] = &[
     ),
     (
         "찾기: 스크롤백, History, 파일, grep",
-        "Ctrl+Shift+F = 지금 페인의 스크롤백에서 찾기(선택한 글자로 시작, 치는 동안 가장 최근 것을 보여 주고 Enter = 위로, Shift+Enter = 아래로). History 탭(Ctrl+Shift+H) = 모든 호스트·날짜의 명령 기록에서 \
+        "Ctrl+Shift+F = 지금 페인의 스크롤백에서 찾기(선택한 글자로 시작, 치는 동안 가장 최근 것을 보여 주고 Enter = 위로, Shift+Enter = 아래로). History 탭(Ctrl+Shift+H, ↑↓로 고르고 Enter로 열기) = 모든 호스트·날짜의 명령 기록에서 \
          명령(text / fuzzy / glob / regex)과 출력을 찾기. Files 탭의 필터 = 루트 아래 파일 이름. /home/me/src/, ~/x, ./x, ../x 처럼 경로를 치면 전체 경로로 맞춰 치는 동안 그 아래가 좁혀지고, 루트 밖 경로는 Enter로 그 폴더로 가거나 파일을 엶. Search 탭 = 파일 내용(grep): 치는 동안 찾고(Enter 필요 없음), 모드·대소문자를 바꾸면 다시 찾음. glob은 줄 어디서든(TODO*fix).",
     ),
     (
@@ -208,7 +208,7 @@ const FEATURES_EN: &[(&str, &str)] = &[
     ),
     (
         "Finding: scrollback, History, files, grep",
-        "Ctrl+Shift+F = find in this pane's scrollback (starting from the text selected; the newest hit shown as you type, Enter = up, Shift+Enter = down). The History tab (Ctrl+Shift+H) = find commands (text / fuzzy / glob / regex) and their output \
+        "Ctrl+Shift+F = find in this pane's scrollback (starting from the text selected; the newest hit shown as you type, Enter = up, Shift+Enter = down). The History tab (Ctrl+Shift+H; Up/Down to choose, Enter to open) = find commands (text / fuzzy / glob / regex) and their output \
          in the record of every host and day. The Files tab's filter = file names under its root; a path typed there (/home/me/src/, ~/x, ./x, ../x) is matched with full paths, narrowing as it is typed, and one outside the root is gone to or opened with Enter. The Search tab = file contents (grep): searched as you type (no Enter needed), again when the mode or case changes; a glob is found anywhere in a line (TODO*fix).",
     ),
     (

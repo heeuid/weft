@@ -49,6 +49,11 @@ Fixed
   the editor's Find, the serial log, History and the palette, `TODO*fix`
   is now found anywhere in a line and only that part is marked (it
   needed `*TODO*fix*`), as text is.
+- **History could not be used from the keyboard.** Ctrl+Shift+H now
+  gives its search field the keyboard, Up and Down choose a command and
+  Enter opens it with its output, as a click does. Its match mode is its
+  own: it was the Files filter's, so setting glob for paths there made
+  History glob too (changing Files' now leaves History as it was).
 
 ## 0.17.2
 

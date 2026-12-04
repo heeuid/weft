@@ -3786,6 +3786,42 @@ fn the_commands_and_history_tabs() {
     assert!(h.app.model.records_window.is_some());
 }
 
+/// History is a list to pick from, as VS Code's quick open: Ctrl+Shift+H
+/// gives its field the keyboard (it did not), Down and Up choose a row,
+/// Enter opens it with its output as a click does, typing starts again at
+/// the first. Its mode is its own: it was the file panel's filter's, and
+/// changing that one leaves History as it was.
+#[test]
+fn history_is_picked_from_by_keys() {
+    use crate::editfind::MatchMode;
+    let (mut h, _file) = shell_harness_in(json!({"sidebar": true}));
+    h.command("history");
+    assert!(h.wait_for(20.0, |h| h.shows("2 of 2 commands")), "both were recorded");
+    let q = h.app.win.id("records-q");
+    assert!(h.ctx.memory(|m| m.has_focus(q)), "the field has the keyboard");
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(h.app.win.records_sel, 1, "the second row: echo hi (newest first)");
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(h.app.win.records_sel, 1, "no row past the last");
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(2);
+    assert!(h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.scratch && f.text.starts_with("$ echo hi\n")), "opened with its output");
+    assert!(h.ctx.memory(|m| m.has_focus(q)), "the field keeps the keyboard");
+    h.type_text("e");
+    assert_eq!(h.app.win.records_sel, 0, "typed: the first again");
+    // The file panel's mode changed: History's stays.
+    h.app.model.settings.history_mode = None;
+    h.app.model.settings.find_mode = MatchMode::Fuzzy;
+    let root = h.dir.display().to_string().replace('\\', "/");
+    h.app.set_root("local", &root);
+    side_tab(&mut h, "Files");
+    let combo = h.at_exact("fuzzy");
+    h.click(combo);
+    h.click_text("regex");
+    assert_eq!(h.app.model.settings.find_mode, MatchMode::Regex, "the filter's mode");
+    assert_eq!(h.app.model.settings.history_mode, Some(MatchMode::Fuzzy), "History's, as it was");
+}
+
 /// "Open memo…": the memos by their first line, found by text, opened by a
 /// click, deleted from the menu; New memo starts one.
 #[test]

@@ -573,6 +573,7 @@ impl App {
             Cmd::History => {
                 self.win.state.sidebar = true;
                 self.win.side.tab = SideTab::History;
+                crate::widgets::focus_later(&self.model.ctx, self.win.id("records-q"));
             }
             Cmd::Records => self.open_records_window(),
             Cmd::Palette => self.win.palette = if self.win.palette.is_some() { None } else { Some(PaletteState::new()) },

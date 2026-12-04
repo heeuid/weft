@@ -123,6 +123,8 @@ pub struct WindowView {
     /// The "Open memo…" window is open.
     pub memo_picker: bool,
     pub records_query: String,
+    /// History's chosen row (Up, Down, Enter), in the rows found.
+    pub records_sel: usize,
     /// Search the output too (else commands only).
     pub records_in_output: bool,
     pub records_host: Option<String>,
@@ -214,6 +216,7 @@ impl WindowView {
             memo_query: String::new(),
             memo_picker: false,
             records_query: String::new(),
+            records_sel: 0,
             records_in_output: false,
             records_host: None,
             serial_dialog: None,

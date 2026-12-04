@@ -175,6 +175,10 @@ impl App {
                 })
                 .response
                 .on_hover_text(before.about());
+            // History read it until it had its own: kept as it was there.
+            if self.model.settings.find_mode != before && self.model.settings.history_mode.is_none() {
+                self.model.settings.history_mode = Some(before);
+            }
         });
         ui.add_space(2.0);
         // A path typed (`/home/me/src/`, `~/x`, `../x`): matched with each

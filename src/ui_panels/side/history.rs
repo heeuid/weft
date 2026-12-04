@@ -37,21 +37,35 @@ impl App {
             self.model.records = Some(crate::records::load(&self.model.data.root));
         }
         let mut reload = false;
+        // Its own mode (it was the file panel's filter's: a glob for paths
+        // there made History's commands glob too).
+        let mut mode = self.model.settings.history_mode.unwrap_or(self.model.settings.find_mode);
+        let was = mode;
+        let mut keys = None;
+        let q_id = self.win.id("records-q");
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 130.0).max(80.0);
-            crate::widgets::field(ui, TextEdit::singleline(&mut self.win.records_query).hint_text("search commands…").desired_width(w));
+            // (The rows are counted below: the choice is fitted to them there.)
+            let edit = TextEdit::singleline(&mut self.win.records_query).hint_text("search commands…").desired_width(w);
+            keys = Some(crate::widgets::list_field(ui, edit, q_id, false, &mut self.win.records_sel, usize::MAX));
             egui::ComboBox::from_id_salt("history-mode")
                 .width(58.0)
-                .selected_text(RichText::new(self.model.settings.find_mode.label()).size(12.0))
+                .selected_text(RichText::new(mode.label()).size(12.0))
                 .show_ui(ui, |ui| {
                     for m in MatchMode::ALL {
-                        ui.selectable_value(&mut self.model.settings.find_mode, m, m.label()).on_hover_text(m.about());
+                        ui.selectable_value(&mut mode, m, m.label()).on_hover_text(m.about());
                     }
                 });
             if icons::button(ui, Icon::Refresh, "read the records again").clicked() {
                 reload = true;
             }
         });
+        if mode != was {
+            self.model.settings.history_mode = Some(mode);
+            self.win.records_sel = 0;
+            self.save_settings();
+        }
+        let keys = keys.expect("drawn");
         let all = self.model.records.take().unwrap_or_default();
         // Wrapped: in a narrow panel (or a wider font, Linux's) Records… was
         // cut off at the panel's edge, out of reach.
@@ -81,7 +95,7 @@ impl App {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (&q, self.model.settings.find_mode.label(), self.win.records_in_output, &self.win.records_host, all.len()).hash(&mut h);
+            (&q, mode.label(), self.win.records_in_output, &self.win.records_host, all.len()).hash(&mut h);
             h.finish()
         };
         let cache_id = self.win.id("history-hits");
@@ -91,7 +105,7 @@ impl App {
         let hits = match cached {
             Some((k, hits)) if k == key => hits,
             _ => {
-                let hits = Arc::new(history_matches(&all, &q, self.model.settings.find_mode, self.win.records_in_output, self.win.records_host.as_deref()));
+                let hits = Arc::new(history_matches(&all, &q, mode, self.win.records_in_output, self.win.records_host.as_deref()));
                 ui.data_mut(|d| d.insert_temp(cache_id, (key, hits.clone())));
                 hits
             }
@@ -106,14 +120,20 @@ impl App {
         ui.label(RichText::new(format!("{} of {} commands", hits.len(), all.len())).size(11.0).color(theme::text_faint()));
         let pane = self.active_pane_id();
         let mut open: Option<&Record> = None;
-        ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 40.0, hits.len(), |ui, range| {
-            for &i in &hits[range] {
+        // The chosen row: Enter opens it, as a click.
+        let sel = self.win.records_sel.min(hits.len().saturating_sub(1));
+        self.win.records_sel = sel;
+        if keys.enter {
+            open = hits.get(sel).map(|&i| &all[i]);
+        }
+        let row = 40.0 + ui.spacing().item_spacing.y;
+        let area = crate::widgets::rows_in_view(ui, ScrollArea::vertical().auto_shrink([false, false]), "history-rows", row, ui.available_height(), sel, keys.moved);
+        area.show_rows(ui, 40.0, hits.len(), |ui, range| {
+            for (k, &i) in hits[range.clone()].iter().enumerate() {
                 let r = &all[i];
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                crate::widgets::row_fill(ui, rect, range.start + k == sel && keys.response.has_focus(), resp.hovered());
                 let pt = ui.painter();
-                if resp.hovered() {
-                    pt.rect_filled(rect, CornerRadius::same(5), theme::bg_hover());
-                }
                 let (icon, col) = match r.exit {
                     Some(0) => (Icon::Check, theme::success()),
                     None => (Icon::Dot, theme::text_faint()),

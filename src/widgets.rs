@@ -17,6 +17,98 @@ pub fn field(ui: &mut Ui, edit: egui::TextEdit<'_>) -> egui::Response {
     out.response
 }
 
+/// What a list's search field did this frame.
+pub struct ListField {
+    pub response: egui::Response,
+    /// The chosen row moved (by a key, or to the first as typed): to be
+    /// scrolled into view.
+    pub moved: bool,
+    /// Enter, with a row to take.
+    pub enter: bool,
+}
+
+/// A search field over a list (History, help, memos, tabs, fonts,
+/// branches): focused when it appears if `on_appear` (a window or menu
+/// just opened) or when asked (`focus_later`); while it has the keyboard
+/// Up and Down, Page Up and Page Down move the chosen row `sel` and Enter
+/// takes it, the field keeping the keyboard, as VS Code's quick open and
+/// the palette; what is typed starts the choice again at the first row.
+pub fn list_field(ui: &mut Ui, edit: egui::TextEdit<'_>, id: Id, on_appear: bool, sel: &mut usize, len: usize) -> ListField {
+    let ctx = ui.ctx().clone();
+    let pass = ctx.cumulative_pass_nr();
+    let last: Option<u64> = ctx.data(|d| d.get_temp(id.with("last")));
+    ctx.data_mut(|d| d.insert_temp(id.with("last"), pass));
+    let asked = ctx.data_mut(|d| d.remove_temp::<bool>(id.with("focus"))).unwrap_or(false);
+    let appeared = on_appear && last.is_none_or(|l| l + 1 < pass);
+    let (mut moved, mut enter) = (false, false);
+    if len > 0 && ui.memory(|m| m.has_focus(id)) {
+        let key = |k: egui::Key| crate::ui_term::take_key(ui, k, |m| m.is_none());
+        let at = *sel as isize;
+        let to = if key(egui::Key::ArrowDown) {
+            at + 1
+        } else if key(egui::Key::ArrowUp) {
+            at - 1
+        } else if key(egui::Key::PageDown) {
+            at + 10
+        } else if key(egui::Key::PageUp) {
+            at - 10
+        } else {
+            at
+        };
+        if to != at {
+            // (len may be "not counted yet": usize::MAX.)
+            *sel = to.clamp(0, len.saturating_sub(1).min(isize::MAX as usize) as isize) as usize;
+            moved = true;
+        }
+        enter = key(egui::Key::Enter);
+    }
+    let response = field(ui, edit.id(id));
+    if appeared || asked {
+        response.request_focus();
+    }
+    if response.changed() {
+        *sel = 0;
+        moved = true;
+    }
+    *sel = (*sel).min(len.saturating_sub(1));
+    ListField { response, moved, enter: enter && len > 0 }
+}
+
+/// The list field `id` takes the keyboard the next time it is drawn (a
+/// command that shows it: Ctrl+Shift+H for History).
+pub fn focus_later(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| d.insert_temp(id.with("focus"), true));
+}
+
+/// A list's rows drawn by `show_rows` (only those in view), the chosen one
+/// `sel` brought into view when it `moved`: where the area must be
+/// scrolled to, from where it is (`row`: a row's height, spacing and all).
+pub fn rows_in_view(ui: &Ui, area: egui::ScrollArea, salt: &str, row: f32, view: f32, sel: usize, moved: bool) -> egui::ScrollArea {
+    let area = area.id_salt(salt);
+    if !moved {
+        return area;
+    }
+    let id = ui.make_persistent_id(egui::Id::new(salt));
+    let top = egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |s| s.offset.y);
+    let (a, b) = (sel as f32 * row, (sel + 1) as f32 * row);
+    if a < top {
+        area.vertical_scroll_offset(a)
+    } else if b > top + view {
+        area.vertical_scroll_offset(b - view)
+    } else {
+        area
+    }
+}
+
+/// The chosen row's background (the hovered one's is lighter).
+pub fn row_fill(ui: &Ui, rect: Rect, chosen: bool, hovered: bool) {
+    if chosen {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), theme::tint(theme::accent(), 45));
+    } else if hovered {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), theme::bg_hover());
+    }
+}
+
 /// A password field's: Paste and Select all only (what is in it is not
 /// to be copied out).
 pub fn secret_field(ui: &mut Ui, edit: egui::TextEdit<'_>) -> egui::Response {

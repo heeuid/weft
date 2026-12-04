@@ -2262,11 +2262,8 @@ impl App {
             ui.add_space(20.0);
             let r = crate::widgets::field(ui, TextEdit::singleline(&mut s.query).id(sid).desired_width(170.0).hint_text("find in scrollback"));
             if s.focus {
-                r.request_focus();
                 // (Opened again: what is in it selected, to type over.)
-                let mut st = TextEdit::load_state(ui.ctx(), sid).unwrap_or_default();
-                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(s.query.chars().count()))));
-                st.store(ui.ctx(), sid);
+                crate::widgets::focus_all(ui, &r, s.query.chars().count());
                 s.focus = false;
             }
             if r.changed() || s.fresh {

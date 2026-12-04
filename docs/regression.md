@@ -380,6 +380,7 @@ What the numbers don't show:
 | Windows come back with weft: closed and started again, the other windows open again, each with its tabs and its files (kept in the main window's place in state.json); one closed before does not come back | `regress::windows_come_back_with_weft` |
 | The Search tab searches as typed (no Enter, one search a moment after the last key), again when ignore case or the mode changes; a bad regex said under the field, not toasted; a glob found anywhere in a line, that part marked; emptied, the results go | `regress::the_search_tab_searches_as_typed` |
 | Two searches at once: the second's shown, the first's answer passed over; one going on shows its seconds and Stop, which asks its host | `regress::a_search_is_replaced_or_stopped` |
+| History is a list to pick from: Ctrl+Shift+H gives its field the keyboard, Down/Up choose a row, Enter opens it with its output (the field keeps the keyboard), typing starts at the first again; its mode is its own (changing the file panel's leaves it as it was) | `regress::history_is_picked_from_by_keys` |
 | The Commands tab: newest first, how each ended, a click goes to it, copy command and output. History: what was recorded, found by text, in the output when asked, opened with its output; Records… | `regress::the_commands_and_history_tabs` |
 | New folder, new file, rename, delete (this PC) | `host::tests::file_operations`, `fileops::tests::parents_and_names` |
 | The same as the remote agent does them (agent.py, run by python) | `host::tests::agent_file_operations_match_the_local_ones` |
