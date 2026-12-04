@@ -97,7 +97,7 @@ const FEATURES_KO: &[(&str, &str)] = &[
          Space = 스테이지/해제. diff 탭: Inline / Side by side, 바뀐 줄을 한 줄로, F7 / Shift+F7 = 다음 / 이전 변경, @@ 줄의 버튼 = 그 hunk 스테이지·해제·되돌리기, \
          줄 클릭(Shift+클릭 = 범위) = 고른 줄만. Blame(Files나 에디터 탭 우클릭): 줄마다 마지막으로 바꾼 커밋, 왼쪽 클릭 = 그 커밋의 변경. \
          충돌: Git 탭의 ours / theirs = 그쪽 파일로 해결, 에디터의 충돌 막대 = 블록마다 ours / theirs / both. Log: 커밋 그래프, \
-         메시지·작성자·경로·내용·해시로 찾기, Branches: 메뉴 = 보여 줄 브랜치(체크아웃한 것, 전부, 고른 것), 우클릭 = 비교·브랜치·태그·체크아웃·cherry-pick·revert·reset. \
+         메시지·작성자·경로·내용·해시로 찾기(치는 동안 찾음, 해시는 Enter; 메시지 낱말은 순서 상관없이), Branches: 메뉴 = 보여 줄 브랜치(체크아웃한 것, 전부, 고른 것), 우클릭 = 비교·브랜치·태그·체크아웃·cherry-pick·revert·reset. \
          Branches(구역): 브랜치·원격 브랜치·태그·stash, 더블클릭 = 체크아웃, 우클릭 = 체크아웃·새 브랜치·이름 바꾸기·삭제·Log에서 보기·비교, \
          Stash changes(메시지 선택), stash 우클릭 = Apply·Pop·Drop. Ctrl+Shift+G = Git 탭. \
          fetch·pull·push는 그 호스트의 터미널에서 실행합니다.",
@@ -229,7 +229,7 @@ const FEATURES_EN: &[(&str, &str)] = &[
          or discard that hunk, click a line (Shift+click: a run) = those lines alone. Blame (right-click a file in Files or its editor tab): \
          each line's last commit, a click on its left = that commit's change. Conflicts: the Git tab's ours / theirs = that side's \
          file, resolved; the editor's conflict bar = each block as ours, theirs or both. The Log: the commit graph, found by \
-         message, author, path, content or hash; the Branches: menu = whose commits (the one checked out, all, those ticked); right-click = \
+         message, author, path, content or hash (as you type, a hash on Enter; a message's words in any order); the Branches: menu = whose commits (the one checked out, all, those ticked); right-click = \
          compare, branch, tag, check out, cherry-pick, revert, reset. Branches (the section): branches, remote branches, tags, stashes; \
          double-click = check out, right-click = check out, new branch, rename, delete, show in the Log, compare; Stash changes (with a \
          message or none), a stash's right-click = Apply, Pop, Drop. Ctrl+Shift+G = \

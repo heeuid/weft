@@ -7389,10 +7389,19 @@ fn the_history_finds_and_shows_commits() {
     assert!(h.wait_for(5.0, |h| sel(h).is_some() && sel(h) != needle), "↓: the next commit");
     h.key(Key::ArrowUp, Modifiers::NONE);
     assert!(h.wait_for(5.0, |h| sel(h) == needle), "↑: back");
-    // Found by its message.
+    // Found by its message as typed (no Enter), the words in any order.
     h.click(h.at("words in the commit message"));
+    h.type_text("commit needle");
+    assert!(h.wait_for(15.0, |h| h.shows("the needle commit") && !h.shows("first commit")), "found as typed, any order");
+    // By a path typed whole, as copied (on Windows with \): the work tree's.
+    let whole = dir.join("b.txt").display().to_string();
+    h.app.win.git.history.values_mut().next().unwrap().find = weft_core::gitlog::Find::Path;
+    h.key(Key::A, Modifiers::COMMAND);
+    h.type_text(&whole);
+    assert!(h.wait_for(15.0, |h| h.shows("on the side") && !h.shows("the needle commit") && !h.shows("first commit")), "by the path {whole}: {:?}", h.app.win.git.history.values().next().map(|x| x.error.clone()));
+    h.app.win.git.history.values_mut().next().unwrap().find = weft_core::gitlog::Find::Message;
+    h.key(Key::A, Modifiers::COMMAND);
     h.type_text("needle");
-    h.key(Key::Enter, Modifiers::NONE);
     assert!(h.wait_for(15.0, |h| h.shows("the needle commit") && !h.shows("first commit")), "found");
     // Its changes, in a tab.
     let row = h.at("the needle commit");

@@ -75,6 +75,11 @@ Fixed
   from the cursor, as VS Code: the next match after it (round past the
   end), the word selected when opened from one, the same match while
   more is typed; in a diff, from the selection or the top of the view.
+- **The Git log's search waited for Enter and took words as a phrase.**
+  It now finds as you type (a hash still on Enter: part of one is no
+  commit), a message by its words in any order, and a path typed whole
+  (as copied, with `\` on Windows, any case of the drive) as the work
+  tree's.
 
 ## 0.17.2
 

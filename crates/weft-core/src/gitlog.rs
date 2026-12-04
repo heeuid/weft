@@ -176,13 +176,35 @@ impl Find {
 
     pub fn hint(self) -> &'static str {
         match self {
-            Find::Message => "words in the commit message",
+            Find::Message => "words in the commit message, any order",
             Find::Author => "the author's name or mail",
-            Find::Path => "a file or a folder (relative to the work tree)",
+            Find::Path => "a file or a folder, in the work tree",
             Find::Content => "text added or removed by the commit (git log -S)",
-            Find::Hash => "a commit's hash, a branch or a tag",
+            Find::Hash => "a commit's hash, a branch or a tag, then Enter",
         }
     }
+}
+
+/// A path typed to find commits by, as git takes it: one in the work tree
+/// `top` given whole (as copied: on Windows with \\ and any case of its
+/// drive and folders) made relative to it, "." the tree itself; others
+/// as they are.
+pub fn tree_path(top: &str, q: &str) -> String {
+    let q = q.trim();
+    let windows = top.as_bytes().get(1) == Some(&b':');
+    let p = if windows { q.replace('\\', "/") } else { q.to_string() };
+    let top = top.trim_end_matches('/');
+    let same = |a: &str, b: &str| if windows { a.eq_ignore_ascii_case(b) } else { a == b };
+    if p.len() >= top.len() && p.is_char_boundary(top.len()) && same(&p[..top.len()], top) {
+        let rest = &p[top.len()..];
+        if rest.is_empty() || rest == "/" {
+            return ".".into();
+        }
+        if let Some(r) = rest.strip_prefix('/') {
+            return r.to_string();
+        }
+    }
+    p
 }
 
 /// A name typed for git (a branch, a tag, a commit to look for) that git
@@ -222,7 +244,11 @@ pub fn args(all: bool, refs: &[String], find: Option<(Find, &str)>, skip: usize,
     let mut a: Vec<String> = vec!["-c".into(), "log.showSignature=false".into(), "log".into(), FORMAT.into(), "--topo-order".into(), format!("-n{count}"), format!("--skip={skip}"), "--no-color".into()];
     let mut path = None;
     match find.filter(|(_, q)| !q.trim().is_empty()) {
-        Some((Find::Message, q)) => a.extend(["-i".into(), "-F".into(), format!("--grep={q}")]),
+        // Each word, in any order (it was the words as one phrase).
+        Some((Find::Message, q)) => {
+            a.extend(["-i".into(), "-F".into(), "--all-match".into()]);
+            a.extend(q.split_whitespace().map(|w| format!("--grep={w}")));
+        }
         Some((Find::Author, q)) => a.extend(["-i".into(), "-F".into(), format!("--author={q}")]),
         Some((Find::Content, q)) => a.push(format!("-S{q}")),
         Some((Find::Path, q)) => path = Some(q.trim().to_string()),
@@ -309,11 +335,25 @@ mod tests {
         assert_eq!((rows[3].node, rows[3].into.clone()), (0, vec![0, 1]), "b: both lanes come into it");
     }
 
+    /// A path typed whole is made the work tree's.
+    #[test]
+    fn a_whole_path_is_the_work_trees() {
+        assert_eq!(tree_path("C:/src/weft", r"C:\src\weft\src\app.rs"), "src/app.rs", "as Explorer copies it");
+        assert_eq!(tree_path("C:/src/weft", "c:/SRC/weft/docs/"), "docs/", "any case on Windows");
+        assert_eq!(tree_path("C:/src/weft", "C:/src/weft"), ".");
+        assert_eq!(tree_path("C:/src/weft", "C:/src/weftx/a"), "C:/src/weftx/a", "not a folder of it");
+        assert_eq!(tree_path("/home/me/p", " /home/me/p/a b.txt "), "a b.txt");
+        assert_eq!(tree_path("/home/me/p", "/home/me/P/a"), "/home/me/P/a", "case kept on Linux");
+        assert_eq!(tree_path("/home/me/p", r"src\x"), r"src\x", "a backslash is a name's on Linux");
+        assert_eq!(tree_path("/home/me/p", "src/x"), "src/x");
+    }
+
     /// Each way of finding asks git for its own; all branches or the one.
     #[test]
     fn finding_asks_git() {
-        let a = args(true, &[], Some((Find::Message, "fix bug")), 0, 200);
-        assert!(a.contains(&"--grep=fix bug".to_string()) && a.contains(&"-F".to_string()) && a.contains(&"--all".to_string()));
+        let a = args(true, &[], Some((Find::Message, "fix  bug")), 0, 200);
+        assert!(a.contains(&"--grep=fix".to_string()) && a.contains(&"--grep=bug".to_string()) && a.contains(&"--all-match".to_string()), "each word: {a:?}");
+        assert!(a.contains(&"-F".to_string()) && a.contains(&"--all".to_string()));
         let a = args(false, &[], Some((Find::Path, "src/app.rs")), 200, 200);
         assert_eq!(a[a.len() - 2..], ["--".to_string(), "src/app.rs".to_string()]);
         assert_eq!(args(false, &[], Some((Find::Hash, "side")), 0, 10).last().map(String::as_str), Some("--"), "a branch named as a file: never the file");

@@ -77,6 +77,9 @@ pub struct History {
     rows_filtered: bool,
     /// The branches and tags asked for (an answer to an older asking is old).
     refs_asking: u64,
+    /// When the search was last typed in: found as typed, once the keys
+    /// rest.
+    typed_at: Option<Instant>,
 }
 
 impl History {
@@ -129,6 +132,7 @@ impl App {
         h.asking += 1;
         h.asked_n = if more { h.fetched.clamp(PAGE, PAGE_MOST) } else { count.clamp(PAGE, PAGE_MOST) };
         let skip = if more { h.fetched } else { 0 };
+        let q = if find == Find::Path { gitlog::tree_path(top, &q) } else { q };
         let args = gitlog::args(all, &refs, Some((find, q.as_str())), skip, h.asked_n);
         let asking = h.asking;
         // The branches and tags too (one made or deleted since).
@@ -255,6 +259,9 @@ impl App {
         // The search.
         ui.horizontal(|ui| {
             let r = crate::widgets::field(ui, TextEdit::singleline(&mut h.query).hint_text(h.find.hint()).desired_width((ui.available_width() - 90.0).max(80.0)));
+            if r.changed() {
+                h.typed_at = Some(Instant::now());
+            }
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 ask = true;
             }
@@ -358,6 +365,19 @@ impl App {
                 }
             }
         });
+        // Found as typed, 0.4 s after the last key (it was on Enter only),
+        // as the Search tab; a hash on Enter (part of one is no commit).
+        if let Some(t) = h.typed_at {
+            let shown = h.shown.as_ref().map(|s| (s.0.as_str(), s.1));
+            let wait = if h.query.trim().is_empty() { std::time::Duration::ZERO } else { std::time::Duration::from_millis(400) };
+            if ask || h.find == Find::Hash || shown == Some((h.query.as_str(), h.find)) {
+                h.typed_at = None;
+            } else if t.elapsed() >= wait {
+                (ask, h.typed_at) = (true, None);
+            } else {
+                ui.ctx().request_repaint_after(wait - t.elapsed());
+            }
+        }
         if ask && h.find == Find::Hash && gitlog::option_like(&h.query) {
             ask = false;
             h.error = Some(format!("{}: not a commit, a branch or a tag", h.query.trim()));
