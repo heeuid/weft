@@ -714,6 +714,10 @@ pub struct Settings {
     /// How a diff is shown (inline or side by side, …).
     #[serde(default)]
     pub diff: crate::diffview::DiffPrefs,
+    /// The most the editor's hover takes, in columns and lines of its font
+    /// (bigger with the font), as its edge was dragged; none: 80 by 20.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hover_size: Option<[f32; 2]>,
     /// Pythons tried on remote hosts, in order (host::DEFAULT_PYTHONS).
     #[serde(default = "d_pythons")]
     pub remote_python: Vec<String>,
@@ -867,7 +871,7 @@ impl Default for Settings {
                 },
             });
         }
-        Settings { font_size: d_font(), ui_scale: 1.0, profiles, show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), history_mode: None, palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, right_click: d_right_click(), console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), lsp: Default::default(), restore_windows: d_restore() }
+        Settings { font_size: d_font(), ui_scale: 1.0, profiles, show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), history_mode: None, palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, right_click: d_right_click(), console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), hover_size: None, remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), lsp: Default::default(), restore_windows: d_restore() }
     }
 }
 

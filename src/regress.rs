@@ -7823,6 +7823,101 @@ fn editor_with_a_language_server(host: &str, profiles: serde_json::Value) {
     std::thread::sleep(std::time::Duration::from_millis(700));
     h.frames(3);
     assert!(h.app.win.lsp.shown.is_none(), "Esc: gone, and not back on the same word");
+    // Its corner dragged: bigger, by as much as the pointer went, and kept
+    // (settings); a double click on it: back to the size that fits.
+    let other = char_at(1.0, 1.0);
+    h.hover(other);
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.is_positive())), "hover on another word");
+    h.frames(3);
+    let rect = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    h.drag(rect.max - egui::vec2(3.0, 3.0), rect.max + egui::vec2(117.0, 77.0));
+    h.frames(3);
+    let grown = h.app.win.lsp.shown.as_ref().map(|s| s.rect);
+    assert!(grown.is_some_and(|g| g.min == rect.min && (g.size() - rect.size() - egui::vec2(120.0, 80.0)).length() < 4.0), "bigger by the drag: {rect:?} -> {grown:?}");
+    assert!(h.app.model.settings.hover_size.is_some(), "its size kept");
+    let saved = std::fs::read_to_string(h.dir.join("settings.json")).unwrap_or_default();
+    assert!(saved.contains("hover_size"), "saved: {saved}");
+    let grown = grown.unwrap();
+    h.double_click(grown.max - egui::vec2(3.0, 3.0));
+    h.frames(3);
+    assert!(h.app.model.settings.hover_size.is_none(), "a double click on the corner: the size that fits again");
+    assert!(h.app.win.lsp.shown.as_ref().is_some_and(|s| (s.rect.size() - rect.size()).length() < 1.0), "as it was");
+    // One side alone: that one follows, the other stays.
+    let r0 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    h.drag(egui::pos2(r0.right() - 2.0, r0.top() + 4.0), egui::pos2(r0.right() + 58.0, r0.top() + 4.0));
+    h.frames(3);
+    let r1 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    assert!((r1.width() - r0.width() - 60.0).abs() < 2.0 && (r1.height() - r0.height()).abs() < 1.0, "the right edge: wider only: {r0:?} -> {r1:?}");
+    h.drag(egui::pos2(r1.left() + 4.0, r1.bottom() - 2.0), egui::pos2(r1.left() + 4.0, r1.bottom() + 38.0));
+    h.frames(3);
+    let r2 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    assert!((r2.height() - r1.height() - 40.0).abs() < 2.0 && (r2.width() - r1.width()).abs() < 1.0, "the bottom edge: taller only: {r1:?} -> {r2:?}");
+    // (The side not dragged keeps its kept lines, whatever room is left:
+    // more than the screen has here.)
+    if let Some(s) = h.app.model.settings.hover_size.as_mut() {
+        s[1] = 100.0;
+    }
+    h.frames(2);
+    let lines = h.app.model.settings.hover_size.map(|s| s[1]);
+    h.drag(egui::pos2(r2.right() - 2.0, r2.top() + 4.0), egui::pos2(r2.right() + 8.0, r2.top() + 4.0));
+    h.frames(3);
+    assert_eq!(h.app.model.settings.hover_size.map(|s| s[1]), lines, "the right edge leaves the lines");
+    let r2 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    // Kept in columns: the font made bigger, so is it (its width as sized).
+    let font = h.app.model.settings.font_size;
+    h.app.model.settings.font_size = font + 6.0;
+    h.frames(4);
+    let wide = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    let (cols, cw) = (h.app.model.settings.hover_size.unwrap()[0], h.ctx.fonts(|f| f.glyph_width(&egui::FontId::monospace(font + 5.0), 'x')));
+    assert!((wide.width() - (cols * cw + 14.0)).abs() < 2.0 && wide.width() > r2.width() + 20.0, "{cols} columns of the bigger font: {r2:?} -> {wide:?}");
+    h.app.model.settings.font_size = font;
+    h.frames(4);
+    let r2 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    // Past the screen: its edges stop at the screen's, where it was.
+    h.drag(r2.max - egui::vec2(3.0, 3.0), egui::pos2(1700.0, 1300.0));
+    h.frames(3);
+    let r3 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    assert!(r3.min == r2.min && r3.max.x <= 1200.5 && r3.max.y <= 800.5 && r3.max.x > 1190.0 && r3.max.y > 790.0, "to the screen's edge, not moved: {r2:?} -> {r3:?}");
+    // Esc while its edge is held: it goes, and the size is taken once let go.
+    let r3 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    let grip = r3.max - egui::vec2(3.0, 3.0);
+    h.frame(vec![egui::Event::PointerMoved(grip)]);
+    h.frame(vec![h.button(grip, egui::PointerButton::Primary, true)]);
+    for k in 1..=3 {
+        h.frame(vec![egui::Event::PointerMoved(grip - egui::vec2(20.0, 20.0) * k as f32)]);
+    }
+    assert!(h.app.win.lsp.sizing.is_some(), "being sized");
+    h.key(Key::Escape, Modifiers::NONE);
+    let up = grip - egui::vec2(60.0, 60.0);
+    h.frame(vec![h.button(up, egui::PointerButton::Primary, false)]);
+    h.frames(2);
+    assert!(h.app.win.lsp.shown.is_none() && h.app.win.lsp.sizing.is_none(), "gone, and no longer sized");
+    // Shown again (another word): a menu opened over it is on top of it
+    // (the toolbar's), and a right click's menu sends it away.
+    h.hover(on_word);
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.is_positive())), "hover on a word again");
+    h.frames(3);
+    h.click(h.at("fake-lsp 1.0"));
+    let hover_layer = egui::LayerId::new(egui::Order::Foreground, h.app.win.id("lsp-hover"));
+    let top = h.ctx.memory(|m| m.areas().top_layer_id(egui::Order::Foreground));
+    let drawn = h.ctx.memory(|m| m.areas().visible_last_frame(&hover_layer));
+    assert!(h.app.win.lsp.shown.is_some() && drawn && h.shows("Find references") && top.is_some() && top != Some(hover_layer), "the toolbar's menu over the hover (drawn among them {drawn}): {top:?}");
+    h.click(h.at("fake-lsp 1.0"));
+    h.frames(2);
+    assert!(!h.shows("Find references"), "the menu closed");
+    h.hover(other);
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.is_some()), "hover shown before the right click");
+    // A right click with it shown: the menu, the hover out of its way.
+    h.right_click(other);
+    h.frames(2);
+    assert!(h.shows("Find references") && h.app.win.lsp.shown.is_none(), "the menu, not under the hover");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    h.frames(3);
+    assert!(h.app.win.lsp.shown.is_none(), "not back while the menu is open");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
+    put(&mut h, 0);
+    h.frames(2);
     // F8 / Shift+F8: from problem to problem ("bad" at 5 and 9), round
     // from the last to the first.
     for (shift, at) in [(false, 5), (false, 9), (false, 5), (true, 9)] {

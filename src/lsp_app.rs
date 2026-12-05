@@ -261,6 +261,8 @@ pub struct LspView {
     /// What is shown for a word, where: it stays while the pointer is on
     /// the word or over it (to read, scroll and copy it), a moment after.
     pub shown: Option<Shown>,
+    /// Its edge being dragged: the sides that follow the pointer (1 or 0).
+    pub sizing: Option<egui::Vec2>,
     listing: Option<Listing>,
     /// Lines of this PC's files for a listing, read on a thread.
     local_lines: Option<std::sync::mpsc::Receiver<(u64, LineTexts)>>,
@@ -280,6 +282,9 @@ pub struct Shown {
     pub rect: egui::Rect,
     /// When the pointer left both.
     left: Option<Instant>,
+    /// The sides dragged while it is shown (1 or 0): those keep the size
+    /// they were given (not back to what its text takes).
+    sized: egui::Vec2,
 }
 
 /// A place in a file, for Go back / Go forward: its line and column in
@@ -1404,6 +1409,7 @@ impl App {
     /// problems, a little longer before the server is asked); a word
     /// Ctrl+clicked: its definition.
     pub fn lsp_pointer(&mut self, ui: &egui::Ui, idx: usize, at: Option<usize>, click: Option<usize>) {
+        self.end_sizing(ui);
         if let Some(c) = click {
             self.win.lsp.probe = None;
             self.win.lsp.hover = None;
@@ -1412,6 +1418,15 @@ impl App {
         }
         let Some(f) = self.win.editor.tabs.get(idx).map(|t| &self.model.docs[t.doc]) else { return };
         let panel = ui.id();
+        // A menu open (the right click's): the hover out of its way, and
+        // not back till the pointer is on another word (as VS Code).
+        if ui.ctx().is_context_menu_open() {
+            self.win.lsp.shown = None;
+            if let Some(p) = self.win.lsp.probe.as_mut() {
+                p.dismissed = true;
+            }
+            return;
+        }
         // Esc: the hover shown goes (till the pointer is on another word).
         if self.win.lsp.shown.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.win.lsp.shown = None;
@@ -1474,10 +1489,19 @@ impl App {
             Some(s) if same => s.anchor,
             _ => ui.input(|i| i.pointer.hover_pos()).unwrap_or_default() + vec2(4.0, 18.0),
         };
-        let rect = self.win.lsp.shown.as_ref().filter(|_| same).map(|s| s.rect).unwrap_or(egui::Rect::NOTHING);
-        self.win.lsp.shown = Some(Shown { panel, host, path, word, anchor, problems, hover, rect, left: None });
+        let (rect, sized) = self.win.lsp.shown.as_ref().filter(|_| same).map_or((egui::Rect::NOTHING, egui::Vec2::ZERO), |s| (s.rect, s.sized));
+        self.win.lsp.shown = Some(Shown { panel, host, path, word, anchor, problems, hover, rect, left: None, sized });
         let id = self.win.id("lsp-hover");
         self.draw_shown(ui, id);
+    }
+
+    /// The hover's edge let go (wherever, the hover gone meanwhile or
+    /// not): its size saved.
+    fn end_sizing(&mut self, ui: &egui::Ui) {
+        if self.win.lsp.sizing.is_some() && !ui.input(|i| i.pointer.primary_down()) {
+            self.win.lsp.sizing = None;
+            self.save_settings();
+        }
     }
 
     /// The pointer is not on the shown hover's word (on another, or off
@@ -1489,7 +1513,7 @@ impl App {
             return;
         }
         let on_word = word.is_some_and(|w| w == s.word);
-        let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| s.rect.expand(6.0).contains(p));
+        let over = self.win.lsp.sizing.is_some() || ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| s.rect.expand(6.0).contains(p));
         if on_word || over {
             s.left = None;
         } else {
@@ -1505,15 +1529,48 @@ impl App {
     }
 
     /// The hover shown: problems, then what the server said, in a box
-    /// that scrolls and whose text can be selected and copied.
+    /// that scrolls and whose text can be selected and copied, in the
+    /// editor's font size. Its right or bottom edge or its corner dragged:
+    /// the most it takes, kept (settings); a double click on the corner:
+    /// back to 80 columns by 20 lines.
     fn draw_shown(&mut self, ui: &egui::Ui, id: egui::Id) {
+        self.end_sizing(ui);
+        let mono = egui::FontId::monospace(self.model.settings.font_size - 1.0);
+        let cell = ui.fonts(|f| vec2(f.glyph_width(&mono, 'x'), f.row_height(&mono)));
+        let popup = egui::Frame::popup(ui.style());
+        let margin = popup.total_margin().sum();
+        let screen = ui.ctx().screen_rect();
+        // In columns and lines (bigger with the font), within the screen.
+        let kept = self.model.settings.hover_size.unwrap_or([80.0, 20.0]);
+        let most = (vec2(kept[0], kept[1]) * cell).min(screen.size() - margin);
+        let sizing = self.win.lsp.sizing;
         let Some(s) = self.win.lsp.shown.as_mut() else { return };
-        let r = egui::Area::new(id).order(egui::Order::Tooltip).fixed_pos(s.anchor).constrain(true).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_max_width(560.0);
-                egui::ScrollArea::vertical().max_height(360.0).auto_shrink([true, true]).show(ui, |ui| {
+        enum Grip {
+            Start(egui::Vec2, egui::Vec2, egui::Vec2),
+            By(egui::Vec2, egui::Vec2),
+            Reset,
+        }
+        let mut grip = None;
+        if let Some(d) = sizing {
+            s.sized = s.sized.max(d);
+        }
+        let follow = s.sized;
+        // Above the text, under any menu opened after it (a tooltip would
+        // be over them all).
+        let r = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(s.anchor).constrain(true).show(ui.ctx(), |ui| {
+            let frame = popup.show(ui, |ui| {
+                // The sides dragged take the most, not what the text takes.
+                ui.set_max_width(most.x);
+                // (The area is as big as it was: made bigger.)
+                if follow.x > 0.0 {
+                    ui.set_min_width(most.x);
+                }
+                if follow.y > 0.0 {
+                    ui.set_min_height(most.y);
+                }
+                egui::ScrollArea::vertical().max_height(most.y).min_scrolled_height(0.0).auto_shrink([follow.x == 0.0, follow.y == 0.0]).show(ui, |ui| {
                     for (sev, msg) in &s.problems {
-                        ui.add(egui::Label::new(RichText::new(msg).color(severity_color(*sev)).size(12.5)).selectable(true));
+                        ui.add(egui::Label::new(RichText::new(msg).color(severity_color(*sev)).size(mono.size)).selectable(true));
                     }
                     if let Some(h) = &s.hover {
                         if !s.problems.is_empty() {
@@ -1521,12 +1578,74 @@ impl App {
                         }
                         // Code blocks as they are; their fences left out.
                         let text: String = h.lines().filter(|l| !l.trim_start().starts_with("```")).collect::<Vec<_>>().join("\n");
-                        ui.add(egui::Label::new(RichText::new(text.trim()).font(egui::FontId::monospace(12.0)).color(theme::text())).selectable(true));
+                        ui.add(egui::Label::new(RichText::new(text.trim()).font(mono.clone()).color(theme::text())).selectable(true));
                     }
                 });
             });
+            // Its right edge, its bottom edge, its corner (apart: where
+            // they would meet, the corner).
+            let o = frame.response.rect;
+            let grips = [
+                (egui::Rect::from_min_max(egui::pos2(o.right() - 5.0, o.top()), egui::pos2(o.right(), o.bottom() - 14.0)), vec2(1.0, 0.0), egui::CursorIcon::ResizeHorizontal),
+                (egui::Rect::from_min_max(egui::pos2(o.left(), o.bottom() - 5.0), egui::pos2(o.right() - 14.0, o.bottom())), vec2(0.0, 1.0), egui::CursorIcon::ResizeVertical),
+                (egui::Rect::from_min_max(o.max - vec2(14.0, 14.0), o.max), vec2(1.0, 1.0), egui::CursorIcon::ResizeNwSe),
+            ];
+            for (n, (rect, sides, icon)) in grips.into_iter().enumerate() {
+                let g = ui.interact(rect, id.with(("grip", n)), egui::Sense::click_and_drag());
+                if g.hovered() || g.dragged() {
+                    ui.ctx().set_cursor_icon(icon);
+                }
+                if n == 2 {
+                    // Its lines, as a window's resize corner.
+                    let stroke = egui::Stroke::new(1.0_f32, ui.style().interact(&g).fg_stroke.color);
+                    let mut w = 2.0;
+                    while w <= rect.width() {
+                        ui.painter().line_segment([egui::pos2(o.right() - w, o.bottom() - 1.0), egui::pos2(o.right() - 1.0, o.bottom() - w)], stroke);
+                        w += 4.0;
+                    }
+                    if g.double_clicked() {
+                        grip = Some(Grip::Reset);
+                    }
+                }
+                if g.drag_started() {
+                    // (From where it was pressed: the few points moved before
+                    // a drag is one counted too.)
+                    let moved = ui.input(|i| i.pointer.press_origin().zip(i.pointer.interact_pos()).map_or(egui::Vec2::ZERO, |(a, b)| b - a));
+                    grip = Some(Grip::Start(sides, o.size() - margin, moved * sides));
+                } else if g.dragged() && sizing.is_some() {
+                    grip = Some(Grip::By(sides, g.drag_delta() * sides));
+                }
+            }
         });
         s.rect = r.response.rect;
+        // Kept in columns and lines; a side dragged no smaller than a few
+        // and not past the screen's edge (it stops there, as a window's);
+        // the other as it was kept (not made smaller by where this one is).
+        let room = screen.max - s.rect.min - margin;
+        let keep = |sides: egui::Vec2, m: egui::Vec2| {
+            let side = |on: f32, v: f32, room: f32, least: f32, cell: f32, was: f32| if on > 0.0 { v.max(least).min(room) / cell } else { was };
+            Some([side(sides.x, m.x, room.x, 48.0, cell.x, kept[0]), side(sides.y, m.y, room.y, 16.0, cell.y, kept[1])])
+        };
+        match grip {
+            // From the size it has (no jump), the other side's most kept.
+            Some(Grip::Start(sides, now, d)) => {
+                self.win.lsp.sizing = Some(sides);
+                self.model.settings.hover_size = keep(sides, vec2(if sides.x > 0.0 { now.x } else { most.x }, if sides.y > 0.0 { now.y } else { most.y }) + d);
+            }
+            Some(Grip::By(sides, d)) => {
+                self.model.settings.hover_size = keep(sides, most + d);
+                ui.ctx().request_repaint();
+            }
+            Some(Grip::Reset) => {
+                self.win.lsp.sizing = None;
+                if let Some(s) = self.win.lsp.shown.as_mut() {
+                    s.sized = egui::Vec2::ZERO;
+                }
+                self.model.settings.hover_size = None;
+                self.save_settings();
+            }
+            None => {}
+        }
     }
 }
 

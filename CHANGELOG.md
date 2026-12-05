@@ -2,8 +2,23 @@
 
 weft's version is in `Cargo.toml` and shown by `weft --version`, Help, and
 the palette's "About weft". Each release is tagged `v<version>` in git.
-The middle number goes up when something is added, the last one when
-things are only fixed.
+The middle number goes up when something new is added, the last one
+when things are fixed or what is there made better.
+
+## Unreleased
+
+Changed
+- **The editor's hover is easier to read.** Its text follows the
+  editor's font size (it was a fixed 12, small beside a larger font),
+  and it is sized by dragging its right or bottom edge or its corner
+  (as a window's, stopping at the screen's edge); the size is kept, in
+  columns and lines (so it grows with the font), for the next ones and
+  after a restart, and a double click on the corner sets it back.
+
+Fixed
+- **A menu opened with the hover shown was under it.** A right click's
+  menu now sends the hover away (as VS Code; back on another word), and
+  any other menu (the toolbar's, the palette) opens above it.
 
 ## 0.18.0
 
