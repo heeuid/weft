@@ -794,6 +794,8 @@ def _grep_watch(proc, stop):
 def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max, stop=None):
     """ripgrep, where the host has it: every core, and what git ignores
     left out by ripgrep itself (not read at all)."""
+    if stop is not None and stop.is_set():
+        return []  # stopped before it started: not started
     # --crlf: $ before a \r\n too (a file with Windows line ends).
     cmd = [rg, "--no-config", "--no-heading", "--with-filename", "--line-number", "--null", "--color", "never", "--crlf",
            "--no-ignore-dot", "-g", "!{" + ",".join(_GREP_SKIP) + "}/"]
@@ -871,6 +873,8 @@ def _grep_grep(root, pattern, icase, hidden, ignored, limit, line_max, stop=None
     """grep -rnIE on the folder's entries from inside it; lines of files
     git ignores dropped unless `ignored` (git asked in batches: grep itself
     still reads those files). None when grep itself failed."""
+    if stop is not None and stop.is_set():
+        return []  # stopped before it started: not started
     cmd = ["grep", "-rnIH"] + ["--exclude-dir=" + d for d in _GREP_SKIP]
     if icase:
         cmd.append("-i")
