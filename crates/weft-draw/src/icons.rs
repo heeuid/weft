@@ -217,7 +217,8 @@ pub fn button_colored(ui: &mut Ui, icon: Icon, tip: &str, color: Color32) -> Res
     let size = vec2(22.0, 22.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
-        note(tip, rect);
+        // (What is seen of it: cut short by its clip.)
+        note(tip, rect.intersect(ui.clip_rect()));
         let hovered = resp.hovered();
         if hovered {
             ui.painter().rect_filled(rect, CornerRadius::same(5), theme::bg_hover());

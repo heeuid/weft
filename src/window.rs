@@ -22,6 +22,8 @@ pub struct TabBar {
     /// The tab list's search box, and the row chosen by Up and Down.
     pub list_query: String,
     pub list_sel: usize,
+    /// Its command given: the list opened (or closed) where it is drawn.
+    pub open_list: bool,
     /// Tabs out of sight on the left and the right (overflowing).
     pub hidden: (usize, usize),
     /// A tab to scroll into sight.

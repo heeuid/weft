@@ -17,8 +17,19 @@ Changed
   moved by dragging its top, off what it covers, and stays there while
   the text beside it is read, no other word's shown meanwhile (till Esc,
   a click off it or another file).
+- **Every terminal tab listed, also when they all fit.** The count after
+  the tab bar's + ("3 tabs ▾") opens the list of tabs (their whole
+  names, to find one among narrowed tabs, switch to it or close it), and
+  so does Ctrl+Shift+A (as Chrome's tab search); before, the count was
+  there only once they overflowed.
 
 Fixed
+- **The tab count ran over the tab bar's buttons in a narrow window.**
+  With more tabs than fit, the arrows and "12 tabs ▾" were not counted
+  in the room kept for the tabs, and were drawn over the search and
+  split buttons on the right; they now have their own room, and the
+  tabs are never drawn past it (narrower still, they are cut short
+  before the ☰ menu, not drawn over it).
 - **A menu opened with the hover shown was under it.** A right click's
   menu now sends the hover away (as VS Code; back on another word), and
   any other menu (the toolbar's, the palette) opens above it.

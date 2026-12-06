@@ -25,6 +25,7 @@ pub(crate) enum Cmd {
     NewWindow,
     TabToNewWindow,
     NewTab,
+    TabList,
     Connect,
     SplitRight,
     SplitDown,
@@ -118,6 +119,7 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::FocusMode, "focus_mode", "Focus mode: terminals only (again to leave)", &["Ctrl+Shift+Enter"]),
     (Cmd::NextTab, "next_tab", "Next tab", &["Ctrl+Tab"]),
     (Cmd::PrevTab, "prev_tab", "Previous tab", &["Ctrl+Shift+Tab"]),
+    (Cmd::TabList, "tab_list", "Search tabs: every tab in a list, to switch to or close (the count at the tab bar's end, 3 tabs ▾)", &["Ctrl+Shift+A"]),
     (Cmd::GoTab(0), "tab_1", "Go to tab 1", &["Alt+1"]),
     (Cmd::GoTab(1), "tab_2", "Go to tab 2", &["Alt+2"]),
     (Cmd::GoTab(2), "tab_3", "Go to tab 3", &["Alt+3"]),
@@ -297,6 +299,7 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
         | Cmd::FocusMode
         | Cmd::NextTab
         | Cmd::PrevTab
+        | Cmd::TabList
         | Cmd::GoTab(_)
         | Cmd::FocusLeft
         | Cmd::FocusRight
@@ -351,6 +354,13 @@ impl App {
                 self.new_tab(&host, cwd);
             }
             Cmd::NewWindow => self.open_window(),
+            // (Focus mode has no tab bar: nothing, not a list that opens
+            // by itself once it is left.)
+            Cmd::TabList => {
+                if self.win.focus_mode.is_none() {
+                    self.win.tabbar.open_list = true;
+                }
+            }
             Cmd::TabToNewWindow => {
                 if self.win.tabs.len() > 1 {
                     self.move_tab(self.win.active_tab, None);

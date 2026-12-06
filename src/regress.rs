@@ -4728,26 +4728,54 @@ def after(line):
 }
 
 /// In a narrow window the tab bar's parts do not cover each other: the
-/// tab, its +, the buttons on the right each have their own room.
+/// tab, its +, the list's count (and, overflowing, the arrows),
+/// the buttons on the right each have their own room; with one tab and
+/// with many. Narrower than the window goes (200, 260: the ☰ always
+/// there), the tabs are cut short, not drawn over the ☰ and its fellows.
 #[test]
 fn the_tab_bar_fits_a_narrow_window() {
     let mut h = Harness::new(json!({"profiles": [crate::testkit::idle_profile("local")], "session": [{"t": "Pane", "host": "local", "cwd": null}]}));
-    for width in [330.0, 420.0, 520.0, 700.0] {
+    for (tabs, width) in [200.0, 260.0, 330.0, 420.0, 520.0, 700.0].into_iter().map(|w| (1, w)).chain([200.0, 260.0, 330.0, 420.0, 520.0, 600.0, 700.0, 1000.0].into_iter().map(|w| (6, w))) {
+        while h.app.win.tabs.len() < tabs {
+            h.command("new_tab");
+        }
         h.size = egui::vec2(width, 500.0);
         h.frames(4);
-        let tab = h.texts.iter().find(|(t, r)| t.starts_with("local") && r.top() < 40.0).map(|(_, r)| *r);
+        // The texts as seen: cut to their clip.
+        let texts: Vec<(String, egui::Rect)> = h.seen_texts().into_iter().filter(|(_, r)| r.top() < 40.0).collect();
+        let tab = texts.iter().find(|(t, _)| t.starts_with("local")).map(|(_, r)| *r);
         let plus = h.icons.iter().find(|(t, _)| t.starts_with("new tab on the same host")).map(|(_, r)| *r);
-        let right: Vec<(String, egui::Rect)> = h.icons.iter().filter(|(_, r)| r.top() < 40.0).cloned().collect();
-        assert!(plus.is_some(), "at {width}: the tab's + is there");
-        let mut boxes: Vec<(String, egui::Rect)> = right;
-        if let Some(t) = tab {
-            boxes.push(("tab text".into(), t));
+        let right: Vec<(String, egui::Rect)> = h.icons.iter().filter(|(_, r)| r.top() < 40.0 && r.is_positive()).cloned().collect();
+        // The ☰ always; ? and Aa when they fit.
+        let menu = texts.iter().find(|(t, _)| t == "☰").cloned();
+        assert!(menu.is_some(), "at {width}, {tabs} tab(s): the ☰ is there");
+        if width >= 330.0 {
+            assert!(plus.is_some(), "at {width}, {tabs} tab(s): the tab's + is there");
         }
+        let mut boxes: Vec<(String, egui::Rect)> = right;
+        boxes.extend(texts.iter().filter(|(t, _)| t == "☰" || t == "?" || t == "Aa").cloned());
+        // Overflowing, the tabs' strip (all of it: its room is theirs),
+        // else the tab's text.
+        let overflowing = texts.iter().any(|(t, _)| t.starts_with("‹ "));
+        let room = menu.map_or(f32::INFINITY, |(_, r)| r.left());
+        match h.app.win.tabbar.strip.filter(|_| overflowing) {
+            Some((strip, ..)) => boxes.push(("tab strip".into(), egui::Rect::from_min_max(strip.min, egui::pos2(strip.right().min(room - 1.0), strip.bottom())))),
+            None => boxes.extend(tab.map(|t| ("tab text".to_string(), t))),
+        }
+        // The list's button and, overflowing, the arrows and the count.
+        let strip: Vec<(String, egui::Rect)> = texts.iter().filter(|(t, _)| t.ends_with(" tab ▾") || t.ends_with(" tabs ▾") || t.starts_with("‹ ") || t.ends_with(" ›")).cloned().collect();
+        let count = if tabs == 1 { "1 tab ▾".to_string() } else { format!("{tabs} tabs ▾") };
+        if width >= 330.0 {
+            assert!(strip.iter().any(|(t, _)| *t == count), "at {width}, {tabs} tab(s): the list's button, {count}");
+            let arrows = strip.iter().filter(|(t, _)| t.starts_with("‹ ") || t.ends_with(" ›")).count();
+            assert_eq!(arrows, if tabs > 1 && width <= 700.0 { 2 } else { 0 }, "at {width}, {tabs} tab(s): arrows when they overflow");
+        }
+        boxes.extend(strip);
         for (i, (a, ra)) in boxes.iter().enumerate() {
             for (b, rb) in boxes.iter().skip(i + 1) {
-                assert!(!ra.shrink(1.0).intersects(rb.shrink(1.0)), "at {width}: \"{a}\" {ra:?} and \"{b}\" {rb:?} overlap");
+                assert!(!ra.shrink(1.0).intersects(rb.shrink(1.0)), "at {width}, {tabs} tab(s): \"{a}\" {ra:?} and \"{b}\" {rb:?} overlap");
             }
-            assert!(ra.right() <= width + 0.5, "at {width}: \"{a}\" {ra:?} runs off the window");
+            assert!(ra.right() <= width + 0.5, "at {width}, {tabs} tab(s): \"{a}\" {ra:?} runs off the window");
         }
     }
 }
@@ -5247,6 +5275,7 @@ fn a_password_given_once_serves_the_waiting_terminals() {
 /// More tabs than fit: "12 tabs ▾" opens every tab in a list (as the
 /// editor's Tabs list): a row switches to its tab and brings it into view,
 /// the box narrows the list, Enter takes the first shown, × closes one.
+/// All fitting, the count is there too, and opens it.
 #[test]
 fn the_tab_count_lists_every_tab() {
     let mut h = Harness::new(json!({"profiles": [crate::testkit::idle_profile("local")], "session": [{"t": "Pane", "host": "local", "cwd": null}]}));
@@ -5258,8 +5287,10 @@ fn the_tab_count_lists_every_tab() {
     h.frames(6);
     assert_eq!(h.app.win.active_tab, 11, "the last one opened");
     // The list's rows: "local" drawn under the count, above the status bar.
+    // (Its button: the count.)
+    let button = |h: &Harness| h.find(" tabs ▾");
     let rows = |h: &Harness| -> Vec<egui::Rect> {
-        let Some(at) = h.find(" tabs ▾") else { return Vec::new() };
+        let Some(at) = button(h) else { return Vec::new() };
         let mut v: Vec<egui::Rect> = h.texts.iter().filter(|(t, r)| t == "local" && r.top() > at.bottom() && r.top() < h.size.y - 40.0).map(|(_, r)| *r).collect();
         v.sort_by(|a, b| a.top().total_cmp(&b.top()));
         v
@@ -5318,14 +5349,48 @@ fn the_tab_count_lists_every_tab() {
     assert!(h.wait_for(5.0, |h| h.app.win.tabs.len() == 11), "closed one");
     h.frames(2);
     assert_eq!(rows(&h).len(), 11, "the list stays open, one less");
-    // All fit (a wider window): the list goes with the count, and does not
-    // come back by itself when they overflow again.
+    // All fit (a wider window): the count still (no arrows), the list
+    // open as it was; the count closes and opens it, a row switches as
+    // before.
     h.size = egui::vec2(1600.0, 500.0);
     h.frames(4);
-    assert!(!h.shows(" tabs ▾") && rows(&h).is_empty(), "all fit: no count, no list");
+    let pick = button(&h);
+    assert!(h.shows("11 tabs ▾") && !h.shows("‹ ") && rows(&h).len() == 11, "all fit: the count, the list as it was");
+    h.click(pick.unwrap().center());
+    h.frames(2);
+    assert!(rows(&h).is_empty(), "the count: the list closed");
+    h.click(pick.unwrap().center());
+    h.frames(2);
+    let r = rows(&h);
+    assert_eq!(r.len(), 11, "the count: every tab in the list");
+    h.click(r[3].center());
+    assert!(h.wait_for(5.0, |h| h.app.win.active_tab == 3 && rows(h).is_empty()), "switched to the fourth, the list closed");
+    // After + and connect (two 22-wide buttons past the tabs), where the
+    // count is too.
+    let strip = h.app.win.tabbar.strip.unwrap().0;
+    let pick = button(&h).unwrap();
+    assert!(pick.left() > strip.right() + 44.0, "the count after + and connect: {strip:?} {pick:?}");
+    // Its keys open it; overflowing with it open: the count, the list
+    // open still; Esc closes it.
+    h.key(Key::A, CTRL_SHIFT);
+    h.frames(2);
+    assert_eq!(rows(&h).len(), 11, "Ctrl+Shift+A: the list");
     h.size = egui::vec2(700.0, 500.0);
     h.frames(4);
-    assert!(h.shows("11 tabs ▾") && rows(&h).is_empty(), "overflowing again: the count, the list closed");
+    assert!(h.shows("11 tabs ▾") && rows(&h).len() == 11, "overflowing with it open: the count, the list as it was");
+    let (strip, count) = (h.app.win.tabbar.strip.unwrap().0, h.find(" tabs ▾").unwrap());
+    assert!(count.left() > strip.right() + 34.0 + 44.0, "the count after the › arrow, + and connect: {strip:?} {count:?}");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
+    assert!(rows(&h).is_empty(), "Esc: the list closed");
+    // In focus mode (no tab bar) its keys do nothing, nor once it is left.
+    h.command("focus_mode");
+    h.frames(2);
+    h.key(Key::A, CTRL_SHIFT);
+    h.frames(2);
+    h.command("focus_mode");
+    h.frames(3);
+    assert!(h.shows("11 tabs ▾") && rows(&h).is_empty(), "focus mode: no list, not later either");
 }
 
 /// More tabs than fit: how many are out of sight on each side (‹ 3, 5 ›)
@@ -5349,6 +5414,12 @@ fn hidden_tabs_are_counted_each_side() {
     let (left, right) = (count(&h, "‹ ").unwrap(), count(&h, " ›").unwrap());
     assert!(left > 0 && left + right < 12, "the active one in view, others out of sight: {left} on the left, {right} on the right");
     let active = h.app.win.active_tab;
+    // What the strip draws is cut only on the right (before the buttons):
+    // cut to the row's height too, its scroll bar, under the tabs, was a
+    // line high, hardly seen or held.
+    let strip = h.app.win.tabbar.strip.unwrap().0;
+    let clip = h.text_clips().into_iter().find(|(t, _)| t == "12 tabs ▾").map(|(_, c)| c).unwrap();
+    assert!(clip.bottom() >= strip.bottom() && clip.top() <= strip.top(), "the strip's clip {clip:?} holds all of it {strip:?}");
     // The left arrow brings the next one in, one at a time.
     let at = h.texts.iter().find(|(t, r)| t.starts_with("‹ ") && r.top() < 40.0).map(|(_, r)| r.center()).unwrap();
     h.click(at);

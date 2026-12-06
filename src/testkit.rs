@@ -180,6 +180,26 @@ impl Harness {
         }
     }
 
+    /// The texts drawn, each as much as is seen of it (cut to its clip;
+    /// none left, not there).
+    pub fn seen_texts(&self) -> Vec<(String, Rect)> {
+        let mut out = Vec::new();
+        for c in &self.shapes {
+            if let egui::Shape::Text(t) = &c.shape {
+                let r = t.galley.rect.translate(t.pos.to_vec2()).intersect(c.clip_rect);
+                if r.is_positive() {
+                    out.push((t.galley.text().to_string(), r));
+                }
+            }
+        }
+        out
+    }
+
+    /// The texts drawn and the rect each is cut to (its clip).
+    pub fn text_clips(&self) -> Vec<(String, Rect)> {
+        self.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), c.clip_rect)) } else { None }).collect()
+    }
+
     /// Is this text on screen (a drawn text containing it)?
     pub fn shows(&self, needle: &str) -> bool {
         self.texts.iter().any(|(t, _)| t.contains(needle))

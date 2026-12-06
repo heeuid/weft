@@ -32,10 +32,18 @@ pub(in crate::ui_panels) fn fit_tabs(widths: &[f32], room: f32, more: f32, activ
     (shown, hidden)
 }
 
-/// What the tab strip needs at least beside the tab bar's buttons: one tab
-/// (90) and the + and connect buttons after it, with their margins.
 /// The ‹ 3 / 5 › beside a tab strip too long for its room.
 pub(in crate::ui_panels) const TAB_ARROW_W: f32 = 34.0;
+
+/// The tab list's button: how many tabs there are ("3 tabs ▾"), whether
+/// they fit or not, and its width.
+pub(in crate::ui_panels) fn tab_count_label(n: usize) -> String {
+    format!("{n} {} \u{25be}", if n == 1 { "tab" } else { "tabs" })
+}
+
+fn tab_count_width(ui: &Ui, n: usize) -> f32 {
+    ui.painter().layout_no_wrap(tab_count_label(n), FontId::proportional(11.0), theme::text_faint()).size().x + 10.0
+}
 
 /// A terminal tab at its narrowest (when there are more than fit).
 pub(in crate::ui_panels) const TAB_MIN_W: f32 = 90.0;
@@ -44,6 +52,9 @@ pub(in crate::ui_panels) const TAB_MIN_W: f32 = 90.0;
 /// tab along the tab strip.
 pub(in crate::ui_panels) const TAB_WHEEL_NOTCH: f32 = 40.0;
 
+/// What the tab strip needs at least beside the tab bar's buttons: one tab
+/// (90) and the + and connect buttons after it, with their margins (the
+/// tab list's button, and what overflowing adds, in `tab_strip_least`).
 pub(in crate::ui_panels) const TAB_STRIP_LEAST: f32 = 90.0 + 4.0 + 2.0 * (22.0 + 2.0) + 2.0 + 12.0 + 16.0;
 
 /// How far above or below the tabs (in points) a dragged tab comes off the
@@ -94,12 +105,33 @@ impl App {
             // In a narrow window the buttons that do not fit beside one tab
             // and its + are left out (all of them are in the ☰ menu): they
             // used to be drawn under the tab's + and connect buttons.
-            let for_buttons = ui.available_width() - TAB_STRIP_LEAST;
+            let for_buttons = ui.available_width() - self.tab_strip_least(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.tabbar_buttons(ui, for_buttons);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.tab_strip(ui));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    // Whatever the width (the ☰ is always there, and one
+                    // tab, +, connect and the count may not fit beside it),
+                    // the tabs are drawn and clicked only in the room left
+                    // of the buttons: cut short there, never over them.
+                    // (Only on the right: the strip's scroll bar is below
+                    // the row, cut it was a line high, a wheel on it lost.)
+                    let mut clip = ui.clip_rect();
+                    clip.max.x = clip.max.x.min(ui.max_rect().right());
+                    ui.set_clip_rect(clip);
+                    self.tab_strip(ui)
+                });
             });
         });
+    }
+
+    /// What the tab strip needs at least: one tab, + and connect, and the
+    /// list's button (the count); with more than one tab (they may
+    /// overflow), both arrows too (left out, they ran on over the buttons
+    /// on the right in a narrow window).
+    fn tab_strip_least(&self, ui: &Ui) -> f32 {
+        let n = self.win.tabs.len();
+        let arrows = if n > 1 { 2.0 * (TAB_ARROW_W + 2.0) } else { 0.0 };
+        TAB_STRIP_LEAST + tab_count_width(ui, n) + 2.0 + arrows
     }
 
     /// Every terminal tab in a list, a box to narrow it (by its title:
@@ -212,15 +244,19 @@ impl App {
         // Room for the tabs: all of it but the + and connect buttons and a margin.
         // (Never more than there is: past it the tabs ran under the buttons.)
         let room = (ui.available_width() - 4.0 - 2.0 * (22.0 + 2.0) - 2.0 - 12.0).max(0.0);
+        // And the list's button (the count, after them), there whether they
+        // fit or not: what a narrowed tab is, read in the list (as Chrome's
+        // tab search).
+        let total_label = tab_count_label(n_tabs);
+        let total_w = tab_count_width(ui, n_tabs);
+        let room = (room - total_w - 2.0).max(0.0);
         // More tabs than fit, even at their narrowest: they scroll, and how
         // many are out of sight each way (‹ 3, 5 ›) and how many there are
         // in all are shown, the arrows bringing the next one into view.
         let overflow = n_tabs > 1 && n_tabs as f32 * (TAB_MIN_W + 2.0) > room;
         let (hid_left, hid_right) = if overflow { self.win.tabbar.hidden } else { (0, 0) };
         let reveal_to = self.win.tabbar.reveal_to.take();
-        let total_label = format!("{n_tabs} tabs \u{25be}");
-        let total_w = ui.painter().layout_no_wrap(total_label.clone(), FontId::proportional(11.0), theme::text_faint()).size().x + 10.0;
-        let room = if overflow { (room - 2.0 * (TAB_ARROW_W + 2.0) - total_w - 2.0).max(0.0) } else { room };
+        let room = if overflow { (room - 2.0 * (TAB_ARROW_W + 2.0)).max(0.0) } else { room };
         // Overflowing, every tab is as narrow as it goes (TAB_MIN_W): the
         // strip shows a whole number of them, and comes to rest at a tab's
         // edge (a wheel or the scroll bar left it anywhere, a tab cut in
@@ -559,45 +595,9 @@ impl App {
         if let Some(h) = hidden_now {
             self.win.tabbar.hidden = h;
         }
-        if overflow {
-            if arrow(ui, format!("{hid_right} ›"), hid_right, &format!("{hid_right} more tab(s) to the right: click to see the next")) {
-                self.win.tabbar.reveal_to = Some(n_tabs - hid_right);
-                ui.ctx().request_repaint();
-            }
-            // How many in all: click for every tab in a list (as the
-            // editor's Tabs list, VS Code's and Chrome's tab search), to
-            // switch to one or close one.
-            let (rect, resp) = ui.allocate_exact_size(vec2(total_w, 28.0), Sense::click());
-            let list = self.win.id("tab-list");
-            let open = ui.memory(|m| m.is_popup_open(list));
-            if resp.hovered() || open {
-                ui.painter().rect_filled(rect.shrink2(vec2(0.0, 3.0)), CornerRadius::same(4), theme::bg_hover());
-            }
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, total_label, FontId::proportional(11.0), if resp.hovered() || open { theme::text_dim() } else { theme::text_faint() });
-            let resp = resp.on_hover_text(format!("{n_tabs} tabs open ({hid_left} out of sight on the left, {hid_right} on the right): click for the list"));
-            if resp.clicked() {
-                ui.memory_mut(|m| m.toggle_popup(list));
-                self.win.tabbar.list_query.clear();
-            }
-            let mut query = std::mem::take(&mut self.win.tabbar.list_query);
-            let mut sel = self.win.tabbar.list_sel;
-            let picked = egui::popup_below_widget(ui, list, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| self.tab_list(ui, &mut query, &mut sel));
-            self.win.tabbar.list_query = query;
-            self.win.tabbar.list_sel = sel;
-            if let Some((ti, which)) = picked.flatten() {
-                match which {
-                    None => {
-                        activate = Some(ti);
-                        self.win.tabbar.reveal_to = Some(ti);
-                        ui.memory_mut(|m| m.close_popup());
-                    }
-                    Some(w) => close = Some((ti, w)),
-                }
-            }
-        } else if ui.memory(|m| m.is_popup_open(self.win.id("tab-list"))) {
-            // All fit now (the window made wider, tabs closed): the list
-            // goes with its count, not to come back by itself later.
-            ui.memory_mut(|m| m.close_popup());
+        if overflow && arrow(ui, format!("{hid_right} ›"), hid_right, &format!("{hid_right} more tab(s) to the right: click to see the next")) {
+            self.win.tabbar.reveal_to = Some(n_tabs - hid_right);
+            ui.ctx().request_repaint();
         }
         ui.add_space(4.0);
         if icons::button(ui, Icon::Plus, "new tab on the same host (Ctrl+Shift+T)").clicked() {
@@ -605,6 +605,45 @@ impl App {
         }
         if icons::button(ui, Icon::Plug, "connect to a host (Ctrl+Shift+N)").clicked() {
             self.run_cmd(Cmd::Connect);
+        }
+        // Every tab in a list (as the editor's Tabs list, VS Code's and
+        // Chrome's tab search), to switch to one or close one: after + and
+        // connect, whether they fit or not (as Windows Terminal's ▾): how
+        // many there are in all. Its command (Ctrl+Shift+A, as Chrome's)
+        // opens it too.
+        let (rect, resp) = ui.allocate_exact_size(vec2(total_w, 28.0), Sense::click());
+        let list = self.win.id("tab-list");
+        let open = ui.memory(|m| m.is_popup_open(list));
+        if resp.hovered() || open {
+            ui.painter().rect_filled(rect.shrink2(vec2(0.0, 3.0)), CornerRadius::same(4), theme::bg_hover());
+        }
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, total_label, FontId::proportional(11.0), if resp.hovered() || open { theme::text_dim() } else { theme::text_faint() });
+        let keys = self.keys_label(Cmd::TabList);
+        let keys = if keys.is_empty() { String::new() } else { format!(" ({keys})") };
+        let tip = if overflow {
+            format!("Search tabs{keys}: every tab in a list, to switch to or close ({n_tabs} open, {hid_left} out of sight on the left, {hid_right} on the right)")
+        } else {
+            format!("Search tabs{keys}: every tab in a list, to switch to or close ({n_tabs} open)")
+        };
+        let resp = resp.on_hover_text(tip);
+        if resp.clicked() || std::mem::take(&mut self.win.tabbar.open_list) {
+            ui.memory_mut(|m| m.toggle_popup(list));
+            self.win.tabbar.list_query.clear();
+        }
+        let mut query = std::mem::take(&mut self.win.tabbar.list_query);
+        let mut sel = self.win.tabbar.list_sel;
+        let picked = egui::popup_below_widget(ui, list, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| self.tab_list(ui, &mut query, &mut sel));
+        self.win.tabbar.list_query = query;
+        self.win.tabbar.list_sel = sel;
+        if let Some((ti, which)) = picked.flatten() {
+            match which {
+                None => {
+                    activate = Some(ti);
+                    self.win.tabbar.reveal_to = Some(ti);
+                    ui.memory_mut(|m| m.close_popup());
+                }
+                Some(w) => close = Some((ti, w)),
+            }
         }
         if let Some((from, to)) = moved {
             let active = self.win.tabs.get(self.win.active_tab).map(|t| t.active);
