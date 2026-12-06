@@ -143,7 +143,7 @@ const FEATURES_KO: &[(&str, &str)] = &[
         "언어 서버 (LSP)",
         "clangd, rust-analyzer, pyright 같은 언어 서버가 설치되어 있으면 파일을 열 때 저절로 켜집니다(원격 파일은 그 호스트의 것). \
          정의로 이동 F12 또는 Ctrl+클릭, 참조 찾기 Shift+F12(Search 탭에), 뒤로 Ctrl+Alt+- 와 앞으로 Ctrl+Shift+-(마우스 뒤로·앞으로 버튼도), \
-         다음·이전 문제 F8·Shift+F8, 단어 위에 마우스를 잠시 두면 설명(그 창으로 마우스를 옮기면 남아 있어 스크롤·선택·복사, 오른쪽·아래 가장자리나 모서리를 끌어 크기 조절(기억됨, 모서리 더블클릭은 원래대로), Esc로 닫기). 같은 것을 본문 우클릭 메뉴와 툴바의 서버 이름(● clangd) 메뉴에서도 고릅니다. \
+         다음·이전 문제 F8·Shift+F8, 단어 위에 마우스를 잠시 두면 설명(그 창으로 마우스를 옮기면 남아 있어 스크롤·선택·복사, 오른쪽·아래 가장자리나 모서리를 끌어 크기 조절(기억됨, 모서리 더블클릭은 원래대로), 위쪽 띠를 끌어 옮기면 그 자리에 남고 그동안 다른 단어 설명은 뜨지 않음(바깥을 클릭하거나 다른 파일로 가면 닫힘), Esc로 닫기). 같은 것을 본문 우클릭 메뉴와 툴바의 서버 이름(● clangd) 메뉴에서도 고릅니다. \
          자동 완성은 하지 않습니다. 서버가 없으면 그 자리에 설치 방법이 나옵니다. 어떤 서버를 쓸지, 끄기는 Settings > Language servers. \
          C/C++는 프로젝트에 compile_commands.json이나 compile_flags.txt가 있어야 헤더까지 압니다.",
     ),
@@ -280,7 +280,7 @@ const FEATURES_EN: &[(&str, &str)] = &[
         "Language servers (LSP)",
         "A language server installed (clangd, rust-analyzer, pyright…) starts by itself when a file of its language opens (a remote file's on its host). \
          Go to definition F12 or Ctrl+click, find references Shift+F12 (in the Search tab), go back Ctrl+Alt+- and forward Ctrl+Shift+- (the mouse's back and forward buttons too), \
-         next / previous problem F8 / Shift+F8, and what it says of a word when the pointer rests on it (move the pointer onto that box and it stays, to scroll, select and copy; drag its right or bottom edge or its corner to size it, kept, a double click on the corner sets it back; Esc closes it). The same from a right click on the text and from the server's name on the toolbar (● clangd). \
+         next / previous problem F8 / Shift+F8, and what it says of a word when the pointer rests on it (move the pointer onto that box and it stays, to scroll, select and copy; drag its right or bottom edge or its corner to size it, kept, a double click on the corner sets it back; drag its top to move it, and it stays there, no other word's shown meanwhile, till a click off it or another file; Esc closes it). The same from a right click on the text and from the server's name on the toolbar (● clangd). \
          No completion. With no server, the toolbar says how to install one; which server, or none: Settings > Language servers. \
          C/C++ needs compile_commands.json or compile_flags.txt in the project to know its headers.",
     ),

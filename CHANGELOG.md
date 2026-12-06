@@ -13,7 +13,10 @@ Changed
   and it is sized by dragging its right or bottom edge or its corner
   (as a window's, stopping at the screen's edge); the size is kept, in
   columns and lines (so it grows with the font), for the next ones and
-  after a restart, and a double click on the corner sets it back.
+  after a restart, and a double click on the corner sets it back. It is
+  moved by dragging its top, off what it covers, and stays there while
+  the text beside it is read, no other word's shown meanwhile (till Esc,
+  a click off it or another file).
 
 Fixed
 - **A menu opened with the hover shown was under it.** A right click's

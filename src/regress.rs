@@ -7916,6 +7916,98 @@ fn editor_with_a_language_server(host: &str, profiles: serde_json::Value) {
     assert!(h.app.win.lsp.shown.is_none(), "not back while the menu is open");
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(2);
+    // Its top dragged: moved by as much as the pointer went, its size as
+    // it was; it stays there with the pointer elsewhere, even on another
+    // word (none of its own shown meanwhile), till Esc; moved again, a
+    // click off it sends it away; and so does a file with no server.
+    h.app.model.settings.hover_size = None;
+    h.hover(on_word);
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.is_positive())), "hover to move");
+    h.frames(3);
+    let r0 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    let by = egui::vec2(-150.0, 90.0);
+    let top = egui::pos2(r0.center().x, r0.top() + 4.0);
+    h.drag(top, top + by);
+    h.frames(3);
+    let r1 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    assert!((r1.min - r0.min - by).length() < 2.0 && (r1.size() - r0.size()).length() < 1.0, "moved by the drag, its size as it was: {r0:?} -> {r1:?}");
+    assert!(!h.app.win.lsp.moving && h.app.win.lsp.sizing.is_none(), "let go");
+    let away = egui::pos2((r1.right() + 60.0).min(1190.0), (r1.bottom() + 60.0).min(790.0));
+    h.hover(away);
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    h.frames(3);
+    assert!(h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.min == r1.min), "moved: it stays with the pointer elsewhere");
+    h.hover(other);
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    h.frames(3);
+    assert!(h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.min == r1.min && s.moved), "on another word: still the one moved, none of the other's");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
+    assert!(h.app.win.lsp.shown.is_none(), "Esc: gone");
+    // (A press on its top held still: not moved.)
+    h.hover(on_word);
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.is_positive())), "hover to hold");
+    h.frames(3);
+    let r0 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    let top = egui::pos2(r0.center().x, r0.top() + 4.0);
+    h.frame(vec![egui::Event::PointerMoved(top)]);
+    h.frame(vec![h.button(top, egui::PointerButton::Primary, true)]);
+    // (A second of frames: past a click's time, a drag to egui.)
+    for _ in 0..60 {
+        h.frame(vec![]);
+    }
+    h.frame(vec![h.button(top, egui::PointerButton::Primary, false)]);
+    h.frames(2);
+    assert!(h.app.win.lsp.shown.as_ref().is_some_and(|s| !s.moved && s.rect.min == r0.min), "held still: not moved");
+    h.hover(other);
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.is_positive() && s.rect.min != r0.min)), "hover to move again");
+    h.frames(3);
+    let r0 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    let top = egui::pos2(r0.center().x, r0.top() + 4.0);
+    h.drag(top, top + by);
+    h.frames(3);
+    assert!(h.app.win.lsp.shown.as_ref().is_some_and(|s| s.moved), "moved again");
+    h.click(away);
+    h.frames(3);
+    assert!(h.app.win.lsp.shown.is_none(), "a click off it: gone");
+    // Moved, then another file with a server in its editor: gone.
+    h.hover(on_word);
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.is_positive())), "hover before another .py");
+    h.frames(3);
+    let r0 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    let top = egui::pos2(r0.center().x, r0.top() + 4.0);
+    h.drag(top, top + by);
+    h.frames(3);
+    assert!(h.app.win.lsp.shown.as_ref().is_some_and(|s| s.moved), "moved before another .py");
+    let other_py = src.join("n.py");
+    std::fs::write(&other_py, "more\n").unwrap();
+    h.app.open_file(host, &other_py.display().to_string().replace('\\', "/"), 1);
+    h.frames(3);
+    // (Once it is read and shown.)
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.is_none()), "another file with a server: gone");
+    h.app.open_file(host, &path, 1);
+    h.frames(3);
+    // Moved, then the editor on a file with no server and back: not there.
+    h.hover(on_word);
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.is_positive())), "hover before another file");
+    h.frames(3);
+    let r0 = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    let top = egui::pos2(r0.center().x, r0.top() + 4.0);
+    h.drag(top, top + by);
+    h.frames(3);
+    assert!(h.app.win.lsp.shown.as_ref().is_some_and(|s| s.moved), "moved before another file");
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, "plain\n").unwrap();
+    h.app.open_file(host, &notes.display().to_string().replace('\\', "/"), 1);
+    assert!(h.wait_for(20.0, |h| h.shows("plain")), "the text file shown");
+    h.frames(3);
+    h.app.open_file(host, &path, 1);
+    h.frames(3);
+    assert!(h.app.win.lsp.shown.is_none(), "back on its file: not there");
+    // (The others closed: what follows is of this file alone.)
+    h.app.win.editor.tabs.retain(|t| h.app.model.docs[t.doc].path == path);
+    h.app.win.editor.active = idx;
+    h.frames(3);
     put(&mut h, 0);
     h.frames(2);
     // F8 / Shift+F8: from problem to problem ("bad" at 5 and 9), round
