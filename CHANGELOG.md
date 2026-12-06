@@ -16,7 +16,8 @@ Changed
   after a restart, and a double click on the corner sets it back. It is
   moved by dragging its top, off what it covers, and stays there while
   the text beside it is read, no other word's shown meanwhile (till Esc,
-  a click off it or another file).
+  a click off it or another file). Its code is colored as in the editor
+  (it was all one color).
 - **Every terminal tab listed, also when they all fit.** The count after
   the tab bar's + ("3 tabs ▾") opens the list of tabs (their whole
   names, to find one among narrowed tabs, switch to it or close it), and

@@ -294,6 +294,10 @@ pub struct Shown {
     /// The sides dragged while it is shown (1 or 0): those keep the size
     /// they were given (not back to what its text takes).
     sized: egui::Vec2,
+    /// Its text laid out, colored, and what for (its text, the font's
+    /// size, the theme, the grammars there or not): coloring it every
+    /// frame it is drawn took long for a long one.
+    laid: Option<((String, u32, usize, bool), egui::text::LayoutJob)>,
 }
 
 /// A place in a file, for Go back / Go forward: its line and column in
@@ -1525,7 +1529,7 @@ impl App {
             _ => ui.input(|i| i.pointer.hover_pos()).unwrap_or_default() + vec2(4.0, 18.0),
         };
         let (rect, sized) = self.win.lsp.shown.as_ref().filter(|_| same).map_or((egui::Rect::NOTHING, egui::Vec2::ZERO), |s| (s.rect, s.sized));
-        self.win.lsp.shown = Some(Shown { panel, host, path, word, anchor, moved: false, drawn: pass, problems, hover, rect, left: None, sized });
+        self.win.lsp.shown = Some(Shown { panel, host, path, word, anchor, moved: false, drawn: pass, problems, hover, rect, left: None, sized, laid: None });
         let id = self.win.id("lsp-hover");
         self.draw_shown(ui, id);
     }
@@ -1620,9 +1624,13 @@ impl App {
                         if !s.problems.is_empty() {
                             ui.separator();
                         }
-                        // Code blocks as they are; their fences left out.
-                        let text: String = h.lines().filter(|l| !l.trim_start().starts_with("```")).collect::<Vec<_>>().join("\n");
-                        ui.add(egui::Label::new(RichText::new(text.trim()).font(mono.clone()).color(theme::text())).selectable(true));
+                        // Code blocks colored as in the editor; their fences left out.
+                        let key = (h.clone(), mono.size.to_bits(), theme::active(), crate::highlight::ready());
+                        if s.laid.as_ref().is_none_or(|(k, _)| *k != key) {
+                            s.laid = Some((key, hover_job(h, &crate::highlight::ext_of(&s.path), mono.clone())));
+                        }
+                        let job = s.laid.as_ref().map(|(_, j)| j.clone()).unwrap_or_default();
+                        ui.add(egui::Label::new(job).selectable(true));
                     }
                 });
             });
@@ -2171,9 +2179,100 @@ pub struct LspStatus {
     pub diags: Arc<Vec<DiagMark>>,
 }
 
+/// A hover's text laid out: its code blocks colored as the editor colors
+/// them (by the fence's language, else the file's, `ext`: rustdoc's
+/// "ignore", "no_run" are Rust), their fences left out; the words around
+/// them in the text's color. Its blocks as the editor's markdown pairs
+/// them (``` or ~~~, closed by a bare one of the same kind), one not
+/// closed going on to the end.
+fn hover_job(text: &str, ext: &str, font: egui::FontId) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let format = |color: egui::Color32, italics: bool| egui::TextFormat { font_id: font.clone(), color, italics, ..Default::default() };
+    let all: Vec<&str> = text.lines().collect();
+    let mut blocks = crate::md::fence_blocks(&all, None);
+    let fence = |l: &str| l.trim().starts_with("```") || l.trim().starts_with("~~~");
+    if let Some(open) = (blocks.last().map_or(0, |b| b.1 + 1)..all.len()).find(|&i| fence(all[i])) {
+        blocks.push((open, all.len()));
+    }
+    let mut code: Option<crate::highlight::Lines> = None;
+    let mut lines = Vec::new();
+    for (i, line) in all.iter().enumerate() {
+        if let Some(&(open, _)) = blocks.iter().find(|b| b.0 == i) {
+            let lang = crate::highlight::ext_of_lang(all[open].trim().trim_start_matches(['`', '~']));
+            code = Some(crate::highlight::Lines::new(if crate::highlight::knows(&lang) { &lang } else { ext }, ""));
+            continue;
+        }
+        if blocks.iter().any(|b| b.1 == i) {
+            code = None;
+            continue;
+        }
+        lines.push((*line, code.as_mut().map(|c| c.line(line))));
+    }
+    // (No blank lines before or after it.)
+    let first = lines.iter().position(|(l, _)| !l.trim().is_empty()).unwrap_or(lines.len());
+    let last = lines.iter().rposition(|(l, _)| !l.trim().is_empty()).map_or(first, |i| i + 1);
+    for (n, (line, spans)) in lines[first..last].iter().enumerate() {
+        if n > 0 {
+            job.append("\n", 0.0, format(theme::text(), false));
+        }
+        let Some(spans) = spans else {
+            // (The first line's indent left out, as before.)
+            job.append(if n == 0 { line.trim_start() } else { line }, 0.0, format(theme::text(), false));
+            continue;
+        };
+        let mut at = 0;
+        for &(a, b, color, italics) in spans {
+            if a > at {
+                job.append(&line[at..a], 0.0, format(theme::text(), false));
+            }
+            job.append(&line[a..b], 0.0, format(color, italics));
+            at = b;
+        }
+        if at < line.len() {
+            job.append(&line[at..], 0.0, format(theme::text(), false));
+        }
+    }
+    job
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hover's code is colored as the editor's (by the fence's language,
+    /// else the file's), its fences and the blank lines at its ends left
+    /// out; the words after it in the text's color.
+    #[test]
+    fn a_hover_colors_its_code() {
+        let font = egui::FontId::monospace(13.0);
+        let color_of = |job: &egui::text::LayoutJob, word: &str| {
+            let at = job.text.find(word).unwrap();
+            job.sections.iter().find(|s| s.byte_range.contains(&at)).unwrap().format.color
+        };
+        for (text, ext) in [("\n```python\ndef f(x): return 1\n```\nDoc words\n\n", "txt"), ("```\ndef f(x): return 1\n```\nDoc words", "py")] {
+            let job = hover_job(text, ext, font.clone());
+            assert_eq!(job.text, "def f(x): return 1\nDoc words", "{text:?}");
+            assert_ne!(color_of(&job, "def"), theme::text(), "{text:?}: the keyword colored");
+            assert_eq!(color_of(&job, "Doc"), theme::text(), "{text:?}: the words in the text's color");
+        }
+        // No fence: the words as they are.
+        let job = hover_job("def f", "py", font.clone());
+        assert_eq!(color_of(&job, "def"), theme::text());
+        // rustdoc's "ignore" (no language): the file's; ~~~ as ```; a
+        // fence with a language inside a block is its text; one not
+        // closed goes on to the end.
+        let job = hover_job("```ignore\nfn f() {}\n```\nwords\n~~~\nlet x = 1;\n~~~\nmore\n````md\n```rust\n````\n```\nfn g", "rs", font.clone());
+        assert_eq!(job.text, "fn f() {}\nwords\nlet x = 1;\nmore\n```rust\nfn g");
+        for word in ["fn f", "let", "fn g"] {
+            assert_ne!(color_of(&job, word), theme::text(), "{word} colored");
+        }
+        for word in ["words", "more"] {
+            assert_eq!(color_of(&job, word), theme::text(), "{word} in the text's color");
+        }
+        // Non-ASCII text and a server's CRLF lines.
+        let job = hover_job("  설명 é\r\n```python\r\ns = \"한\"\r\n```\r\n", "txt", font);
+        assert_eq!(job.text, "설명 é\ns = \"한\"");
+    }
 
     /// Problems follow edits made after the server said them: moved by
     /// text put before them (their line too), left be by an edit after

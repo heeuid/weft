@@ -96,6 +96,12 @@ fn syntax_for(set: &'static SyntaxSet, name: &str, first_line: &str) -> Option<&
         .filter(|s| s.name != "Plain Text")
 }
 
+/// Whether `name` (an extension or a fence's language) is a language
+/// colored: by a grammar, else by the quick highlighter's keywords.
+pub fn knows(name: &str) -> bool {
+    !name.is_empty() && (SYNTAXES.get().is_some_and(|set| syntax_for(set, name, "").is_some()) || !keywords(name).is_empty())
+}
+
 /// Colors a block line by line, keeping state across lines (multi-line
 /// strings and comments). Without the grammars, the quick highlighter.
 pub struct Lines {
