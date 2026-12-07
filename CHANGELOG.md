@@ -5,6 +5,17 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## Unreleased
+
+Fixed
+- **A folder in Files that could not be read showed nothing, as if
+  empty.** An open folder whose listing failed (another user's, no
+  permission; no answer in time) now says why under it; one being
+  listed says "listing…", an empty one "empty". Files' search said
+  nothing of the folders it could not read either, and found nothing in
+  them: it now says how many and which ("could not read 1 folder:
+  notes/run", why on hover), on this PC and on a remote host alike.
+
 ## 0.18.1
 
 Changed

@@ -1087,12 +1087,14 @@ def op_tree(req):
     # is cut, not a folder next to the root a big one crowded out); a link to
     # a folder gone into, each real folder once. With "ignored": false what git
     # ignores is left out (and not gone into), as op_list does: git asked once
-    # a depth for each repository (the root's, and any found under it).
+    # a depth for each repository (the root's, and any found under it). The
+    # folders it could not read (no permission) said: the first 20, how many.
     root = _path(req.get("path"))
     hidden = bool(req.get("hidden"))
     ignored = req.get("ignored") is not False
     limit = int(req.get("max", 20000))
     out = []
+    unread = []
     seen = {os.path.realpath(root)}
     # (folder, the folder git is asked from, names relative to it)
     level = [("", "")]
@@ -1101,7 +1103,8 @@ def op_tree(req):
         for rel, base in level:
             try:
                 it = os.scandir(os.path.join(root, rel) if rel else root)
-            except OSError:
+            except OSError as e:
+                unread.append([rel, e.strerror or str(e)])
                 continue
             with it:
                 for e in it:
@@ -1124,7 +1127,7 @@ def op_tree(req):
                 continue
             out.append([r, isdir])
             if len(out) >= limit:
-                return {"root": root, "entries": out, "truncated": True}
+                return {"root": root, "entries": out, "truncated": True, "unread": unread[:20], "unread_n": len(unread)}
             if isdir and name not in TREE_SKIP:
                 path = os.path.join(root, r)
                 real = os.path.realpath(path)
@@ -1134,7 +1137,7 @@ def op_tree(req):
                         base = r
                     nxt.append((r, base))
         level = nxt
-    return {"root": root, "entries": out, "truncated": False}
+    return {"root": root, "entries": out, "truncated": False, "unread": unread[:20], "unread_n": len(unread)}
 
 
 def op_cwd(req):

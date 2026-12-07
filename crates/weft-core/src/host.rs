@@ -889,6 +889,55 @@ print(json.dumps(out))
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A folder it may not read (another user's): said, with why, by the
+    /// local list and the agent's alike (it was left out, and Files'
+    /// search found nothing in it with nothing said); the rest listed.
+    #[test]
+    fn tree_says_the_folders_it_could_not_read() {
+        let dir = std::env::temp_dir().join(format!("weft-tree-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let locked = dir.join("notes").join("run");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("x.log"), "x").unwrap();
+        std::fs::write(dir.join("notes").join("a.md"), "a").unwrap();
+        // Locked: no one may read it (Windows: denied to Everyone).
+        let lock = |on: bool| {
+            #[cfg(windows)]
+            {
+                let d = locked.display().to_string();
+                let args: &[&str] = if on { &["/deny", "*S-1-1-0:(RD)"] } else { &["/remove:d", "*S-1-1-0"] };
+                let _ = std::process::Command::new("icacls").arg(&d).args(args).output();
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(if on { 0o000 } else { 0o755 }));
+            }
+        };
+        lock(true);
+        // (Root reads it anyway: nothing to see then.)
+        if std::fs::read_dir(&locked).is_ok() {
+            lock(false);
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let root = dir.display().to_string().replace('\\', "/");
+        let local = local_op(&json!({"op": "tree", "path": root}));
+        let script = format!("import json,sys\nsrc=open(r'{}/remote/agent.py',encoding='utf-8').read().split('\\ndef main')[0]\nexec(src)\nprint(json.dumps(op_tree({{'path': sys.argv[1]}})))", concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let out = std::process::Command::new(crate::pty::tests::python()).arg("-c").arg(&script).arg(&root).output().expect("python");
+        lock(false);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let agent: Value = serde_json::from_slice(&out.stdout).unwrap();
+        for (who, v) in [("local", local), ("agent", agent)] {
+            assert_eq!(v["unread_n"], 1, "{who}: {v}");
+            assert_eq!(v["unread"][0][0], "notes/run", "{who}: {v}");
+            assert!(!v["unread"][0][1].as_str().unwrap_or("").is_empty(), "{who}: why: {v}");
+            let names: Vec<&str> = v["entries"].as_array().unwrap().iter().filter_map(|e| e[0].as_str()).collect();
+            assert!(names.contains(&"notes/a.md") && names.contains(&"notes/run"), "{who}: the rest listed: {names:?}");
+        }
+    }
+
     /// The nearest names first: at the limit a folder next to the root is
     /// there however big a deep one is (all of one folder was listed
     /// before the next: works/abc was not found); a link to a folder is

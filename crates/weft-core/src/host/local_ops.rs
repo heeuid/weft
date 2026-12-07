@@ -793,9 +793,11 @@ pub(in crate::host) const TREE_SKIP: &[&str] = &[".git", "node_modules", "target
 /// back up goes nowhere). Without `ignored`, what git ignores is left out
 /// (and not gone into), as Files lists it: asked of git once a depth for
 /// each repository (the root's, and any found under it), not a folder at
-/// a time.
+/// a time. The folders it could not read (no permission) said: the first
+/// 20 with why, and how many.
 pub(in crate::host) fn local_tree(root: &str, hidden: bool, ignored: bool, limit: usize) -> Value {
     let mut out = Vec::new();
+    let mut unread: Vec<Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     if let Ok(real) = std::fs::canonicalize(root) {
         seen.insert(real);
@@ -808,7 +810,13 @@ pub(in crate::host) fn local_tree(root: &str, hidden: bool, ignored: bool, limit
         let mut found: Vec<(String, String, bool, bool, String)> = Vec::new();
         for (rel, base) in &level {
             let dir = if rel.is_empty() { PathBuf::from(root) } else { Path::new(root).join(rel) };
-            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            let rd = match std::fs::read_dir(&dir) {
+                Ok(rd) => rd,
+                Err(e) => {
+                    unread.push(json!([rel, e.to_string()]));
+                    continue;
+                }
+            };
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if is_hidden(&e, &name, hidden) {
@@ -841,7 +849,7 @@ pub(in crate::host) fn local_tree(root: &str, hidden: bool, ignored: bool, limit
             }
             out.push(json!([r, is_dir]));
             if out.len() >= limit {
-                return json!({"root": root, "entries": out, "truncated": true});
+                return json!({"root": root, "entries": out, "truncated": true, "unread_n": unread.len(), "unread": &unread[..unread.len().min(20)]});
             }
             let path = Path::new(root).join(&r);
             if is_dir && !TREE_SKIP.contains(&name.as_str()) && std::fs::canonicalize(&path).map(|p| seen.insert(p)).unwrap_or(!link) {
@@ -852,7 +860,7 @@ pub(in crate::host) fn local_tree(root: &str, hidden: bool, ignored: bool, limit
         }
         level = next;
     }
-    json!({"root": root, "entries": out, "truncated": false})
+    json!({"root": root, "entries": out, "truncated": false, "unread_n": unread.len(), "unread": &unread[..unread.len().min(20)]})
 }
 
 /// Search file contents under `root`: the text as typed, or with `regex` a

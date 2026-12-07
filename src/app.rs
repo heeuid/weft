@@ -2203,6 +2203,10 @@ pub struct FindIndex {
     /// The same, each its full path (what a typed path is matched with).
     pub full: Vec<(String, bool)>,
     pub truncated: bool,
+    /// The folders it could not read: the first of them (relative path,
+    /// why), and how many.
+    pub unread: Vec<(String, String)>,
+    pub unread_n: usize,
     pub at: Instant,
     pub generation: u64,
     /// Made with hidden files, git-ignored files shown: another such list
@@ -4586,7 +4590,9 @@ impl App {
                     let generation = self.model.find_index.values().map(|i| i.generation).max().unwrap_or(0) + 1;
                     let truncated = r["truncated"].as_bool().unwrap_or(false);
                     let full = entries.iter().map(|(rel, d)| (join(&root, rel), *d)).collect();
-                    self.model.find_index.insert((host.to_string(), root), FindIndex { full, entries, truncated, at: Instant::now(), generation, shown });
+                    let unread: Vec<(String, String)> = r["unread"].as_array().into_iter().flatten().filter_map(|u| Some((u[0].as_str()?.to_string(), u[1].as_str().unwrap_or("").to_string()))).collect();
+                    let unread_n = r["unread_n"].as_u64().map_or(unread.len(), |n| n as usize);
+                    self.model.find_index.insert((host.to_string(), root), FindIndex { full, entries, truncated, unread, unread_n, at: Instant::now(), generation, shown });
                 } else {
                     self.toast(format!("file filter: {err}"), ToastKind::Error);
                 }
@@ -5072,6 +5078,47 @@ mod tests {
         h.app.model.pending.insert(("local".into(), 34), Request { sent: Instant::now(), origin: Origin { win: 99 }, what: Pending::Tree { root: "/d".into(), shown: (false, false) } });
         h.app.handle_response("local", json!({"id": 34, "ok": true, "entries": [["a.txt", false]]}));
         assert!(h.app.model.find_inflight.is_empty() && h.app.model.find_index.contains_key(&("local".to_string(), "/d".to_string())));
+    }
+
+    /// An open folder that could not be listed says why under it (it
+    /// showed nothing, as an empty one); one being listed says so, an
+    /// empty one too; Files' search says the folders it could not read.
+    #[test]
+    fn files_say_why_a_folder_shows_nothing() {
+        let mut h = crate::testkit::Harness::new(json!({}));
+        let dir = std::env::temp_dir().join(format!("weft-files-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("notes").join("run")).unwrap();
+        std::fs::create_dir_all(dir.join("notes").join("none")).unwrap();
+        let root = dir.join("notes").display().to_string().replace('\\', "/");
+        h.app.win.state.sidebar = true;
+        h.app.win.side.tab = SideTab::Files;
+        h.app.win.side.follow = false;
+        h.app.set_root("local", &root);
+        assert!(h.wait_for(10.0, |h| h.has("run")), "listed");
+        let run = format!("{root}/run");
+        let none = format!("{root}/none");
+        for p in [&run, &none] {
+            h.app.win.side.expanded.insert(("local".into(), p.clone()));
+        }
+        assert!(h.wait_for(10.0, |h| h.has("empty")), "an empty folder says so");
+        // (Both listed, none still coming to take the place of the next.)
+        let done = |h: &crate::testkit::Harness| h.app.model.inflight.is_empty() && [&run, &none].iter().all(|p| h.app.model.dir_cache.contains_key(&("local".to_string(), p.to_string())));
+        assert!(h.wait_for(10.0, done), "both listed");
+        // Its listing failed (no permission, no answer in time): why.
+        let failed = DirListing { entries: Vec::new(), at: Instant::now(), error: Some("Permission denied (os error 13)".into()) };
+        h.app.model.dir_cache.insert(("local".into(), run.clone()), failed);
+        h.frames(2);
+        assert!(h.has("Permission denied (os error 13)"), "why it shows nothing");
+        // The search's index: the folders it could not read.
+        h.app.model.find_index.insert(
+            ("local".into(), root.clone()),
+            FindIndex { entries: vec![("run".into(), true)], full: vec![(run.clone(), true)], truncated: false, unread: vec![("run".into(), "Permission denied".into())], unread_n: 1, at: Instant::now(), generation: 99, shown: (h.app.model.settings.show_hidden, h.app.model.settings.show_ignored) },
+        );
+        h.app.win.side.filter = "zz".into();
+        h.frames(3);
+        assert!(h.has("could not read 1 folder: run"), "the search says it");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What a window keeps between frames is its own: its egui ids differ

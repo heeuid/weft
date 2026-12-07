@@ -206,15 +206,39 @@ impl App {
             open: bool,
         }
         let mut rows: Vec<TRow> = Vec::new();
+        // An open folder's words in place of what is in it (before the
+        // row of that index): it is being read, could not be (why: it
+        // showed nothing, as if empty), or is empty.
+        let mut notes: Vec<(usize, usize, String, Color32)> = Vec::new();
         let mut want: Vec<String> = Vec::new();
         let filter = find::TextFilter::new(&self.win.side.filter);
-        fn walk(app: &App, host: &str, dir: &str, depth: usize, filter: &find::TextFilter, rows: &mut Vec<TRow>, want: &mut Vec<String>) {
+        #[allow(clippy::too_many_arguments)]
+        fn walk(app: &App, host: &str, dir: &str, depth: usize, filter: &find::TextFilter, rows: &mut Vec<TRow>, notes: &mut Vec<(usize, usize, String, Color32)>, want: &mut Vec<String>) {
             let key = (host.to_string(), dir.to_string());
+            // Since when it is being listed: said a moment after (a quick
+            // one, this PC's, does not flash it).
+            let since = egui::Id::new(("files-listing", host, dir));
             match app.model.dir_cache.get(&key) {
-                None => want.push(dir.to_string()),
+                None => {
+                    want.push(dir.to_string());
+                    let at = app.model.ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(since, std::time::Instant::now));
+                    if depth > 0 && at.elapsed() >= Duration::from_millis(300) {
+                        notes.push((rows.len(), depth, "listing\u{2026}".into(), theme::text_faint()));
+                    } else if depth > 0 {
+                        app.model.ctx.request_repaint_after(Duration::from_millis(300));
+                    }
+                }
                 Some(l) => {
+                    app.model.ctx.data_mut(|d| d.remove::<std::time::Instant>(since));
                     if l.at.elapsed() > Duration::from_secs(30) {
                         want.push(dir.to_string());
+                    }
+                    if depth > 0 {
+                        if let Some(e) = &l.error {
+                            notes.push((rows.len(), depth, e.clone(), theme::error()));
+                        } else if l.entries.is_empty() {
+                            notes.push((rows.len(), depth, "empty".into(), theme::text_faint()));
+                        }
                     }
                     for e in &l.entries {
                         let path = join(dir, &e.name);
@@ -224,13 +248,13 @@ impl App {
                             rows.push(TRow { depth, name: e.name.clone(), path: path.clone(), dir: e.dir, link: e.link, size: e.size, open });
                         }
                         if open && depth < 12 {
-                            walk(app, host, &path, depth + 1, filter, rows, want);
+                            walk(app, host, &path, depth + 1, filter, rows, notes, want);
                         }
                     }
                 }
             }
         }
-        walk(self, &host, &root, 0, &filter, &mut rows, &mut want);
+        walk(self, &host, &root, 0, &filter, &mut rows, &mut notes, &mut want);
         for w in want {
             self.list_dir(&host, &w);
         }
@@ -288,7 +312,18 @@ impl App {
                 true => self.win.side.picked.clone(),
                 false => self.win.side.selected.clone().into_iter().collect(),
             };
-            for r in &rows {
+            // (In the rows' order: taken as they come.)
+            let mut notes = notes.iter().peekable();
+            let mut note = |ui: &mut Ui, at: usize| {
+                while let Some((_, depth, words, color)) = notes.next_if(|n| n.0 <= at) {
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0 + *depth as f32 * 14.0 + 14.0);
+                        ui.add(egui::Label::new(RichText::new(words).size(11.5).color(*color)).wrap());
+                    });
+                }
+            };
+            for (i, r) in rows.iter().enumerate() {
+                note(ui, i);
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
                 row_rects.push((rect, r.path.clone()));
                 if !ui.is_rect_visible(rect) {
@@ -484,6 +519,7 @@ impl App {
                     });
                 });
             }
+            note(ui, rows.len());
             // The space below the rows: a box dragged there picks the rows it
             // crosses (with Ctrl, more of them); a click there picks none.
             let rest = ui.available_size().max(vec2(0.0, 24.0));
@@ -696,6 +732,15 @@ impl App {
             ),
         };
         ui.label(RichText::new(status).size(11.0).color(color));
+        // Folders it could not read (no permission): their names not found,
+        // said (they were left out with nothing said).
+        if index.unread_n > 0 {
+            let first: Vec<String> = index.unread.iter().map(|(rel, _)| if rel.is_empty() { ".".to_string() } else { rel.clone() }).collect();
+            let more = index.unread_n.saturating_sub(first.len());
+            let words = format!("could not read {} {}: {}{}", index.unread_n, if index.unread_n == 1 { "folder" } else { "folders" }, first.iter().take(3).cloned().collect::<Vec<_>>().join(", "), if index.unread_n > 3 { ", \u{2026}" } else { "" });
+            let tip = index.unread.iter().map(|(rel, why)| format!("{}: {why}", if rel.is_empty() { "." } else { rel })).collect::<Vec<_>>().join("\n") + &if more > 0 { format!("\n\u{2026} and {more} more") } else { String::new() };
+            ui.label(RichText::new(words).size(11.0).color(theme::warn())).on_hover_text(tip);
+        }
         let selected = self.win.side.selected.clone();
         let mut select: Option<String> = None;
         let mut open: Option<(String, bool)> = None;
