@@ -8,6 +8,13 @@ when things are fixed or what is there made better.
 ## Unreleased
 
 Changed
+- **A side panel and an editor close from their own header.** Its x
+  was there only when there were two or more of them; now the last one
+  has a bar there (—, not an x like a tab's) that hides it, as the
+  terminal toolbar's button does (an editor's files stay open;
+  Ctrl+Shift+B or Ctrl+Shift+J brings it back where it was). The grip's
+  right-click menu says the same. The toolbar's buttons name their keys
+  as set (they named the default ones).
 - **The editor's hover reads as formatted text.** Language servers send
   it as markdown, and it was shown with its marks ("### function
   `name`", "---", "\_"): now its headings are bold and bigger, inline

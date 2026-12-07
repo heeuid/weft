@@ -39,6 +39,8 @@ pub enum Icon {
     Restore,
     /// A diff: a plus over a minus.
     Diff,
+    /// A bar: "hide" (as JetBrains' tool windows').
+    Minus,
 }
 
 pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -78,6 +80,7 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(8.0, 3.0), (8.0, 13.0)]);
             line(&[(3.0, 8.0), (13.0, 8.0)]);
         }
+        Icon::Minus => line(&[(3.0, 8.0), (13.0, 8.0)]),
         Icon::Rerun | Icon::Refresh => {
             let n = 14;
             let pts: Vec<Pos2> = (0..=n)

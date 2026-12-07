@@ -185,7 +185,8 @@ TUI 그리드(날실) 사이에 GUI(씨실)를 엮어 넣은 터미널. Rust (`e
   - **다른 패널 위에 놓기**: 그 패널의 위·아래·왼쪽·오른쪽 중 가까운 절반이 강조되고, 놓으면 그쪽에 붙습니다
     (예: 에디터를 Files의 아래 절반에 → 왼쪽 열을 위아래로 나눠 씀).
   - **창 가장자리 근처에 놓기**: 창 전체의 그쪽 가장자리로 갑니다.
-  - 손잡이 우클릭 = `Move to the … edge` 메뉴, 그리고 사이드 패널·에디터는 `Split right` / `Split down` / `Close this panel`.
+  - 손잡이 우클릭 = `Move to the … edge` 메뉴, 그리고 사이드 패널·에디터는 `Split right` / `Split down` / `Close this side panel` / `Close this editor`(마지막 하나면 `Hide the side panel` / `Hide the editor`).
+  - 사이드 패널·에디터 머리의 분할 버튼 옆: 여럿이면 ✕로 그 패널만 닫고, 마지막 하나면 —로 숨깁니다(툴바 버튼과 같음, 에디터 파일은 열린 채; `Ctrl+Shift+B` / `Ctrl+Shift+J`로 다시).
 - **사이드 패널과 에디터는 여러 개**로 나눌 수 있습니다: 손잡이 옆 분할 버튼(클릭 = 아래에 하나 더, 우클릭 = 오른쪽에), 또는 팔레트의 `Side panel: another one below/right`, `Editor: another one below/right`.
   - 나뉜 사이드 패널은 **각자 다른 탭**(예: 위 Files, 아래 Search)을 보여 주고, 탭의 내용(폴더, 검색 결과)은 함께 씁니다.
   - 나뉜 에디터는 열린 파일 목록을 함께 쓰고 **각자 다른 파일**을 보여 줍니다(나눈 직후엔 같은 파일).

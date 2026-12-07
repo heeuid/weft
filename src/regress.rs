@@ -8234,6 +8234,43 @@ fn two_side_panels_on_one_tab() {
     assert_eq!(h.app.win.records_query, "ab", "typed once");
 }
 
+/// A side panel or an editor closes from its own header, not only from
+/// the terminal's toolbar: one of two goes by its x, the other stays; the
+/// last is hidden by its bar (or the grip's menu), the editor's files
+/// kept, its key bringing it back where it was.
+#[test]
+fn a_panel_closes_from_its_header() {
+    use crate::app::{Dock, PanelId, Region};
+    let (mut h, dir) = tree_harness();
+    h.app.split_panel(PanelId::first(Region::Side), Dock::Bottom);
+    h.frames(2);
+    h.click_icon("close this side panel (the others stay)");
+    h.frames(2);
+    assert_eq!(h.app.panels_of(Region::Side).len(), 1, "one of two closed");
+    assert!(h.app.win.state.sidebar, "the other stays");
+    let side = |h: &Harness| h.app.win.panel_rects.iter().find(|(p, _)| p.region == Region::Side).map(|(_, r)| *r);
+    let was = side(&h);
+    h.click_icon("hide the side panel (");
+    h.frames(2);
+    assert!(!h.app.win.state.sidebar, "the last hidden");
+    h.command("side_panel");
+    assert!(h.wait_for(10.0, |h| h.app.win.state.sidebar && h.has("Files")), "its key brings it back");
+    assert_eq!(side(&h), was, "where it was");
+    // The grip's menu: the same.
+    let grip = h.app.win.panel_rects.iter().find(|(p, _)| p.region == Region::Side).map(|(_, r)| egui::pos2(r.left() + 10.0, r.top() + 16.0)).unwrap();
+    h.right_click(grip);
+    h.frames(2);
+    h.click(h.at_exact("Hide the side panel"));
+    assert!(h.wait_for(5.0, |h| !h.app.win.state.sidebar), "hidden by the grip's menu");
+    h.app.open_file("local", &format!("{dir}/readme.md"), 1);
+    assert!(h.wait_for(10.0, |h| h.app.win.editor.visible && h.shows("read me")), "the editor shown");
+    h.click_icon("hide the editor");
+    assert!(h.wait_for(5.0, |h| !h.app.win.editor.visible), "the editor hidden");
+    assert_eq!(h.app.win.editor.tabs.len(), 1, "its file kept open");
+    h.command("editor");
+    assert!(h.wait_for(10.0, |h| h.app.win.editor.visible && h.shows("read me")), "its key brings it back, with its file");
+}
+
 #[test]
 fn the_search_tab_searches_as_typed() {
     use crate::editfind::MatchMode;

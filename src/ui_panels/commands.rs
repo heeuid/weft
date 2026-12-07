@@ -865,6 +865,14 @@ impl App {
         self.model.keymap.iter().find(|k| k.0 == c).map(|k| k.1.iter().map(|s| s.label()).collect()).unwrap_or_default()
     }
 
+    /// A button's tip, with its command's keys as set (none: without).
+    pub(in crate::ui_panels) fn with_keys(&self, c: Cmd, what: &str) -> String {
+        match self.keys_label(c) {
+            k if k.is_empty() => what.to_string(),
+            k => format!("{what} ({k})"),
+        }
+    }
+
     pub(in crate::ui_panels) fn keys_label(&self, c: Cmd) -> String {
         let keys = self.keymap_labels(c);
         let mut s = keys.join(" / ");

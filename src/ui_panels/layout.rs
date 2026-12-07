@@ -38,16 +38,16 @@ impl App {
                     self.split_panel(panel, Dock::Bottom);
                     ui.close_menu();
                 }
-                if self.panels_of(panel.region).len() > 1 && ui.button("Close this panel").clicked() {
-                    self.close_panel(panel);
+                if ui.button(self.closing_words(panel).1).clicked() {
+                    self.close_or_hide(panel);
                     ui.close_menu();
                 }
             }
         });
     }
 
-    /// Split and (when there are several) close buttons for the side panel
-    /// or editor being drawn, after its grip.
+    /// Split and close buttons for the side panel or editor being drawn,
+    /// after its grip.
     pub(in crate::ui_panels) fn panel_buttons(&mut self, ui: &mut Ui) {
         let panel = self.win.drawing;
         let what = panel.region.name().to_lowercase();
@@ -57,8 +57,40 @@ impl App {
         } else if split.secondary_clicked() {
             self.split_panel(panel, Dock::Right);
         }
-        if self.panels_of(panel.region).len() > 1 && icons::button(ui, Icon::Cross, &format!("close this {what} (the others stay)")).clicked() {
+        // (One of several: an x; the last: a bar, hidden, not the tabs' x.)
+        let (icon, _, tip) = self.closing_words(panel);
+        if icons::button(ui, icon, &tip).clicked() {
+            self.close_or_hide(panel);
+        }
+    }
+
+    /// What closing `panel` does, as its button and menu show and say it:
+    /// one of several, it goes; the last, it is hidden as by its toggle
+    /// (its files and place kept, its key and the toolbar's button bring
+    /// it back).
+    fn closing_words(&self, panel: PanelId) -> (Icon, &'static str, String) {
+        let back = |c: Cmd| match self.keys_label(c) {
+            k if k.is_empty() => "the toolbar's button brings it back".to_string(),
+            k => format!("{k} or the toolbar's button brings it back"),
+        };
+        match (panel.region, self.panels_of(panel.region).len() > 1) {
+            (Region::Editor, true) => (Icon::Cross, "Close this editor", "close this editor (the others stay)".into()),
+            (_, true) => (Icon::Cross, "Close this side panel", "close this side panel (the others stay)".into()),
+            (Region::Editor, false) => (Icon::Minus, "Hide the editor", format!("hide the editor, its files kept open ({})", back(Cmd::Editor))),
+            (_, false) => (Icon::Minus, "Hide the side panel", format!("hide the side panel ({})", back(Cmd::Sidebar))),
+        }
+    }
+
+    /// One of several side panels or editors closed; the last hidden.
+    pub fn close_or_hide(&mut self, panel: PanelId) {
+        if self.panels_of(panel.region).len() > 1 {
             self.close_panel(panel);
+            return;
+        }
+        match panel.region {
+            Region::Side => self.win.state.sidebar = false,
+            Region::Editor => self.win.editor.visible = false,
+            Region::Terms => {}
         }
     }
 

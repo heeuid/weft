@@ -175,6 +175,7 @@ const FEATURES_KO: &[(&str, &str)] = &[
         "레이아웃과 모양",
         "패널 손잡이(⋮⋮)를 끌어 어디로든 옮기고, 경계선을 끌어 크기를 바꿉니다. 사이드 패널과 에디터는 손잡이 옆 \
          분할 버튼으로 여러 개로 나눕니다(클릭 = 아래, 우클릭 = 오른쪽; 사이드 패널은 각자 다른 탭, 에디터는 각자 다른 파일). \
+         그 옆 ✕는 여럿 중 그 패널을 닫고, 마지막 하나는 —로 숨깁니다(에디터 파일은 열린 채, Ctrl+Shift+B / Ctrl+Shift+J로 다시). \
          터미널 페인은 헤더를 끌어 같은 탭의 다른 페인 가장자리(그쪽으로 분할)나 가운데(자리 바꾸기)에 놓습니다. \
          탭 이동: Alt+1…8 / Alt+9(마지막; Mac은 ⌘1…9), Ctrl+Tab / Ctrl+Shift+Tab, 탭 줄 끝의 개수(3 tabs ▾, Ctrl+Shift+A)는 모든 탭 목록(전체 이름으로 찾아 전환·닫기). 분할된 페인 크기: Alt+Shift+←↑→↓. 탭 줄의 Aa = 터미널 폰트와 아이콘 폰트 \
          (내장 Nerd Font, data/fonts, 설치된 폰트), 해/달 = 테마. 상태바의 A− A+ = 글자 크기, − % + = 화면 배율. \
@@ -311,7 +312,8 @@ const FEATURES_EN: &[(&str, &str)] = &[
     (
         "Layout and looks",
         "Drag a panel's handle (⋮⋮) anywhere, and its edges to size it. The side panel and the editor split with the button beside the handle \
-         (click = below, right-click = to the right; each side panel its own tab, each editor its own file). Drag a terminal pane's header to \
+         (click = below, right-click = to the right; each side panel its own tab, each editor its own file); the x beside it closes that one of \
+         several, the bar there hides the last (an editor's files kept open; Ctrl+Shift+B / Ctrl+Shift+J brings it back). Drag a terminal pane's header to \
          another pane's edge (split that way) or middle (swap). Tabs: Alt+1…8 / Alt+9 (the last; ⌘1…9 on a Mac), Ctrl+Tab / Ctrl+Shift+Tab; the count at the tab row's end (3 tabs ▾, Ctrl+Shift+A) lists every tab (whole names, to find one, switch to it or close it). Split panes' size: \
          Alt+Shift+←↑→↓. Aa on the tab row = the terminal's font and the icon font (built-in Nerd Font, data/fonts, installed fonts), sun/moon = \
          the theme. In the status bar, A− A+ = text size, − % + = zoom. A character the fonts lack (another script) is drawn with a font \

@@ -728,7 +728,7 @@ impl App {
             return;
         }
         let ec = if self.win.editor.visible { theme::accent() } else { theme::text_dim() };
-        if icons::button_colored(ui, Icon::Editor, "editor (Ctrl+Shift+J)", ec).clicked() {
+        if icons::button_colored(ui, Icon::Editor, &self.with_keys(Cmd::Editor, "editor"), ec).clicked() {
             self.win.editor.visible = !self.win.editor.visible;
         }
         if !icon_fits(ui) {
@@ -736,14 +736,15 @@ impl App {
             return;
         }
         let sc = if self.win.state.sidebar { theme::accent() } else { theme::text_dim() };
-        if icons::button_colored(ui, Icon::Sidebar, "side panel (Ctrl+Shift+B)", sc).clicked() {
+        if icons::button_colored(ui, Icon::Sidebar, &self.with_keys(Cmd::Sidebar, "side panel"), sc).clicked() {
             self.win.state.sidebar = !self.win.state.sidebar;
         }
-        for (icon, tip, cmd) in [(Icon::SplitDown, "split down (Ctrl+Shift+E)", Cmd::SplitDown), (Icon::SplitRight, "split right (Ctrl+Shift+D)", Cmd::SplitRight), (Icon::Search, "command palette (Ctrl+Shift+P)", Cmd::Palette)] {
+        for (icon, what, cmd) in [(Icon::SplitDown, "split down", Cmd::SplitDown), (Icon::SplitRight, "split right", Cmd::SplitRight), (Icon::Search, "command palette", Cmd::Palette)] {
+            let tip = self.with_keys(cmd, what);
             if !icon_fits(ui) {
                 break;
             }
-            if icons::button(ui, icon, tip).clicked() {
+            if icons::button(ui, icon, &tip).clicked() {
                 self.run_cmd(cmd);
             }
         }
