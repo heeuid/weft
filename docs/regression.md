@@ -373,6 +373,7 @@ What the numbers don't show:
 | Tree like the agent | `host::tests::tree_lists_names_like_the_agent` |
 | A folder the name list may not read (another user's): said with why, by the local list and agent.py alike, the rest listed | `host::tests::tree_says_the_folders_it_could_not_read` |
 | Files: an open folder that could not be listed says why under it (not shown as empty), an empty one says so; the search says the folders it could not read | `app::tests::files_say_why_a_folder_shows_nothing` |
+| Show in the tree of a file far down a long folder: its folders opened, it selected and scrolled into view (it was selected out of sight); Search's Show in Files too | `regress::show_in_the_tree_scrolls_to_it`, `regress::the_search_tab_finds_text_in_files` |
 | The filter's name list, nearest first: at the limit a folder next to the root is kept however big a deep one is; a link to a folder is gone into, a link back up not gone round; local and agent alike | `host::tests::tree_lists_the_nearest_first_and_through_links` |
 | Transfer ops; any host to any host; no overwrite | `host::tests::transfer_ops_copy_a_folder_in_chunks`, `transfer::tests::*` |
 | History search | `ui_panels::side::history::tests::history_search` |

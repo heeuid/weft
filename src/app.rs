@@ -1686,6 +1686,10 @@ pub struct SideState {
     pub band: Option<(egui::Pos2, bool, Vec<String>)>,
     /// A path typed in the filter: what its host says of it.
     pub goto: Option<GoTo>,
+    /// A path to be shown in the tree ("Show in the tree"; its host, since
+    /// when): scrolled to once its row is there (its folders may still be
+    /// being listed), then forgotten; forgotten too after a while.
+    pub reveal: Option<(String, String, Instant)>,
 }
 
 /// A path typed in the Files filter (`/home/me/src`, `~/x`, `C:\Users`):
@@ -1832,6 +1836,7 @@ impl SideState {
             expanded: HashSet::new(),
             filter: String::new(),
             goto: None,
+            reveal: None,
             grep_q: String::new(),
             grep_icase: searched.files_icase,
             grep_mode: searched.files_mode,

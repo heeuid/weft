@@ -232,6 +232,9 @@ impl App {
             Some(HitAction::Reveal(dir, path)) => {
                 self.win.side.tab = SideTab::Files;
                 self.win.side.follow = false;
+                self.win.side.reveal = Some((host.clone(), path.clone(), Instant::now()));
+                // (A filter typed in Files would hide it, and drop the reveal.)
+                self.win.side.filter.clear();
                 self.win.side.selected = Some(path);
                 self.set_root(&host, &dir);
             }

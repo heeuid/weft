@@ -26,6 +26,11 @@ Changed
   selected one at a time).
 
 Fixed
+- **Show in the tree did not show it.** A file found by Files' search
+  (or Search's "Show in Files") had its folders opened and was selected,
+  but the tree stayed where it was: one far down a long folder was out
+  of sight, as if nothing happened. The tree now scrolls to it, once its
+  folders are listed (from a remote host too).
 - **A folder in Files that could not be read showed nothing, as if
   empty.** An open folder whose listing failed (another user's, no
   permission; no answer in time) now says why under it; one being

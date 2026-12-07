@@ -3680,6 +3680,40 @@ fn the_files_filter_finds_names() {
     assert!(h.wait_for(20.0, |h| h.has("guide.md") && h.has("readme.md")), "the tree again, with docs open");
 }
 
+/// Show in the tree, of a file found far down a long folder (below what
+/// fits): its folders opened, it selected and scrolled to, in view (it was
+/// selected out of sight, as if nothing happened).
+#[test]
+fn show_in_the_tree_scrolls_to_it() {
+    use crate::app::Region;
+    let mut h = Harness::new(json!({"sidebar": true, "follow_cwd": false}));
+    let root = h.dir.join("long");
+    std::fs::create_dir_all(root.join("big")).unwrap();
+    for i in 0..80 {
+        std::fs::write(root.join("big").join(format!("a{i:02}.txt")), "").unwrap();
+    }
+    std::fs::write(root.join("big").join("zzz_target.txt"), "").unwrap();
+    let dir = root.display().to_string().replace('\\', "/");
+    h.app.set_root("local", &dir);
+    assert!(h.wait_for(20.0, |h| h.has("big")), "listed");
+    let field = h.at("fuzzy: letters in order");
+    h.click(field);
+    h.type_text("target");
+    assert!(h.wait_for(20.0, |h| h.shows("1 match")), "found");
+    let row = h.at("zzz_target.txt");
+    h.right_click(row);
+    h.click_text("Show in the tree");
+    let side = |h: &Harness| h.app.win.panel_rects.iter().find(|(p, _)| p.region == Region::Side).map(|(_, r)| *r).unwrap();
+    assert!(
+        h.wait_for(20.0, |h| h.has("a79.txt") && h.find("zzz_target.txt").is_some_and(|r| side(h).contains(r.center()))),
+        "in view in the tree: {:?}",
+        h.find("zzz_target.txt")
+    );
+    assert!(!h.has("a00.txt"), "scrolled to it, far below the first");
+    assert_eq!(h.app.win.side.selected.as_deref(), Some(format!("{dir}/big/zzz_target.txt").as_str()));
+    assert!(h.app.win.side.reveal.is_none(), "scrolled once, then left to the wheel");
+}
+
 /// The menu of the text `on` (one containing it), opened by a right click:
 /// `item` is then on screen. Once in some tens of runs of the whole suite
 /// the first right click in the Search tab opens nothing (not seen when
@@ -3746,12 +3780,16 @@ fn the_search_tab_finds_text_in_files() {
     h.frames(2);
     assert_eq!(h.copied.as_deref(), Some("println!(\"needle here\");"), "clicked at {item:?}; said: {:?}; menu still there: {}", h.app.win.toasts.iter().map(|t| &t.text).collect::<Vec<_>>(), h.shows("Copy line text"));
     // The menu of a file: show it in Files.
+    // A filter left in Files is let go: it would hide the file.
+    h.app.win.side.filter = "zzz".into();
     menu_on(&mut h, "src/main.rs", "Show in Files");
     h.click_text("Show in Files");
     h.frames(2);
     assert!(h.app.win.side.tab == crate::app::SideTab::Files);
     assert_eq!(h.app.win.side.selected.as_deref(), Some(format!("{dir}/src/main.rs").as_str()));
     assert_eq!(h.app.win.side.root, Some(("local".to_string(), format!("{dir}/src"))));
+    assert!(h.wait_for(10.0, |h| h.app.win.side.reveal.is_none() && h.has("main.rs")), "scrolled to it");
+    assert!(h.app.win.side.filter.is_empty(), "Files' filter let go");
 }
 
 /// The Commands tab lists the terminal's commands, newest first, with how

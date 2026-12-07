@@ -211,6 +211,10 @@ impl App {
         // showed nothing, as if empty), or is empty.
         let mut notes: Vec<(usize, usize, String, Color32)> = Vec::new();
         let mut want: Vec<String> = Vec::new();
+        // (Not found in a while, or something typed since: no longer scrolled to.)
+        if self.win.side.reveal.as_ref().is_some_and(|r| r.2.elapsed() > Duration::from_secs(15) || !self.win.side.filter.is_empty()) {
+            self.win.side.reveal = None;
+        }
         let filter = find::TextFilter::new(&self.win.side.filter);
         #[allow(clippy::too_many_arguments)]
         fn walk(app: &App, host: &str, dir: &str, depth: usize, filter: &find::TextFilter, rows: &mut Vec<TRow>, notes: &mut Vec<(usize, usize, String, Color32)>, want: &mut Vec<String>) {
@@ -326,6 +330,10 @@ impl App {
                 note(ui, i);
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click_and_drag());
                 row_rects.push((rect, r.path.clone()));
+                if self.win.side.reveal.as_ref().is_some_and(|(h, p, _)| *h == host && *p == r.path) {
+                    ui.scroll_to_rect(rect, Some(Align::Center));
+                    self.win.side.reveal = None;
+                }
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
@@ -846,6 +854,7 @@ impl App {
             self.win.actions.push(Action::ListDir(host.to_string(), acc.clone()));
         }
         self.win.side.selected = Some(path.to_string());
+        self.win.side.reveal = Some((host.to_string(), path.to_string(), std::time::Instant::now()));
         self.win.side.filter.clear();
     }
 
