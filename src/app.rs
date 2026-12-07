@@ -2954,7 +2954,8 @@ impl App {
                 Err(e) => self.toast(e, ToastKind::Error),
             }
         }
-        let local_cwd = if prof.is_local() { pane.initial_cwd.clone() } else { None };
+        // (ssh started where its askpass is found, when that matters.)
+        let local_cwd = if prof.is_local() { pane.initial_cwd.clone() } else { host::askpass_dir(&env).map(|d| d.display().to_string()) };
         let shown: Vec<String> =
             argv.iter().map(|a| if a.len() > 120 { format!("{}…({} bytes)", a.chars().take(60).collect::<String>(), a.len()) } else { a.clone() }).collect();
         self.model.data.log(&format!("pane {} [{}] spawn {:?}", pane.id, pane.host, shown));
@@ -3066,7 +3067,8 @@ impl App {
                     _ => format!("{via}: a serial console on a remote host needs a POSIX shell there (Linux, macOS); {via}'s is Windows' or one weft does not support"),
                 })
             } else {
-                Pty::spawn(&argv, None, &env, pane.term.cols as u16, pane.term.rows as u16, self.wake_term())
+                let dir = host::askpass_dir(&env).map(|d| d.display().to_string());
+                Pty::spawn(&argv, dir.as_deref(), &env, pane.term.cols as u16, pane.term.rows as u16, self.wake_term())
             }
         };
         match result {

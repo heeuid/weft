@@ -403,6 +403,9 @@ pub(in crate::host) fn ship_agent(stdin: &mut impl Write) -> Result<(), String> 
 pub(in crate::host) fn spawn_agent(argv: &[String], env: &[(String, String)], wake: impl Fn() + Send + Clone + 'static) -> Result<Backend, String> {
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).envs(env.iter().cloned()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(dir) = askpass_dir(env) {
+        cmd.current_dir(dir);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

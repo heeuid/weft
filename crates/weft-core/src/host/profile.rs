@@ -374,7 +374,7 @@ pub(in crate::host) fn nu_quote(s: &str) -> String {
 /// terminal.  The secret only lives in this process environment: it is never
 /// written to settings or logs.  `DISPLAY` lets OpenSSH < 8.4 use askpass too.
 pub fn askpass_env(secret: &str) -> Vec<(String, String)> {
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "weft".into());
+    let exe = std::env::current_exe().map(|p| askpass_program(&p, cfg!(windows)).0).unwrap_or_else(|_| "weft".into());
     vec![
         ("SSH_ASKPASS".into(), exe),
         ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
@@ -384,6 +384,25 @@ pub fn askpass_env(secret: &str) -> Vec<(String, String)> {
     // Not the password itself: a one-time ticket for it (see secret.rs).
     .chain(crate::secret::ticket_env(secret))
     .collect()
+}
+
+/// weft as ssh's SSH_ASKPASS, and the folder ssh is to be started in for
+/// it to be found there. Windows' OpenSSH cannot start a program whose
+/// path has other than ASCII letters ("CreateProcessW failed error:2",
+/// weft under C:\Users\<a Korean name>): there it is `.\weft.exe`, ssh
+/// started in weft's folder (where a path is ASCII, nothing changes).
+pub fn askpass_program(exe: &std::path::Path, windows: bool) -> (String, Option<std::path::PathBuf>) {
+    let full = exe.display().to_string();
+    match (exe.parent(), exe.file_name().and_then(|n| n.to_str())) {
+        (Some(dir), Some(name)) if windows && !full.is_ascii() && name.is_ascii() => (format!(".\\{name}"), Some(dir.to_path_buf())),
+        _ => (full, None),
+    }
+}
+
+/// The folder ssh is to be started in for the askpass in `env` (none:
+/// where it would be).
+pub fn askpass_dir(env: &[(String, String)]) -> Option<std::path::PathBuf> {
+    env.iter().any(|(k, v)| k == "SSH_ASKPASS" && v.starts_with(".\\")).then(|| std::env::current_exe().ok().and_then(|p| askpass_program(&p, cfg!(windows)).1)).flatten()
 }
 
 /// What `weft --askpass PROMPT` answers: host key questions go to the user

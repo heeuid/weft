@@ -650,6 +650,24 @@ print(json.dumps({{'hits': hits, 'mine': mine, 'sys': s, 'path': g['_path']('/C:
         assert!(env.iter().any(|(k, _)| k == crate::secret::TICKET_VAR));
     }
 
+    /// weft as ssh's askpass: its full path, but on Windows with a path
+    /// not all ASCII (a Korean user name) `.\weft.exe` from its folder, as
+    /// Windows' OpenSSH cannot start it by that path.
+    #[test]
+    fn askpass_is_found_by_windows_openssh() {
+        use std::path::{Path, PathBuf};
+        let ascii = Path::new(r"C:\Users\kim\AppData\Local\Programs\weft\weft.exe");
+        assert_eq!(askpass_program(ascii, true), (ascii.display().to_string(), None));
+        let korean = Path::new(r"C:\Users\김\AppData\Local\Programs\weft\weft.exe");
+        if cfg!(windows) {
+            assert_eq!(askpass_program(korean, true), (r".\weft.exe".to_string(), Some(PathBuf::from(r"C:\Users\김\AppData\Local\Programs\weft"))));
+        }
+        assert_eq!(askpass_program(korean, false).1, None, "elsewhere its path as it is");
+        let unix = Path::new("/home/김/weft/weft");
+        assert_eq!(askpass_program(unix, false), ("/home/김/weft/weft".to_string(), None));
+        assert_eq!(askpass_dir(&[("SSH_ASKPASS".into(), "/x/weft".into())]), None);
+    }
+
     /// Procs on this PC: the list has this very process, in `ps`-like rows,
     /// and kill ends one.
     #[test]

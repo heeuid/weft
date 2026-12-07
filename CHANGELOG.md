@@ -26,6 +26,12 @@ Changed
   selected one at a time).
 
 Fixed
+- **A password login failed on Windows when weft's folder had Korean (or
+  other non-ASCII) letters in its path,** such as under a Korean user
+  name: "CreateProcessW failed error:2 … ssh_askpass: posix_spawnp: No
+  such file or directory … Permission denied". Windows' ssh cannot start
+  weft by such a path to ask it the password; it now starts ssh in
+  weft's folder and names weft there, which it can.
 - **Show in the tree did not show it.** A file found by Files' search
   (or Search's "Show in Files") had its folders opened and was selected,
   but the tree stayed where it was: one far down a long folder was out
