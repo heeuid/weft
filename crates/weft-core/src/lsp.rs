@@ -682,6 +682,18 @@ pub fn hover_text(result: &Value) -> String {
             Value::String(s) => s.clone(),
             Value::Object(o) => match (o.get("language").and_then(Value::as_str), o.get("value").and_then(Value::as_str)) {
                 (Some(lang), Some(code)) => format!("```{lang}\n{code}\n```"),
+                // Plain text as markdown that reads as it: its marks
+                // escaped, each line its own, its indent kept (&nbsp;).
+                (None, Some(text)) if o.get("kind").and_then(Value::as_str) == Some("plaintext") => text
+                    .lines()
+                    .map(|l| {
+                        let l = l.trim_end();
+                        let body = l.trim_start();
+                        let indent: usize = l[..l.len() - body.len()].chars().map(|c| if c == '\t' { 4 } else { 1 }).sum();
+                        "&nbsp;".repeat(indent) + &body.chars().map(|c| if c.is_ascii_punctuation() { format!("\\{c}") } else { c.to_string() }).collect::<String>()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("  \n"),
                 (None, Some(text)) => text.to_string(),
                 _ => String::new(),
             },
@@ -1411,6 +1423,8 @@ mod tests {
         assert_eq!(places(&link, true), [Place { path: r"C:\w\b.rs".into(), line: 10, col: 7, end_line: 10, end_col: 10 }]);
         assert!(places(&Value::Null, false).is_empty());
         assert_eq!(hover_text(&json!({"contents": {"kind": "markdown", "value": " **x** "}})), "**x**");
+        // Plain text: its marks escaped, its lines kept (hard breaks).
+        assert_eq!(hover_text(&json!({"contents": {"kind": "plaintext", "value": "a_b *c*\n- d\n\t e "}})), "a\\_b \\*c\\*  \n\\- d  \n&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;e");
         assert_eq!(hover_text(&json!({"contents": [{"language": "rust", "value": "fn f()"}, "doc"]})), "```rust\nfn f()\n```\n\ndoc");
         assert_eq!(hover_text(&json!({"contents": "plain"})), "plain");
         assert_eq!(hover_text(&json!(null)), "");

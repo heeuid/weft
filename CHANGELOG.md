@@ -7,6 +7,17 @@ when things are fixed or what is there made better.
 
 ## Unreleased
 
+Changed
+- **The editor's hover reads as formatted text.** Language servers send
+  it as markdown, and it was shown with its marks ("### function
+  `name`", "---", "\_"): now its headings are bold and bigger, inline
+  code is in the code font, a paragraph's lines run together, list
+  items have bullets, `---` is a line across it, bold, italic and links
+  are drawn as in the editor's markdown, escapes read as what they
+  escape (as VS Code's hover). A server's plain-text hover stays plain,
+  its indent kept. A right click on it has "Copy all" (its parts are
+  selected one at a time).
+
 Fixed
 - **A folder in Files that could not be read showed nothing, as if
   empty.** An open folder whose listing failed (another user's, no

@@ -297,7 +297,7 @@ pub struct Shown {
     /// Its text laid out, colored, and what for (its text, the font's
     /// size, the theme, the grammars there or not): coloring it every
     /// frame it is drawn took long for a long one.
-    laid: Option<((String, u32, usize, bool), egui::text::LayoutJob)>,
+    laid: Option<(HoverKey, Vec<HoverPart>)>,
 }
 
 /// A place in a file, for Go back / Go forward: its line and column in
@@ -1624,13 +1624,30 @@ impl App {
                         if !s.problems.is_empty() {
                             ui.separator();
                         }
-                        // Code blocks colored as in the editor; their fences left out.
+                        // Its markdown as read; code blocks colored as in the editor.
                         let key = (h.clone(), mono.size.to_bits(), theme::active(), crate::highlight::ready());
                         if s.laid.as_ref().is_none_or(|(k, _)| *k != key) {
-                            s.laid = Some((key, hover_job(h, &crate::highlight::ext_of(&s.path), mono.clone())));
+                            s.laid = Some((key, hover_parts(h, &crate::highlight::ext_of(&s.path), mono.clone())));
                         }
-                        let job = s.laid.as_ref().map(|(_, j)| j.clone()).unwrap_or_default();
-                        ui.add(egui::Label::new(job).selectable(true));
+                        // (Its parts are each selected on their own: a right
+                        // click copies all of it, as shown.)
+                        let parts = s.laid.as_ref().map_or(&[][..], |(_, p)| p);
+                        let all = || s.problems.iter().map(|p| p.1.clone()).chain(std::iter::once(hover_plain(parts))).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+                        for part in parts {
+                            match part {
+                                HoverPart::Text(job) => {
+                                    ui.add(egui::Label::new(job.clone()).selectable(true)).context_menu(|ui| {
+                                        if ui.button("Copy all").clicked() {
+                                            ui.ctx().copy_text(all());
+                                            ui.close_menu();
+                                        }
+                                    });
+                                }
+                                HoverPart::Rule => {
+                                    ui.separator();
+                                }
+                            }
+                        }
                     }
                 });
             });
@@ -2179,47 +2196,169 @@ pub struct LspStatus {
     pub diags: Arc<Vec<DiagMark>>,
 }
 
-/// A hover's text laid out: its code blocks colored as the editor colors
-/// them (by the fence's language, else the file's, `ext`: rustdoc's
-/// "ignore", "no_run" are Rust), their fences left out; the words around
-/// them in the text's color. Its blocks as the editor's markdown pairs
-/// them (``` or ~~~, closed by a bare one of the same kind), one not
-/// closed going on to the end.
-fn hover_job(text: &str, ext: &str, font: egui::FontId) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    let format = |color: egui::Color32, italics: bool| egui::TextFormat { font_id: font.clone(), color, italics, ..Default::default() };
+/// What a hover was laid out for: its text, the font's size, the theme,
+/// the grammars there or not.
+type HoverKey = (String, u32, usize, bool);
+
+/// A hover's part: words or code laid out, or a rule across it.
+#[derive(Clone, Debug)]
+enum HoverPart {
+    Text(egui::text::LayoutJob),
+    Rule,
+}
+
+/// A hover's markdown laid out as read (as VS Code's): headings bold and
+/// bigger, a paragraph's lines run together (two spaces or `\` at a
+/// line's end break it), list items each on its line with a bullet or its
+/// number, `---` a rule, inline code, bold, italic and links as the
+/// editor's markdown draws them, their marks left out, `\_` escapes as
+/// `_`. Code blocks colored as the editor colors them (by the fence's
+/// language, else the file's, `ext`: rustdoc's "ignore", "no_run" are the
+/// file's), paired as the editor's markdown pairs them (``` or ~~~,
+/// closed by a bare one of the same kind), one not closed going on to the
+/// end. Code in `mono`, words at its size.
+fn hover_parts(text: &str, ext: &str, mono: egui::FontId) -> Vec<HoverPart> {
+    use egui::text::LayoutJob;
+    let size = mono.size;
     let all: Vec<&str> = text.lines().collect();
     let mut blocks = crate::md::fence_blocks(&all, None);
     let fence = |l: &str| l.trim().starts_with("```") || l.trim().starts_with("~~~");
     if let Some(open) = (blocks.last().map_or(0, |b| b.1 + 1)..all.len()).find(|&i| fence(all[i])) {
         blocks.push((open, all.len()));
     }
-    let mut code: Option<crate::highlight::Lines> = None;
-    let mut lines = Vec::new();
-    for (i, line) in all.iter().enumerate() {
+    // The words between code blocks, line by line as they will be shown:
+    // a heading (its level), a list item (its depth and mark) or a
+    // paragraph; None a gap (a blank line).
+    enum Line {
+        Heading(usize, String),
+        Item(usize, String, String),
+        Para(String),
+    }
+    let mut parts = Vec::new();
+    let mut words: Vec<Option<Line>> = Vec::new();
+    let flush = |words: &mut Vec<Option<Line>>, parts: &mut Vec<HoverPart>| {
+        let mut job = LayoutJob::default();
+        let plain = |size: f32| egui::TextFormat { font_id: egui::FontId::proportional(size), color: theme::text(), ..Default::default() };
+        let mut gap = false;
+        for line in words.drain(..) {
+            let Some(line) = line else {
+                gap = !job.is_empty();
+                continue;
+            };
+            if !job.is_empty() {
+                job.append("\n", 0.0, plain(size));
+                // (A blank line: a short gap, not a whole line.)
+                if gap {
+                    job.append("\n", 0.0, plain(size * 0.4));
+                }
+            }
+            gap = false;
+            match line {
+                Line::Heading(level, t) => crate::md::inline_rendered(&mut job, &t, size * [1.3, 1.2, 1.1].get(level - 1).copied().unwrap_or(1.0), true),
+                Line::Item(depth, mark, t) => {
+                    job.append(&format!("{mark} "), size * 1.2 * depth as f32, egui::TextFormat { color: theme::text_dim(), ..plain(size) });
+                    crate::md::inline_rendered(&mut job, &t, size, false);
+                }
+                Line::Para(t) => crate::md::inline_rendered(&mut job, &t, size, false),
+            }
+        }
+        if !job.is_empty() {
+            parts.push(HoverPart::Text(job));
+        }
+    };
+    let mut code: Option<(crate::highlight::Lines, Vec<&str>)> = None;
+    // (The line before ended its paragraph; it was quoted.)
+    let (mut broken, mut was_quoted) = (true, false);
+    for (i, raw) in all.iter().enumerate() {
         if let Some(&(open, _)) = blocks.iter().find(|b| b.0 == i) {
+            flush(&mut words, &mut parts);
             let lang = crate::highlight::ext_of_lang(all[open].trim().trim_start_matches(['`', '~']));
-            code = Some(crate::highlight::Lines::new(if crate::highlight::knows(&lang) { &lang } else { ext }, ""));
+            code = Some((crate::highlight::Lines::new(if crate::highlight::knows(&lang) { &lang } else { ext }, ""), Vec::new()));
             continue;
         }
         if blocks.iter().any(|b| b.1 == i) {
-            code = None;
+            if let Some((hl, lines)) = code.take() {
+                parts.extend(code_job(hl, &lines, &mono).map(HoverPart::Text));
+            }
             continue;
         }
-        lines.push((*line, code.as_mut().map(|c| c.line(line))));
+        if let Some((_, lines)) = code.as_mut() {
+            lines.push(raw);
+            continue;
+        }
+        let t = raw.trim();
+        let hard = raw.ends_with("  ") || raw.ends_with('\\');
+        let t = t.strip_suffix('\\').unwrap_or(t).trim_end();
+        // A quote's lines, their marks left out, a paragraph of their own.
+        let quoted = t.starts_with('>');
+        let t = t.strip_prefix('>').map_or(t, str::trim_start);
+        if quoted != was_quoted {
+            broken = true;
+        }
+        was_quoted = quoted;
+        let rule = t.len() >= 3 && ['-', '*', '_'].iter().any(|&c| t.chars().all(|x| x == c || x == ' ') && t.chars().filter(|&x| x == c).count() >= 3);
+        let heading = t.find(|c| c != '#').filter(|&n| (1..=6).contains(&n) && t[n..].starts_with(' ')).map(|n| (n, t[n..].trim().trim_end_matches('#').trim_end()));
+        let indent = raw.len() - raw.trim_start().len();
+        let bullet = ["- ", "* ", "+ "].iter().find(|m| t.starts_with(**m)).map(|_| ("\u{2022}".to_string(), &t[2..]));
+        let number = t.find(|c: char| !c.is_ascii_digit()).filter(|&n| n > 0 && n <= 9 && (t[n..].starts_with(". ") || t[n..].starts_with(") "))).map(|n| (format!("{}.", &t[..n]), &t[n + 2..]));
+        if t.is_empty() {
+            if !matches!(words.last(), Some(None)) {
+                words.push(None);
+            }
+            broken = true;
+        } else if rule {
+            flush(&mut words, &mut parts);
+            parts.push(HoverPart::Rule);
+            broken = true;
+        } else if let Some((level, h)) = heading {
+            words.push(Some(Line::Heading(level, h.to_string())));
+            broken = true;
+        } else if let Some((mark, rest)) = bullet.or(number) {
+            words.push(Some(Line::Item(indent / 2, mark, rest.trim().to_string())));
+            broken = hard;
+        } else {
+            match words.last_mut() {
+                Some(Some(Line::Para(p) | Line::Item(_, _, p))) if !broken => {
+                    p.push(' ');
+                    p.push_str(t);
+                }
+                _ => words.push(Some(Line::Para(t.to_string()))),
+            }
+            broken = hard;
+        }
     }
-    // (No blank lines before or after it.)
-    let first = lines.iter().position(|(l, _)| !l.trim().is_empty()).unwrap_or(lines.len());
-    let last = lines.iter().rposition(|(l, _)| !l.trim().is_empty()).map_or(first, |i| i + 1);
-    for (n, (line, spans)) in lines[first..last].iter().enumerate() {
+    flush(&mut words, &mut parts);
+    if let Some((hl, lines)) = code.take() {
+        parts.extend(code_job(hl, &lines, &mono).map(HoverPart::Text));
+    }
+    // (No rule at either end: nothing to part.)
+    while matches!(parts.last(), Some(HoverPart::Rule)) {
+        parts.pop();
+    }
+    while matches!(parts.first(), Some(HoverPart::Rule)) {
+        parts.remove(0);
+    }
+    parts
+}
+
+/// A hover's text as shown, its parts a blank line apart (what Copy all
+/// gives).
+fn hover_plain(parts: &[HoverPart]) -> String {
+    parts.iter().filter_map(|p| if let HoverPart::Text(j) = p { Some(j.text.replace('\u{a0}', " ")) } else { None }).collect::<Vec<_>>().join("\n\n")
+}
+
+/// A code block's lines colored by `hl`, the blank ones at its ends left
+/// out (none left: no block).
+fn code_job(mut hl: crate::highlight::Lines, lines: &[&str], font: &egui::FontId) -> Option<egui::text::LayoutJob> {
+    let mut job = egui::text::LayoutJob::default();
+    let format = |color: egui::Color32, italics: bool| egui::TextFormat { font_id: font.clone(), color, italics, ..Default::default() };
+    let spans: Vec<_> = lines.iter().map(|l| hl.line(l)).collect();
+    let first = lines.iter().position(|l| !l.trim().is_empty())?;
+    let last = lines.iter().rposition(|l| !l.trim().is_empty()).map_or(first, |i| i + 1);
+    for (n, (line, spans)) in lines[first..last].iter().zip(&spans[first..last]).enumerate() {
         if n > 0 {
             job.append("\n", 0.0, format(theme::text(), false));
         }
-        let Some(spans) = spans else {
-            // (The first line's indent left out, as before.)
-            job.append(if n == 0 { line.trim_start() } else { line }, 0.0, format(theme::text(), false));
-            continue;
-        };
         let mut at = 0;
         for &(a, b, color, italics) in spans {
             if a > at {
@@ -2232,12 +2371,27 @@ fn hover_job(text: &str, ext: &str, font: egui::FontId) -> egui::text::LayoutJob
             job.append(&line[at..], 0.0, format(theme::text(), false));
         }
     }
-    job
+    Some(job)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The text of a hover's parts (a rule as "---") and the format at a
+    /// word.
+    fn shown(parts: &[HoverPart]) -> String {
+        parts.iter().map(|p| if let HoverPart::Text(j) = p { j.text.clone() } else { "---".into() }).collect::<Vec<_>>().join("\n|")
+    }
+    fn format_at<'a>(parts: &'a [HoverPart], word: &str) -> &'a egui::TextFormat {
+        parts
+            .iter()
+            .find_map(|p| match p {
+                HoverPart::Text(j) => j.text.find(word).map(|at| &j.sections.iter().find(|s| s.byte_range.contains(&at)).unwrap().format),
+                HoverPart::Rule => None,
+            })
+            .unwrap_or_else(|| panic!("{word} not shown"))
+    }
 
     /// A hover's code is colored as the editor's (by the fence's language,
     /// else the file's), its fences and the blank lines at its ends left
@@ -2245,33 +2399,69 @@ mod tests {
     #[test]
     fn a_hover_colors_its_code() {
         let font = egui::FontId::monospace(13.0);
-        let color_of = |job: &egui::text::LayoutJob, word: &str| {
-            let at = job.text.find(word).unwrap();
-            job.sections.iter().find(|s| s.byte_range.contains(&at)).unwrap().format.color
-        };
         for (text, ext) in [("\n```python\ndef f(x): return 1\n```\nDoc words\n\n", "txt"), ("```\ndef f(x): return 1\n```\nDoc words", "py")] {
-            let job = hover_job(text, ext, font.clone());
-            assert_eq!(job.text, "def f(x): return 1\nDoc words", "{text:?}");
-            assert_ne!(color_of(&job, "def"), theme::text(), "{text:?}: the keyword colored");
-            assert_eq!(color_of(&job, "Doc"), theme::text(), "{text:?}: the words in the text's color");
+            let parts = hover_parts(text, ext, font.clone());
+            assert_eq!(shown(&parts), "def f(x): return 1\n|Doc words", "{text:?}");
+            assert_ne!(format_at(&parts, "def").color, theme::text(), "{text:?}: the keyword colored");
+            assert_eq!(format_at(&parts, "def").font_id, font, "{text:?}: code in the code's font");
+            assert_eq!(format_at(&parts, "Doc").color, theme::text(), "{text:?}: the words in the text's color");
         }
-        // No fence: the words as they are.
-        let job = hover_job("def f", "py", font.clone());
-        assert_eq!(color_of(&job, "def"), theme::text());
+        // No fence: words, not code.
+        let parts = hover_parts("def f", "py", font.clone());
+        assert_eq!(format_at(&parts, "def").color, theme::text());
         // rustdoc's "ignore" (no language): the file's; ~~~ as ```; a
         // fence with a language inside a block is its text; one not
         // closed goes on to the end.
-        let job = hover_job("```ignore\nfn f() {}\n```\nwords\n~~~\nlet x = 1;\n~~~\nmore\n````md\n```rust\n````\n```\nfn g", "rs", font.clone());
-        assert_eq!(job.text, "fn f() {}\nwords\nlet x = 1;\nmore\n```rust\nfn g");
+        let parts = hover_parts("```ignore\nfn f() {}\n```\nwords\n~~~\nlet x = 1;\n~~~\nmore\n````md\n```rust\n````\n```\nfn g", "rs", font.clone());
+        assert_eq!(shown(&parts), "fn f() {}\n|words\n|let x = 1;\n|more\n|```rust\n|fn g");
         for word in ["fn f", "let", "fn g"] {
-            assert_ne!(color_of(&job, word), theme::text(), "{word} colored");
+            assert_ne!(format_at(&parts, word).color, theme::text(), "{word} colored");
         }
         for word in ["words", "more"] {
-            assert_eq!(color_of(&job, word), theme::text(), "{word} in the text's color");
+            assert_eq!(format_at(&parts, word).color, theme::text(), "{word} in the text's color");
         }
         // Non-ASCII text and a server's CRLF lines.
-        let job = hover_job("  설명 é\r\n```python\r\ns = \"한\"\r\n```\r\n", "txt", font);
-        assert_eq!(job.text, "설명 é\ns = \"한\"");
+        let parts = hover_parts("  설명 é\r\n```python\r\ns = \"한\"\r\n```\r\n", "txt", font);
+        assert_eq!(shown(&parts), "설명 é\n|s = \"한\"");
+    }
+
+    /// A hover's markdown as read (clangd's, rust-analyzer's): a heading
+    /// bold and bigger, inline code in the code's font without its marks,
+    /// `---` a rule, list items with bullets, a paragraph's lines run
+    /// together, escapes as what they escape, bold and italic.
+    #[test]
+    fn a_hover_reads_as_markdown() {
+        let font = egui::FontId::monospace(13.0);
+        let clangd = "### function `dnrt_coro_release`  \nprovided by `\"include/dnrt/coro.h\"`  \n\n---\n→ `void`  \nParameters:  \n- `dnrt_coro_t * coro (aka struct __dnrt_coro *)`\n\nFrees the locals of @coro, which has ended\nor been dropped, and the memory of its children  \n\n---\n```cpp\nvoid dnrt_coro_release(dnrt_coro_t *coro)\n```";
+        let parts = hover_parts(clangd, "c", font.clone());
+        let text = shown(&parts);
+        assert_eq!(
+            text,
+            "function dnrt_coro_release\nprovided by \"include/dnrt/coro.h\"\n|---\n|→ void\nParameters:\n• dnrt_coro_t * coro (aka struct __dnrt_coro *)\n\nFrees the locals of @coro, which has ended or been dropped, and the memory of its children\n|---\n|void dnrt_coro_release(dnrt_coro_t *coro)"
+        );
+        assert!(!text.contains('`') && !text.contains("###"), "no marks left: {text}");
+        let heading = format_at(&parts, "function");
+        assert!(heading.font_id.size > 13.0 && heading.font_id.family == egui::FontFamily::Name(crate::md::BOLD_FONT.into()), "the heading bold and bigger: {heading:?}");
+        assert_eq!(format_at(&parts, "dnrt_coro_t").font_id.family, egui::FontFamily::Monospace, "inline code in the code's font");
+        assert_eq!(format_at(&parts, "Frees").font_id.family, egui::FontFamily::Proportional, "words in the words' font");
+        assert_eq!(format_at(&parts, "• ").color, theme::text_dim(), "the bullet");
+        // A blank line: a short gap (a line in a small font), not a whole line.
+        let gap = format_at(&parts, "\n\nFrees");
+        let gap_at = parts.iter().find_map(|p| if let HoverPart::Text(j) = p { j.text.find("\n\nFrees").map(|at| (j, at + 1)) } else { None }).unwrap();
+        let small = &gap_at.0.sections.iter().find(|s| s.byte_range.contains(&gap_at.1)).unwrap().format;
+        assert!(gap.font_id.size == 13.0 && small.font_id.size < 13.0, "{gap:?} {small:?}");
+        // Escapes, bold, italic, a numbered item nested, a quote's mark.
+        let parts = hover_parts("a\\_b \\*c\\* **strong** *soft* x_y_z\n1. one\n  - two\n> quoted", "rs", font);
+        assert_eq!(shown(&parts), "a_b *c* strong soft x_y_z\n1. one\n• two\nquoted");
+        assert_eq!(format_at(&parts, "strong").font_id.family, egui::FontFamily::Name(crate::md::BOLD_FONT.into()));
+        assert!(format_at(&parts, "soft").italics && !format_at(&parts, "x_y_z").italics, "italic, not within a word");
+        // Copy all: the text as shown, its parts a blank line apart.
+        let parts = hover_parts("### f\n---\n```rust\nfn f() {}\n```", "rs", egui::FontId::monospace(13.0));
+        assert_eq!(hover_plain(&parts), "f\n\nfn f() {}");
+        // A plain-text hover's indent kept (its spaces as &nbsp;).
+        let text = lsp::hover_text(&serde_json::json!({"contents": {"kind": "plaintext", "value": "func f()\n    x := 1"}}));
+        let parts = hover_parts(&text, "go", egui::FontId::monospace(13.0));
+        assert_eq!(hover_plain(&parts), "func f()\n    x := 1");
     }
 
     /// Problems follow edits made after the server said them: moved by

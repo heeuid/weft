@@ -53,6 +53,9 @@ pub struct MdLayout {
 struct Ctx<'a> {
     job: &'a mut LayoutJob,
     cursor_line: bool,
+    /// Read, not edited (a hover's): the marks left out altogether, `\*`
+    /// escapes as what they escape.
+    rendered: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -103,9 +106,10 @@ impl Ctx<'_> {
         }
     }
 
-    /// Markup: faint on the cursor line, otherwise invisible and (almost) zero-width.
+    /// Markup: faint on the cursor line, otherwise invisible and (almost)
+    /// zero-width; rendered, left out.
     fn marker(&mut self, s: &str, st: Style) {
-        if s.is_empty() {
+        if s.is_empty() || self.rendered {
             return;
         }
         if self.cursor_line {
@@ -159,7 +163,12 @@ impl Ctx<'_> {
         while i < b.len() {
             let rest = &s[i..];
             let mut handled: Option<usize> = None; // bytes consumed by a span
-            if let Some(after) = rest.strip_prefix('`') {
+            let escaped = rest.strip_prefix('\\').and_then(|r| r.chars().next()).filter(|c| self.rendered && c.is_ascii_punctuation());
+            if let Some(c) = escaped {
+                self.text(&s[plain_start..i], st);
+                self.text(c.encode_utf8(&mut [0; 4]), st);
+                handled = Some(2);
+            } else if let Some(after) = rest.strip_prefix('`') {
                 if let Some(e) = after.find('`') {
                     self.text(&s[plain_start..i], st);
                     self.marker("`", st);
@@ -497,6 +506,14 @@ impl Ctx<'_> {
     }
 }
 
+/// Inline markdown as read, not edited (a hover's): code spans, bold,
+/// italic, links as the editor draws them, their marks left out, `\*`
+/// escapes as what they escape; `bold` for a heading's words.
+pub fn inline_rendered(job: &mut LayoutJob, s: &str, size: f32, bold: bool) {
+    let st = Style { family: if bold { Fam::Bold } else { Fam::Body }, ..Style::body(size) };
+    Ctx { job, cursor_line: false, rendered: true }.inline(s, st);
+}
+
 /// Fenced code blocks as (opening line, closing line).
 ///
 /// Plain markdown pairs fences from the top, so typing or deleting one fence
@@ -723,7 +740,7 @@ pub fn layout(
         let line = line.strip_suffix('\r').unwrap_or(line);
         let newline = &raw_line[line.len()..];
         let line_chars = line.chars().count();
-        let mut cx = Ctx { job: &mut job, cursor_line: cursor_line == Some(ln) };
+        let mut cx = Ctx { job: &mut job, cursor_line: cursor_line == Some(ln), rendered: false };
         let body = Style::body(size);
         let trimmed = line.trim_start();
         let indent = &line[..line.len() - trimmed.len()];
@@ -775,7 +792,7 @@ pub fn layout(
                 let cell_job = |cell: &str, header: bool| {
                     let st = if header { Style { family: Fam::Bold, ..body } } else { body };
                     let mut j = LayoutJob::default();
-                    Ctx { job: &mut j, cursor_line: false }.inline(cell.trim(), st);
+                    Ctx { job: &mut j, cursor_line: false, rendered: false }.inline(cell.trim(), st);
                     j
                 };
                 let mut natural = vec![0.0_f32; aligns.len()];
