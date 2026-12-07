@@ -26,6 +26,11 @@ Changed
   selected one at a time).
 
 Fixed
+- **"Changed line as one" put a changed line under the lines that came
+  after it.** A call over six lines made one showed the five lines gone
+  first and the one line under them, as if the call had ended at
+  "f(" and the rest been added to it. The changed line is now where its
+  first line was, the others of the run after it, as they came.
 - **An ssh password login failed with "CreateProcessW failed error:2"
   after weft.bat was run again.** On Windows 11 a running program's file
   can be deleted, and weft.bat (install.bat too) removed the copies of

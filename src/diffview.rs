@@ -393,14 +393,35 @@ impl DiffDoc {
                 rows.push(Row::Hunk(fi, hi));
                 if prefs.side_by_side {
                     rows.extend(gitdiff::side_by_side(h).into_iter().map(|(l, r)| Row::Pair(fi, hi, l, r)));
-                } else {
-                    for (li, l) in h.lines.iter().enumerate() {
-                        match (l.kind, l.pair, prefs.one_line) {
-                            (Kind::Removed, Some(_), true) => {}
-                            (Kind::Added, Some(_), true) => rows.push(Row::Merged(fi, hi, li)),
-                            _ => rows.push(Row::Line(fi, hi, li)),
+                } else if prefs.one_line {
+                    // A changed line as one where its removed line was, the
+                    // lines of its run with no pair after it, as they came
+                    // (six lines made one: the one, then the five gone; not
+                    // the five first, the one under them as if it had been
+                    // all). A run with no pair: its removed, then its added.
+                    let (mut gone, mut came) = (Vec::new(), Vec::new());
+                    for (l, r) in gitdiff::side_by_side(h) {
+                        match (l.map(|i| &h.lines[i]), r) {
+                            (Some(old), _) if old.kind == Kind::Same => {
+                                rows.append(&mut gone);
+                                rows.append(&mut came);
+                                rows.push(Row::Line(fi, hi, l.unwrap_or_default()));
+                            }
+                            (Some(old), Some(a)) if old.pair == Some(a) => {
+                                rows.append(&mut gone);
+                                rows.append(&mut came);
+                                rows.push(Row::Merged(fi, hi, a));
+                            }
+                            _ => {
+                                gone.extend(l.map(|i| Row::Line(fi, hi, i)));
+                                came.extend(r.map(|i| Row::Line(fi, hi, i)));
+                            }
                         }
                     }
+                    rows.append(&mut gone);
+                    rows.append(&mut came);
+                } else {
+                    rows.extend((0..h.lines.len()).map(|li| Row::Line(fi, hi, li)));
                 }
             }
         }
@@ -1650,6 +1671,24 @@ mod tests {
         assert!(d.row_lines(2).is_empty() && d.row_lines(0).is_empty());
         d.build(DiffPrefs { one_line: true, ..Default::default() });
         assert_eq!(d.row_lines(3), [(0, 0, 2), (0, 0, 1)], "the added line and the removed it took the place of");
+    }
+
+    /// A changed line as one stays where its removed line was: a call over
+    /// three lines made one shows the one, then the two gone (not the two
+    /// first, as if the call had ended at "f("); a run with no pair, its
+    /// removed then its added; the lines after it after it.
+    #[test]
+    fn a_changed_line_as_one_stays_in_its_place() {
+        let text = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,6 +1,4 @@\n a\n-q = f(\n-  b ? c : d,\n-  false);\n+q = f(c, false);\n z\n-old one\n+brand new\n";
+        let mut d = DiffDoc { id: 0, asking: 0, asked_with: (false, false), keep: true, out_hash: 0, top: String::new(), spec: DiffSpec::Work(Vec::new()), files: gitdiff::parse(text), cut: false, loading: false, error: None, asked: Instant::now(), seen: String::new(), rows: Vec::new(), rows_for: None, changes: Vec::new(), cur: 0, longest: 0, jump: None, step: 0, picked: BTreeSet::new(), anchor: None, armed: None, stale: false, stale_at: None, blame: Default::default(), find: None, found_last: String::new(), sel: None, dragging: false, panning: false, menu_at: None };
+        let h = &d.files[0].hunks[0];
+        assert_eq!(h.lines[1].pair, Some(4), "q = f( and its line made one");
+        assert_eq!((h.lines[6].pair, h.lines[7].pair), (None, None), "not alike: no pair");
+        d.build(DiffPrefs { one_line: true, ..Default::default() });
+        assert_eq!(d.rows[2..], [Row::Line(0, 0, 0), Row::Merged(0, 0, 4), Row::Line(0, 0, 2), Row::Line(0, 0, 3), Row::Line(0, 0, 5), Row::Line(0, 0, 6), Row::Line(0, 0, 7)]);
+        assert_eq!(d.changes, [3, 7], "two runs of changes");
+        d.build(DiffPrefs::default());
+        assert_eq!(d.rows[2..], (0..8).map(|li| Row::Line(0, 0, li)).collect::<Vec<_>>()[..], "inline: as git has them");
     }
 
     /// A selection copies its lines' text (a changed line as one without
