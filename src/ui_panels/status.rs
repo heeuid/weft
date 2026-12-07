@@ -108,7 +108,9 @@ impl App {
                     cut(ui, host.clone(), theme::text());
                     let r = cut(ui, label, theme::text_dim());
                     if let ConnStatus::Failed(why) = &status {
-                        r.on_hover_text(format!("{why}\n\nWithout a password the agent only uses keys / ssh-agent. Terminals work regardless."));
+                        // (A password given, and terminals failed with it too: not said then.)
+                        let note = if why.contains(crate::host::ASKPASS_BROKE) { "" } else { "\n\nWithout a password the agent only uses keys / ssh-agent. Terminals work regardless." };
+                        r.on_hover_text(format!("{why}{note}"));
                         if ui.small_button("reconnect").clicked() {
                             self.win.actions.push(Action::Reconnect(host.clone()));
                         }

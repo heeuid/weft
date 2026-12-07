@@ -414,18 +414,45 @@ pub fn live_exe(exe: std::path::PathBuf) -> std::path::PathBuf {
     }
 }
 
+/// The askpass in `env` as the file it is (`.\\weft.exe` in its folder),
+/// none: no askpass.
+fn askpass_file(env: &[(String, String)]) -> Option<std::path::PathBuf> {
+    let (_, ask) = env.iter().find(|(k, _)| k == "SSH_ASKPASS")?;
+    Some(match askpass_dir(env) {
+        Some(dir) => dir.join(ask.trim_start_matches(".\\")),
+        None => std::path::PathBuf::from(ask),
+    })
+}
+
+/// The askpass in `env`, for saying which program ssh was to start.
+pub fn askpass_shown(env: &[(String, String)]) -> Option<String> {
+    askpass_file(env).map(|p| p.display().to_string())
+}
+
+/// What weft's reason says when ssh could not start weft's askpass.
+pub const ASKPASS_BROKE: &str = "ssh could not start weft to take the password";
+
+/// ssh's word that it could not start weft's askpass (`program`; none: it
+/// was not weft's) as weft's reason: the password was never tried, and the
+/// "Permission denied" ssh says after it is not about it. OpenSSH starts
+/// every such line with "ssh_askpass: " (Windows' "posix_spawnp: No such
+/// file or directory", "exec(...): Permission denied" elsewhere), and says
+/// nothing so when it could start it.
+pub fn askpass_failed(said: &str, program: Option<&str>) -> Option<String> {
+    let program = program?;
+    said.trim_start().starts_with("ssh_askpass: ").then(|| format!("weft: {ASKPASS_BROKE} ({said}; the program it was given: {program}), so the password was not tried. Log in with a key meanwhile; the agent's log (logs/agent-*.log) has this too."))
+}
+
 /// Whether ssh can start the askpass in `env` (none: nothing to start).
 /// Windows lets a running weft's program file be deleted or moved (a
 /// launcher clearing old copies, an install): ssh then fails with
 /// "CreateProcessW failed error:2" and the password is never asked.
 pub fn askpass_ready(env: &[(String, String)]) -> Result<(), String> {
-    let Some((_, ask)) = env.iter().find(|(k, _)| k == "SSH_ASKPASS") else { return Ok(()) };
-    let path = match askpass_dir(env) {
-        Some(dir) => dir.join(ask.trim_start_matches(".\\")),
-        // A name, not a path (weft's own not to be had): ssh looks for it.
-        None if !std::path::Path::new(ask).is_absolute() => return Ok(()),
-        None => std::path::PathBuf::from(ask),
-    };
+    let Some(path) = askpass_file(env) else { return Ok(()) };
+    // A name, not a path (weft's own not to be had): ssh looks for it.
+    if !path.is_absolute() {
+        return Ok(());
+    }
     if path.is_file() {
         Ok(())
     } else {

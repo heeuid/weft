@@ -904,6 +904,10 @@ pub fn shell_notice_text(name: &str) -> Option<String> {
     }
 }
 
+/// The toast of a password ssh could not hand to weft (the whole reason is
+/// in the status bar's hover).
+const ASKPASS_BROKE_SAID: &str = "ssh could not start weft to take the password, so it was not tried (the status bar's \"agent offline\" says why)";
+
 /// What ssh itself says when it could not connect or log in (OpenSSH's
 /// words are English on every system); none of it: ssh got in, and what
 /// failed ran on the host.
@@ -4073,7 +4077,16 @@ impl App {
             }
             // Keys / ssh-agent were refused (or the password was wrong): ask
             // for a password once instead of leaving the panels dead.
-            let denied = matches!(self.model.conns.get(&h).map(|c| &c.status), Some(ConnStatus::Failed(e)) if e.contains("Permission denied"));
+            // (Not weft's own reason, which may quote ssh's "Permission
+            // denied": ssh could not start weft for the password, say.)
+            let denied = matches!(self.model.conns.get(&h).map(|c| &c.status), Some(ConnStatus::Failed(e)) if e.contains("Permission denied") && !e.starts_with("weft: "));
+            // ssh could not start weft for the password: said once, as the
+            // dialog it was typed in has gone (no asking again: it was
+            // never tried).
+            let broke = matches!(self.model.conns.get(&h).map(|c| &c.status), Some(ConnStatus::Failed(e)) if e.contains(host::ASKPASS_BROKE));
+            if broke && self.model.auth_prompted.insert(h.clone()) {
+                self.notify(format!("{h}: {ASKPASS_BROKE_SAID}"), ToastKind::Error);
+            }
             if denied && self.model.auth_prompt.is_none() && !self.model.auth_prompted.contains(&h) {
                 self.model.auth_prompted.insert(h.clone());
                 if self.model.secrets.remove(&h) {
@@ -5223,6 +5236,26 @@ mod tests {
         h.app.save_file(h.app.win.editor.tabs.len() - 1, false);
         h.frames(3);
         assert!(!h.app.model.docs[h.app.win.editor.tabs.last().unwrap().doc].saving);
+    }
+
+    /// ssh could not start weft for the password (its words "Permission
+    /// denied" quoted in weft's reason): said once, the password kept, not
+    /// asked for again as if it was rejected.
+    #[test]
+    fn a_password_ssh_could_not_hand_over_is_not_asked_again() {
+        let mut h = crate::testkit::Harness::new(json!({}));
+        assert!(h.wait_for(20.0, |h| matches!(h.app.model.conns.get("t").map(|c| &c.status), Some(ConnStatus::Failed(_)))), "the agent is gone");
+        h.app.model.secrets.insert("t", String::from("pw").into());
+        h.app.model.auth_prompted.remove("t");
+        let why = host::askpass_failed("ssh_askpass: exec(/x/weft): Permission denied", Some("/x/weft")).unwrap();
+        h.app.model.conns.get_mut("t").unwrap().status = ConnStatus::Failed(why);
+        h.frames(3);
+        assert!(h.app.model.auth_prompt.is_none(), "not asked again");
+        assert!(h.app.model.secrets.get("t").is_some(), "the password kept");
+        assert_eq!(h.app.win.toasts.iter().filter(|t| t.text.contains(host::ASKPASS_BROKE)).count(), 1, "said once");
+        assert!(!h.app.win.toasts.iter().any(|t| t.text.contains("rejected")));
+        h.frames(3);
+        assert_eq!(h.app.win.toasts.iter().filter(|t| t.text.contains(host::ASKPASS_BROKE)).count(), 1, "and not again");
     }
 
     /// A window closed while its search runs: the search is stopped on its

@@ -5,6 +5,17 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## Unreleased
+
+Fixed
+- **When ssh cannot start weft to take a password, weft says so instead
+  of asking again.** ("CreateProcessW failed error:2" on Windows.) weft
+  said the password was rejected and asked for it again and again,
+  though it was never tried. It now says ssh could not start weft, with
+  what ssh said and the program path it was given (the status bar, and
+  a message once), and the agent's log names that program on every
+  password login.
+
 ## 0.18.2
 
 Changed

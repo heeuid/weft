@@ -678,6 +678,10 @@ print(json.dumps({{'hits': hits, 'mine': mine, 'sys': s, 'path': g['_path']('/C:
         let e = askpass_ready(&[("SSH_ASKPASS".into(), gone.display().to_string())]).unwrap_err();
         assert!(e.contains("no longer there") && e.contains("Start weft again"), "{e}");
         assert_eq!(askpass_ready(&[("SSH_ASKPASS".into(), "weft".into())]), Ok(()), "a name: ssh looks for it");
+        assert_eq!(askpass_shown(&[("SSH_ASKPASS".into(), "C:\\w\\weft.exe".into())]).as_deref(), Some("C:\\w\\weft.exe"));
+        assert_eq!(askpass_shown(&[]), None);
+        assert_eq!(askpass_failed("ssh_askpass: exec(x): No such file", None), None, "not weft's askpass: ssh's words as they are");
+        assert_eq!(askpass_failed("echo ssh_askpass: x", Some("w")), None, "only ssh's own line");
         assert_eq!(live_exe("/usr/bin/weft (deleted)".into()), std::path::PathBuf::from("/usr/bin/weft"), "Linux, replaced while it ran");
         assert_eq!(live_exe("/usr/bin/weft".into()), std::path::PathBuf::from("/usr/bin/weft"));
     }
@@ -2395,6 +2399,32 @@ mod loopback {
         }
         match &c.status {
             ConnStatus::Failed(why) => assert!(why.contains("Permission denied") && !why.contains("Broken pipe"), "{why}"),
+            s => panic!("{s:?}"),
+        }
+        drop(c);
+        let _ = std::fs::remove_dir_all(&data.root);
+    }
+
+    /// ssh could not start weft as its askpass (Windows' ssh: "CreateProcessW
+    /// failed error:2"): that is the reason, not the "Permission denied"
+    /// after it, which had weft say the password was rejected and ask again.
+    #[test]
+    fn an_askpass_ssh_could_not_start_is_the_reason() {
+        let Some(b) = bash() else { return };
+        // (Its own words may say "Permission denied" too: exec(...) of one not executable.)
+        let script = "exec 0<&-; echo 'CreateProcessW failed error:2' >&2; echo 'ssh_askpass: exec(/x/weft): Permission denied' >&2; echo 'user@host: Permission denied (publickey,password).' >&2; sleep 1".to_string();
+        let prof = Profile { name: "askpass".into(), kind: HostKind::Custom { pty: vec![b.clone(), "-c".into()], agent: vec![b, "-c".into(), script], shell: RemoteShell::Posix, plain: false } };
+        let data = DataDir { root: std::env::temp_dir().join(format!("weft-test-askpass-{}", std::process::id())) };
+        let _ = std::fs::create_dir_all(data.root.join("logs"));
+        let mut c = Conn::open(prof, &data, || {}, Some("pw".into()));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !matches!(c.status, ConnStatus::Failed(_)) && Instant::now() < end {
+            c.poll();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        match &c.status {
+            ConnStatus::Failed(why) => assert!(why.starts_with("weft: ") && why.contains(ASKPASS_BROKE) && why.contains("exec(/x/weft)") && why.contains(&exe) && !why.contains("publickey"), "{why}"),
             s => panic!("{s:?}"),
         }
         drop(c);

@@ -113,6 +113,8 @@ pub struct Conn {
     log_dir: PathBuf,
     log: Option<(String, File)>,
     stderr_tail: String,
+    /// The program ssh was given as its askpass (none: no password).
+    askpass: Option<String>,
     /// Failures for requests that could not even be sent; delivered by `poll`.
     backend_failures: Vec<Value>,
     /// Requests sent to a remote agent and not answered yet: answered as
@@ -140,6 +142,7 @@ impl Conn {
             next_id: 1,
             backend: Backend::Dead,
             stderr_tail: String::new(),
+            askpass: None,
             backend_failures: Vec::new(),
             waiting: HashSet::new(),
         };
@@ -218,7 +221,11 @@ impl Conn {
             }
             Some(argv) => {
                 self.status = ConnStatus::Connecting;
-                let auth = if env.is_empty() { "keys/ssh-agent" } else { "password via askpass" };
+                self.askpass = askpass_shown(&env);
+                let auth = match &self.askpass {
+                    Some(p) => format!("password via askpass {p}"),
+                    None => "keys/ssh-agent".into(),
+                };
                 self.write_log(&format!("spawn agent ({auth}): {}", truncate_for_log(&argv.join(" "))));
                 match askpass_ready(&env).and_then(|_| spawn_agent(&argv, &env, wake)) {
                     Ok(b) => self.backend = b,
@@ -337,6 +344,8 @@ impl Conn {
                         }
                         AgentMsg::Stderr(s) => {
                             logs.push(format!("stderr: {s}"));
+                            // (Only as it logs in: what the host says after is the host's.)
+                            let s = if matches!(self.status, ConnStatus::Connecting) { askpass_failed(&s, self.askpass.as_deref()).unwrap_or(s) } else { s };
                             // weft's own word on why (no Python…) stays the
                             // reason over what ssh says after it.
                             if !self.stderr_tail.starts_with("weft: ") || s.starts_with("weft: ") {

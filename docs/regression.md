@@ -164,6 +164,8 @@ What the numbers don't show:
 | A terminal started with no locale (from the Finder) gets a UTF-8 one (the Mac's, en_US, or C.UTF-8), so `ls` shows Korean names; a set LANG/LC_ALL/LC_CTYPE is left alone | `weft_core::pty::tests::a_terminal_gets_a_utf8_locale_when_none_is_set` |
 | Sending the agent to an ssh that already ended is no error: ssh's words become the reason (a Mac showed "Broken pipe" and never asked for the password) | `host::loopback::shipping_to_an_ended_ssh_is_no_error` |
 | An agent refused before it is sent: the reason is ssh's "Permission denied", so a password is asked for | `host::loopback::an_agent_refused_before_it_is_sent_says_why` |
+| ssh could not start weft as its askpass ("ssh_askpass: posix_spawnp"): that is the reason, with the program path, not the "Permission denied" after it (no "password was rejected", no asking again) | `host::loopback::an_askpass_ssh_could_not_start_is_the_reason` |
+| A password ssh could not hand to weft is said once and kept, not asked for again as rejected (weft's reason quoting ssh's "Permission denied") | `app::tests::a_password_ssh_could_not_hand_over_is_not_asked_again` |
 | The agent finds Python by the list: a Python under an odd name by a `*` pattern, a Python 2 passed over; none: what was tried and what to do (Git Bash with its own PATH) | `host::loopback::the_agent_finds_python_by_the_list` |
 | agent.py and serial.py stay Python 3.6 (Rocky 8's platform-python): grammar and subprocess arguments | `host::tests::remote_python_stays_3_6` |
 | "Python on remote hosts…": the list edited a line each, saved to settings and carried by the agent's command; Defaults; nine Esc-closed windows fit the mask | `regress::the_pythons_tried_on_remote_hosts_can_be_listed` |
