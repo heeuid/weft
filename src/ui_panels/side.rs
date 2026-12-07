@@ -1,4 +1,5 @@
-//! The side panel: its tabs (Files, Git, Commands, History, Search, Procs)
+//! The side panel: its tabs (Files, Git, Commands, History, Search, Procs,
+//! Outline)
 //! and which one shows.
 
 use super::*;
@@ -8,6 +9,7 @@ mod blocks;
 mod history;
 mod search;
 mod procs;
+mod outline;
 
 impl App {
     pub fn ui_sidebar(&mut self, ui: &mut Ui) {
@@ -16,7 +18,8 @@ impl App {
             ui.spacing_mut().item_spacing.x = 2.0;
             self.dock_grip(ui);
             self.panel_buttons(ui);
-            const TABS: [(SideTab, &str); 6] = [(SideTab::Files, "Files"), (SideTab::Git, "Git"), (SideTab::Blocks, "Commands"), (SideTab::History, "History"), (SideTab::Search, "Search"), (SideTab::Procs, "Procs")];
+            const TABS: [(SideTab, &str); 7] =
+                [(SideTab::Files, "Files"), (SideTab::Git, "Git"), (SideTab::Blocks, "Commands"), (SideTab::History, "History"), (SideTab::Search, "Search"), (SideTab::Procs, "Procs"), (SideTab::Outline, "Outline")];
             // A narrow panel shows the tabs that fit (the open one always) and
             // the rest under ».
             let pad = ui.spacing().button_padding.x * 2.0 + ui.spacing().item_spacing.x;
@@ -55,6 +58,7 @@ impl App {
             SideTab::Search => self.ui_grep(ui),
             SideTab::Procs => self.ui_procs(ui),
             SideTab::Git => self.ui_git(ui),
+            SideTab::Outline => self.ui_outline(ui),
         }
     }
 

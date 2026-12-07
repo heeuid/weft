@@ -8323,10 +8323,73 @@ fn editor_with_a_language_server(host: &str, profiles: serde_json::Value) {
     // What it says of a word.
     h.app.lsp_hover(idx, 18);
     assert!(h.wait_for(20.0, |h| h.app.win.lsp.hover.as_ref().is_some_and(|x| x.text == "word `word`")), "hover");
+    // The Outline (the palette's command): the file's symbols as a tree,
+    // as it is now; clicked, the cursor on a symbol's name (Go back comes
+    // back); the symbol the cursor is in marked; folded by its arrow; the
+    // filter; an edit's symbols once the server has it.
+    let text = "class Box:\n    def open(self):\n        pass\n\ndef bad_word():\n    pass\n";
+    h.app.model.docs[h.app.win.editor.tabs[idx].doc].text = text.into();
+    put(&mut h, 0);
+    h.command("outline");
+    let tree = |h: &Harness| h.app.win.lsp.outline_tree().unwrap_or_default();
+    assert!(h.wait_for(20.0, |h| tree(h) == "Box(open) bad_word"), "the symbols: {:?}", tree(&h));
+    assert!(h.app.win.side.tab == crate::app::SideTab::Outline && h.app.win.state.sidebar, "the Outline shown");
+    h.frames(2);
+    let filter_id = h.app.win.side_id("outline-filter");
+    assert!(h.ctx.memory(|m| m.has_focus(filter_id)), "the palette's Outline: the keys in its filter");
+    let followed = h.app.win.lsp.outline.followed.clone();
+    assert!(followed.is_some(), "the cursor's row followed");
+    assert!(h.has("Box") && h.has("open") && h.has("bad_word") && h.has("method") && h.has("class"), "drawn with what each is");
+    assert_eq!(h.app.win.lsp.outline.here, ["Box"], "the cursor in Box");
+    h.click(h.at_exact("bad_word"));
+    h.frames(2);
+    let to = text.find("bad_word").unwrap();
+    assert!(h.wait_for(5.0, |h| cursor(h) == Some(to)), "to its name: {:?}", cursor(&h));
+    assert!(h.ctx.memory(|m| m.has_focus(edit_id)), "the keyboard to the editor");
+    h.frames(2);
+    assert_eq!(h.app.win.lsp.outline.here, ["bad_word"], "the mark follows the cursor");
+    assert!(h.app.win.lsp.outline.followed != followed, "the marked row followed as it moved");
+    h.key(Key::Minus, Modifiers::CTRL | Modifiers::ALT);
+    assert!(h.wait_for(5.0, |h| cursor(h) == Some(0)), "Go back: where it was: {:?}", cursor(&h));
+    put(&mut h, text.find("pass").unwrap());
+    h.frames(2);
+    assert_eq!(h.app.win.lsp.outline.here, ["Box", "open"], "within a method: the method");
+    // Folded by its arrow (left of the name): its methods hidden, Box marked.
+    let b = h.find("Box").unwrap();
+    h.click(egui::pos2(b.left() - 8.0, b.center().y));
+    h.frames(2);
+    assert!(!h.has("open") && h.has("Box"), "folded");
+    h.click(egui::pos2(b.left() - 8.0, b.center().y));
+    h.frames(2);
+    assert!(h.has("open"), "unfolded");
+    // The filter: what is found and what holds it.
+    h.click(h.at("filter: a symbol"));
+    h.type_text("ope");
+    h.frames(2);
+    assert!(h.has("open") && h.has("Box") && !h.has("bad_word"), "filtered");
+    // The keys in it: Down chooses the next row, Enter goes to it; Esc
+    // clears what is typed.
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    h.key(Key::Enter, Modifiers::NONE);
+    let to = text.find("open").unwrap();
+    assert!(h.wait_for(5.0, |h| cursor(h) == Some(to)), "Enter: to the chosen one: {:?}", cursor(&h));
+    h.click(h.at_exact("ope"));
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
+    assert!(h.app.win.lsp.outline.filter.is_empty() && h.has("bad_word"), "Esc: the filter cleared");
+    // Edited: the symbols as they are then.
+    h.app.model.docs[h.app.win.editor.tabs[idx].doc].text = format!("{text}def more():\n    pass\n");
+    assert!(h.wait_for(20.0, |h| tree(h) == "Box(open) bad_word more"), "after an edit: {:?}", tree(&h));
+    // Its server started again: asked again of the new one (not what the
+    // old one said kept).
+    let old = h.app.win.lsp.outline_by().unwrap();
+    h.app.lsp_restart(old);
+    assert!(h.wait_for(30.0, |h| h.app.win.lsp.outline_by().is_some_and(|s| s != old) && tree(h) == "Box(open) bad_word more"), "after a restart: {:?}", (h.app.win.lsp.outline_by(), tree(&h)));
     // Closed: the server is told. Settings changed but not its: it goes
     // on; its own changed: it is ended.
     h.app.win.editor.tabs.remove(idx);
     h.frames(3);
+    assert!(h.shows("No file in the editor"), "the Outline says why it is empty");
     assert!(h.app.model.lsp.diags.is_empty());
     h.app.model.settings.lsp.langs.insert("go".into(), Default::default());
     h.app.model.settings.lsp.langs.get_mut("go").unwrap().command = "gopls-elsewhere".into();

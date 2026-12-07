@@ -1649,6 +1649,7 @@ pub enum SideTab {
     Search,
     Procs,
     Git,
+    Outline,
 }
 
 /// The part of the side state each side panel has of its own.

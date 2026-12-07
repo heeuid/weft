@@ -14,6 +14,7 @@ pub(crate) enum Cmd {
     /// the cursor, its references, the next / previous problem.
     Definition,
     References,
+    Outline,
     NextProblem,
     PrevProblem,
     /// Back to where Go to definition was asked from, and forward again.
@@ -146,6 +147,7 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::PrevChange, "prev_change", "Git: the previous change in the diff shown", &["Shift+F7", "Shift+Alt+F5"]),
     (Cmd::Definition, "definition", "Editor: go to the definition of the word at the cursor (language server; Ctrl+click a word too)", &["F12"]),
     (Cmd::References, "references", "Editor: the references of the word at the cursor, in Search (language server)", &["Shift+F12"]),
+    (Cmd::Outline, "outline", "Outline: the symbols of the editor's file, to go to one (language server)", &[]),
     (Cmd::NextProblem, "next_problem", "Editor: the next problem the language server found", &["F8"]),
     (Cmd::PrevProblem, "prev_problem", "Editor: the previous problem the language server found", &["Shift+F8"]),
     (Cmd::GoBack, "go_back", "Editor: back to where Go to definition was asked from (the mouse's back button too)", &["Ctrl+Alt+-"]),
@@ -322,7 +324,7 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
         | Cmd::Reconnect
         | Cmd::CursorStyle
         | Cmd::LocalShell(_) => "Terminal",
-        Cmd::Sidebar | Cmd::Editor | Cmd::PanelSplit(..) | Cmd::Hidden | Cmd::History | Cmd::NewMemo | Cmd::Memos | Cmd::OpenMemo | Cmd::Definition | Cmd::References | Cmd::NextProblem | Cmd::PrevProblem | Cmd::GoBack | Cmd::GoForward => "Panels, files and memos",
+        Cmd::Sidebar | Cmd::Editor | Cmd::PanelSplit(..) | Cmd::Hidden | Cmd::History | Cmd::NewMemo | Cmd::Memos | Cmd::OpenMemo | Cmd::Definition | Cmd::References | Cmd::Outline | Cmd::NextProblem | Cmd::PrevProblem | Cmd::GoBack | Cmd::GoForward => "Panels, files and memos",
         Cmd::GitView | Cmd::NextChange | Cmd::PrevChange | Cmd::GitCommit => "Git",
         Cmd::FontUp
         | Cmd::FontDown
@@ -438,6 +440,10 @@ impl App {
             Cmd::PrevChange => self.step_change(-1),
             Cmd::Definition => self.lsp_key(crate::lsp_app::LspDo::Definition(None)),
             Cmd::References => self.lsp_key(crate::lsp_app::LspDo::References),
+            Cmd::Outline => {
+                self.show_outline();
+                crate::widgets::focus_later(&self.model.ctx, self.win.side_id("outline-filter"));
+            }
             Cmd::NextProblem => self.lsp_key(crate::lsp_app::LspDo::Problem(true)),
             Cmd::PrevProblem => self.lsp_key(crate::lsp_app::LspDo::Problem(false)),
             Cmd::GoBack => self.nav(true),

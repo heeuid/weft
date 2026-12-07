@@ -105,6 +105,9 @@ enum Want {
     Hover { host: String, path: String, at: usize },
     Definition,
     References { word: String },
+    /// The Outline's: a file's symbols, for its text (its hash) as sent;
+    /// asked while the server was busy (indexing: it may list too few).
+    Symbols { host: String, path: String, hash: u64, busy: bool },
 }
 
 pub struct Server {
@@ -218,6 +221,8 @@ pub enum LspDo {
     Nav(bool),
     Restart(u64),
     Settings,
+    /// The file's symbols, in the side panel's Outline.
+    Outline,
 }
 
 /// The language servers and what they know, for every window (`model.lsp`).
@@ -266,8 +271,89 @@ pub struct LspView {
     /// Its top being dragged (it follows the pointer).
     pub moving: bool,
     listing: Option<Listing>,
+    pub outline: Outline,
     /// Lines of this PC's files for a listing, read on a thread.
     local_lines: Option<std::sync::mpsc::Receiver<(u64, LineTexts)>>,
+}
+
+/// The side panel's Outline: the symbols listed last, what was asked,
+/// how it is shown.
+/// (The window's: two side panels on Outline show the same, its filter
+/// and its chosen row.)
+#[derive(Default)]
+pub struct Outline {
+    got: Option<Listed>,
+    /// Asked of which server, the request's id, when, of which text (one
+    /// ask at a time: the next once it is answered; the server or the
+    /// text changed, or no answer in a minute, it is cancelled and asked
+    /// again: a slow server is waited for).
+    asking: Option<(u64, i64, Instant, u64)>,
+    /// Asked again then (the server was too busy).
+    retry: Option<Instant>,
+    pub filter: String,
+    /// The row chosen with the keys in the filter (Enter goes to it).
+    pub sel: usize,
+    /// The symbols folded, of each file: by their keys from the top (a
+    /// name, and which of the same name among its siblings).
+    pub folded: HashMap<(String, String), HashSet<Vec<String>>>,
+    /// The symbol the cursor is in, by its names from the top; the row
+    /// shown as it last moved (scrolled to as it changes).
+    pub here: Vec<String>,
+    pub followed: Option<Vec<usize>>,
+    /// The line the editor's cursor is on, and what for (its file, the
+    /// text's hash and length, the cursor): counted again only when one
+    /// of them changes.
+    line_at: Option<(LineFor, u32)>,
+}
+
+impl Outline {
+    /// How long the symbols have been asked for (none asked: zero).
+    pub fn waited(&self) -> Duration {
+        self.asking.map_or(Duration::ZERO, |a| a.2.elapsed())
+    }
+}
+
+/// What the editor's cursor line was counted for: its file (host, path),
+/// the text's hash and length, the cursor.
+type LineFor = (String, String, u64, usize, usize);
+
+impl LspView {
+    /// The Outline's symbols as listed last, as "A(b c) d" (for tests).
+    #[cfg(test)]
+    pub fn outline_tree(&self) -> Option<String> {
+        fn names(l: &[lsp::Symbol]) -> String {
+            l.iter().map(|s| if s.children.is_empty() { s.name.clone() } else { format!("{}({})", s.name, names(&s.children)) }).collect::<Vec<_>>().join(" ")
+        }
+        self.outline.got.as_ref().and_then(|g| g.symbols.as_ref().as_ref().ok().map(|l| names(l)))
+    }
+
+    /// By which server they were listed (for tests).
+    #[cfg(test)]
+    pub fn outline_by(&self) -> Option<u64> {
+        self.outline.got.as_ref().map(|g| g.sid)
+    }
+}
+
+/// A file's symbols as its server listed them: for which text (its hash),
+/// their columns in which units; or what it said instead.
+struct Listed {
+    host: String,
+    path: String,
+    hash: u64,
+    /// By which server; while it was busy.
+    sid: u64,
+    busy: bool,
+    enc: Encoding,
+    symbols: Arc<Result<Vec<lsp::Symbol>, String>>,
+}
+
+/// What the Outline shows: why there is nothing, its server being asked,
+/// or the symbols of the editor's file (its tab) with the line its cursor
+/// is on.
+pub enum OutlineNow {
+    Says(String),
+    Asking(String),
+    Symbols { idx: usize, name: String, symbols: Arc<Result<Vec<lsp::Symbol>, String>>, line: u32 },
 }
 
 /// The hover shown: fixed where it came, kept while the pointer is on its
@@ -934,7 +1020,19 @@ impl App {
                 let r = match result {
                     Ok(r) => r,
                     Err(e) => {
-                        if !e.is_empty() && !matches!(want, Want::Hover { .. }) {
+                        if let Want::Symbols { host, path, hash, busy } = want {
+                            // Too busy ("content modified"): asked again in a
+                            // second; anything else said in the Outline, asked
+                            // again once the text changes.
+                            let o = &mut self.win.lsp.outline;
+                            o.asking = None;
+                            if e.is_empty() {
+                                o.retry = Some(Instant::now() + Duration::from_secs(1));
+                                self.model.ctx.request_repaint_after(Duration::from_secs(1));
+                            } else {
+                                o.got = Some(Listed { host, path, hash, sid, busy, enc, symbols: Arc::new(Err(format!("{name}: {e}"))) });
+                            }
+                        } else if !e.is_empty() && !matches!(want, Want::Hover { .. }) {
                             self.toast(format!("{name}: {e}"), ToastKind::Error);
                         }
                         return;
@@ -956,6 +1054,11 @@ impl App {
                             1 => self.lsp_jump(&host, &places[0], enc),
                             n => self.lsp_list(sid, &host, places, enc, format!("{n} definitions ({name})")),
                         }
+                    }
+                    Want::Symbols { host, path, hash, busy } => {
+                        let o = &mut self.win.lsp.outline;
+                        o.asking = None;
+                        o.got = Some(Listed { host, path, hash, sid, busy, enc, symbols: Arc::new(Ok(lsp::symbols(&r))) });
                     }
                     Want::References { word } => {
                         let places = lsp::places(&r, windows);
@@ -1149,15 +1252,17 @@ impl App {
         self.model.lsp.servers.iter().any(|s| s.sid == sid && s.state == State::Ready && s.session.can(provider))
     }
 
-    fn lsp_ask(&mut self, sid: u64, method: &str, mut params: Value, want: Want) {
+    /// A request to a server, what it is for kept till it answers: its id.
+    fn lsp_ask(&mut self, sid: u64, method: &str, mut params: Value, want: Want) -> Option<i64> {
         if method == "textDocument/references" {
             params["context"] = json!({"includeDeclaration": true});
         }
         let win = crate::model::Origin { win: self.win.win_no };
-        let Some(s) = self.server_mut(sid) else { return };
+        let s = self.server_mut(sid)?;
         let (id, req) = s.session.request(method, params);
         s.wants.insert(id, (want, win));
         self.lsp_send(sid, &req);
+        Some(id)
     }
 
     /// F12 / Ctrl+click: to where the word at the cursor (or `at`) is defined.
@@ -1343,6 +1448,91 @@ impl App {
         Some(Spot { host: f.host.clone(), path: f.path.clone(), line, col })
     }
 
+    /// What the Outline shows: the symbols of the file the editor shows,
+    /// asked of its server once it has the text as it is now (so they
+    /// follow edits); or why there are none.
+    pub fn outline_now(&mut self) -> OutlineNow {
+        let Some(idx) = self.shown_tab() else {
+            return OutlineNow::Says("No file in the editor. The symbols of the file it shows are listed here, as its language server finds them.".into());
+        };
+        let Some(st) = self.lsp_status(idx) else {
+            return OutlineNow::Says("No language server for this file: the symbols are listed by one (Settings \u{2192} Language servers).".into());
+        };
+        if !st.ready {
+            return OutlineNow::Says(format!("{}: {}", st.name, st.words));
+        }
+        if !self.lsp_can(idx, "documentSymbolProvider") {
+            return OutlineNow::Says(format!("{} does not list a file's symbols.", st.name));
+        }
+        let f = self.tab_doc(idx).unwrap();
+        let (host, path) = (f.host.clone(), f.path.clone());
+        let Some(&(sid, hash, _)) = self.model.lsp.docs.get(&(host.clone(), path.clone())) else {
+            return OutlineNow::Asking(st.name);
+        };
+        let edit_id = crate::app::editor_id(self.win.win_no, idx, &path);
+        let at = egui::TextEdit::load_state(&self.model.ctx, edit_id).and_then(|s| s.cursor.char_range()).map_or(0, |r| r.primary.index);
+        let for_line = (host.clone(), path.clone(), hash, f.text.len(), at);
+        let line = match &self.win.lsp.outline.line_at {
+            Some((k, line)) if *k == for_line => *line,
+            _ => {
+                let line = f.text.chars().take(at).filter(|&c| c == '\n').count() as u32;
+                self.win.lsp.outline.line_at = Some((for_line, line));
+                line
+            }
+        };
+        let o = &mut self.win.lsp.outline;
+        // Listed for this text by this server (not one since restarted or
+        // another), not while it was busy indexing and now done.
+        let fresh = o.got.as_ref().is_some_and(|g| g.host == host && g.path == path && g.hash == hash && g.sid == sid && (!g.busy || st.busy));
+        let stuck = o.asking.is_some_and(|(s, _, t, h)| s != sid || h != hash || t.elapsed() > Duration::from_secs(60));
+        let free = (o.asking.is_none() || stuck) && o.retry.is_none_or(|t| Instant::now() >= t);
+        if !fresh && free {
+            // One not answered: cancelled, forgotten.
+            if let Some((old, id, ..)) = o.asking.take() {
+                if let Some(s) = self.server_mut(old) {
+                    s.wants.remove(&id);
+                    self.lsp_send(old, &Session::notify("$/cancelRequest", json!({"id": id})));
+                }
+            }
+            let p = json!({"textDocument": {"uri": lsp::uri_of(&path)}});
+            let id = self.lsp_ask(sid, "textDocument/documentSymbol", p, Want::Symbols { host: host.clone(), path: path.clone(), hash, busy: st.busy });
+            let o = &mut self.win.lsp.outline;
+            o.asking = id.map(|id| (sid, id, Instant::now(), hash));
+            o.retry = None;
+        }
+        // (Those of the text before an edit shown till the new ones come.)
+        match &self.win.lsp.outline.got {
+            Some(g) if g.host == host && g.path == path => OutlineNow::Symbols { idx, name: st.name, symbols: g.symbols.clone(), line },
+            _ => OutlineNow::Asking(st.name),
+        }
+    }
+
+    /// A symbol picked in the Outline: the editor's cursor on its name (Go
+    /// back comes back), the keyboard to the editor.
+    pub fn outline_go(&mut self, idx: usize, line: u32, col: u32) {
+        let Some(enc) = self.win.lsp.outline.got.as_ref().map(|g| g.enc) else { return };
+        let Some(f) = self.tab_doc(idx) else { return };
+        let at = Lines::new(&f.text).offset(line, col, enc);
+        let edit_id = crate::app::editor_id(self.win.win_no, idx, &f.path);
+        let now = egui::TextEdit::load_state(&self.model.ctx, edit_id).and_then(|s| s.cursor.char_range()).map(|r| r.primary.index);
+        // (Already there: no place to come back to.)
+        if now != Some(at) {
+            if let Some(from) = self.spot_at(idx, None) {
+                self.nav_push(from);
+            }
+        }
+        self.win.editor.tabs[idx].goto = Some(line as usize + 1);
+        self.win.editor.active = idx;
+        self.win.editor.select = Some((at, at));
+        self.model.ctx.memory_mut(|m| m.request_focus(edit_id));
+    }
+
+    /// The side panel shown, on its Outline.
+    pub fn show_outline(&mut self) {
+        self.win.state.sidebar = true;
+        self.win.side.tab = SideTab::Outline;
+    }
+
     /// The editor's tab shown (and focused) in this window.
     fn shown_tab(&self) -> Option<usize> {
         let shown = self.win.editor.visible.then(|| self.win.editor_shows.get(&self.win.editor_focus).cloned()).flatten()?;
@@ -1402,6 +1592,7 @@ impl App {
             LspDo::Restart(sid) => self.lsp_restart(sid),
             LspDo::Nav(back) => self.nav(back),
             LspDo::Settings => self.open_settings_window(crate::settings_ui::Page::Lsp),
+            LspDo::Outline => self.show_outline(),
             LspDo::Problem(next) => {
                 let Some(f) = self.tab_doc(idx) else { return };
                 let Some(diags) = self.model.lsp.diags.get(&(f.host.clone(), f.path.clone())).cloned() else { return };
@@ -1872,6 +2063,10 @@ pub fn toolbar(ui: &mut egui::Ui, st: &LspStatus, can_back: bool, act: &mut Opti
         }
         if ui.add_enabled(st.ready, egui::Button::new("Find references").shortcut_text("Shift+F12")).clicked() {
             *act = Some(LspDo::References);
+            ui.close_menu();
+        }
+        if ui.button("Outline").on_hover_text("the file's symbols, in the side panel").clicked() {
+            *act = Some(LspDo::Outline);
             ui.close_menu();
         }
         if ui.add_enabled(can_back, egui::Button::new("Go back").shortcut_text("Ctrl+Alt+-")).clicked() {

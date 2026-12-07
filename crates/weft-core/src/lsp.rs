@@ -529,7 +529,7 @@ impl Session {
                     "typeDefinition": {"linkSupport": true},
                     "implementation": {"linkSupport": true},
                     "references": {},
-                    "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
+                    "documentSymbol": {"hierarchicalDocumentSymbolSupport": true, "symbolKind": {"valueSet": (1..=26).collect::<Vec<u32>>()}},
                 },
             },
         });
@@ -672,6 +672,68 @@ pub fn places(result: &Value, windows: bool) -> Vec<Place> {
         Value::Null => Vec::new(),
         v => one(v).into_iter().collect(),
     }
+}
+
+/// A symbol of a file, as its server lists it (documentSymbol): its name,
+/// the server's words for it (a signature), what it is (SymbolKind), where
+/// its name is, where it starts and ends (line, column), the symbols
+/// within it. Columns in the server's units.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Symbol {
+    pub name: String,
+    pub detail: String,
+    pub kind: u32,
+    pub line: u32,
+    pub col: u32,
+    pub start: (u32, u32),
+    pub end: (u32, u32),
+    pub children: Vec<Symbol>,
+}
+
+/// The symbols in an answer to documentSymbol, in the order they are in
+/// the file: DocumentSymbol's tree, or SymbolInformation's list (an older
+/// server's) made one by where each is (one within another is its child).
+pub fn symbols(result: &Value) -> Vec<Symbol> {
+    fn at(range: &Value, p: &str) -> (u32, u32) {
+        let n = |k: &str| range[p][k].as_u64().unwrap_or(0).min(u32::MAX as u64 - 1) as u32;
+        (n("line"), n("character"))
+    }
+    fn one(v: &Value) -> Option<Symbol> {
+        let range = v.get("range").or_else(|| v.get("location").map(|l| &l["range"]))?;
+        let (line, col) = at(v.get("selectionRange").unwrap_or(range), "start");
+        let mut children: Vec<Symbol> = v["children"].as_array().into_iter().flatten().filter_map(one).collect();
+        children.sort_by_key(|s| s.start);
+        let detail = v["detail"].as_str().unwrap_or("").to_string();
+        Some(Symbol { name: v["name"].as_str()?.to_string(), detail, kind: v["kind"].as_u64().unwrap_or(0) as u32, line, col, start: at(range, "start"), end: at(range, "end"), children })
+    }
+    /// `s` into the last of `list` it is within, or after it.
+    fn place(list: &mut Vec<Symbol>, s: Symbol) {
+        match list.last_mut() {
+            Some(p) if p.start <= s.start && s.end <= p.end && (p.start, p.end) != (s.start, s.end) => place(&mut p.children, s),
+            _ => list.push(s),
+        }
+    }
+    let Some(all) = result.as_array() else { return Vec::new() };
+    let mut list: Vec<Symbol> = all.iter().filter_map(one).collect();
+    // (The bigger first of two starting at once: it holds the other.)
+    list.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    if all.iter().any(|v| v.get("location").is_some()) {
+        let mut tree = Vec::new();
+        for s in list {
+            place(&mut tree, s);
+        }
+        return tree;
+    }
+    list
+}
+
+/// What a symbol is, in words (LSP's SymbolKind).
+pub fn kind_name(kind: u32) -> &'static str {
+    const NAMES: [&str; 26] = [
+        "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum", "interface", "function", "variable", "constant", "string", "number", "boolean", "array", "object", "key", "null",
+        "enum member", "struct", "event", "operator", "type parameter",
+    ];
+    kind.checked_sub(1).and_then(|k| NAMES.get(k as usize)).copied().unwrap_or("symbol")
 }
 
 /// A hover's text, whatever shape it came in (MarkupContent, a
@@ -1423,6 +1485,33 @@ mod tests {
         assert_eq!(places(&link, true), [Place { path: r"C:\w\b.rs".into(), line: 10, col: 7, end_line: 10, end_col: 10 }]);
         assert!(places(&Value::Null, false).is_empty());
         assert_eq!(hover_text(&json!({"contents": {"kind": "markdown", "value": " **x** "}})), "**x**");
+        // A file's symbols: a tree as it is (in the file's order, the name's
+        // place its selection's), or a flat list made one by where each is.
+        let r = |a: u32, b: u32, c: u32, d: u32| json!({"start": {"line": a, "character": b}, "end": {"line": c, "character": d}});
+        let tree = json!([
+            {"name": "b", "kind": 12, "range": r(9, 0, 9, 9), "selectionRange": r(9, 3, 9, 4)},
+            {"name": "A", "detail": "struct A", "kind": 23, "range": r(0, 0, 5, 1), "selectionRange": r(0, 7, 0, 8), "children": [
+                {"name": "y", "kind": 8, "range": r(3, 4, 3, 9)}, {"name": "x", "kind": 8, "range": r(1, 4, 1, 9), "selectionRange": r(1, 4, 1, 5)}]},
+        ]);
+        let got = symbols(&tree);
+        assert_eq!(got.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["A", "b"]);
+        assert_eq!((got[0].line, got[0].col, got[0].start, got[0].end, got[0].kind, got[0].detail.as_str()), (0, 7, (0, 0), (5, 1), 23, "struct A"));
+        assert_eq!(got[0].children.iter().map(|s| (s.name.as_str(), s.line, s.col)).collect::<Vec<_>>(), [("x", 1, 4), ("y", 3, 4)], "in order; no selection: the range's start");
+        let loc = |name: &str, kind: u32, range: Value| json!({"name": name, "kind": kind, "location": {"uri": "file:///w/a.py", "range": range}});
+        let flat = json!([loc("m", 6, r(1, 4, 2, 8)), loc("f", 12, r(5, 0, 6, 8)), loc("C", 5, r(0, 0, 3, 0)), loc("n", 6, r(3, 0, 3, 0)), loc("v", 13, r(2, 4, 2, 5))]);
+        let got = symbols(&flat);
+        let names = |l: &[Symbol]| l.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&got), ["C", "f"], "made a tree by where each is: {got:?}");
+        assert_eq!(names(&got[0].children), ["m", "n"]);
+        assert_eq!(names(&got[0].children[0].children), ["v"]);
+        assert!(symbols(&Value::Null).is_empty() && symbols(&json!([{"kind": 1}])).is_empty());
+        assert!(symbols(&json!([{"kind": 12, "range": r(0, 0, 1, 0)}])).is_empty(), "no name: left out");
+        let odd = symbols(&json!([{"name": "", "kind": 12, "range": r(4, 0, 5, 0)}, {"name": "far", "kind": 12, "range": r(1, 0, 2, 0), "selectionRange": {"start": {"line": 1u64 << 40, "character": 0}, "end": {"line": 1u64 << 40, "character": 0}}}]));
+        assert_eq!(odd.iter().map(|s| (s.name.as_str(), s.start.0)).collect::<Vec<_>>(), [("far", 1), ("", 4)], "in the file's order; an empty name kept");
+        assert!(odd[0].line < u32::MAX, "a line past u32 not at its end (no overflow after)");
+        let twins = symbols(&json!([loc("a", 12, r(1, 0, 2, 0)), loc("b", 12, r(1, 0, 2, 0))]));
+        assert_eq!(names(&twins), ["a", "b"], "two of one range: side by side, not one in the other");
+        assert_eq!((kind_name(12), kind_name(23), kind_name(0), kind_name(99)), ("function", "struct", "symbol", "symbol"));
         // Plain text: its marks escaped, its lines kept (hard breaks).
         assert_eq!(hover_text(&json!({"contents": {"kind": "plaintext", "value": "a_b *c*\n- d\n\t e "}})), "a\\_b \\*c\\*  \n\\- d  \n&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;e");
         assert_eq!(hover_text(&json!({"contents": [{"language": "rust", "value": "fn f()"}, "doc"]})), "```rust\nfn f()\n```\n\ndoc");

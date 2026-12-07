@@ -166,6 +166,7 @@ TUI 그리드(날실) 사이에 GUI(씨실)를 엮어 넣은 터미널. Rust (`e
 - **아는 언어와 서버**: Rust(rust-analyzer), Python(pyright → basedpyright → pylsp → jedi-language-server, 먼저 찾은 것), C/C++(clangd), Go(gopls), TypeScript/JavaScript(typescript-language-server), Shell(bash-language-server), Lua, Zig(zls), Java(jdtls), Ruby(ruby-lsp, solargraph), Haskell, OCaml, JSON, YAML, TOML(taplo), Markdown(marksman).
 - **인자**: 서버는 표준 입출력으로 LSP를 주고받아야 하고, 각 서버를 그렇게 띄우는 인자(`--stdio`, `start`, `server`, 원래 그런 서버는 없음)를 weft가 압니다. 따로 줄 필요는 없고, 서버 자체 옵션을 쓰거나 weft가 모르는 서버를 쓸 때만 바꿉니다.
 - **에디터에서**: 문제는 글자 아래 물결선(오류 빨강, 경고 주황), 툴바에 서버 이름과 `✖ 오류 ⚠ 경고` 수(누르면 다음 문제, `F8` / `Shift+F8`). 단어 위에 마우스를 잠깐 두면 문제와 서버의 설명. `F12`·`Ctrl+클릭` 정의로 이동, `Shift+F12` 참조를 Search 탭에 줄과 함께. 툴바의 서버 이름 메뉴에 같은 동작과 다시 시작.
+- **Outline** (사이드 패널 탭, 팔레트 "Outline", 툴바의 서버 이름 메뉴): 에디터 파일의 클래스·함수·메서드 같은 심볼을 서버가 찾은 대로 트리로. 누르면 그 이름으로 이동(뒤로 `Ctrl+Alt+-`로 돌아옴), 화살표로 접기/펴기, 이름 필터(↑↓로 고르고 Enter로 이동, Esc로 지움), 커서가 있는 심볼은 강조되고 그쪽으로 스크롤, 고치면 목록도 따라 바뀝니다. 서버가 없거나 심볼 목록을 지원하지 않으면 그렇다고 알려 줍니다.
 - **설정 → Language servers**: 켜고 끄기(전체, 언어별, 호스트별), 언어마다 프로그램·인자·서버 설정(JSON, 서버 문서의 이름 그대로)을 모든 호스트나 한 호스트에만, `--help`로 서버가 받는 옵션 보기(이 PC), 돌고 있는 서버의 상태·실제 명령 줄·서버가 남긴 말(stderr, 로그), 다시 시작 / 멈춤. 서버를 못 찾으면 설치 방법을, 시작 요청에 20초 동안 답이 없으면 인자를 확인하라고 알려 줍니다.
 - 편집한 내용은 저장하지 않아도 서버에 전체 텍스트로 보냅니다(0.25초 간격). 서버는 마지막 파일을 닫고 1분 뒤에 멈춥니다.
 
@@ -177,7 +178,7 @@ TUI 그리드(날실) 사이에 GUI(씨실)를 엮어 넣은 터미널. Rust (`e
 
 | 패널 | 내용 |
 |---|---|
-| **사이드 패널** (`Ctrl+Shift+B`로 표시/숨김) | Files / Commands / Search / Procs |
+| **사이드 패널** (`Ctrl+Shift+B`로 표시/숨김) | Files / Git / Commands / History / Search / Procs / Outline |
 | **에디터** (`Ctrl+Shift+J`) | 열린 파일 탭, 마크다운은 편집창이 곧 렌더링 |
 | **터미널** | 탭바 → 탭마다 분할된 터미널 **페인** |
 

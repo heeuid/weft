@@ -5,6 +5,20 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## Unreleased
+
+Added
+- **Outline: the symbols of the editor's file.** A tab of the side
+  panel (also the palette's "Outline" and the server's menu on the
+  editor's toolbar) lists the file's classes, functions, methods and
+  the rest as its language server finds them, as a tree: a click goes
+  to one (Go back comes back), its arrow folds it, the filter finds one
+  by name (Up and Down choose in it, Enter goes, Esc clears it), the
+  symbol the cursor is in is marked as it moves, and the list follows
+  edits and a server started again. Two symbols of one name (overloads,
+  a property's getter and setter) are two rows. With no server for the
+  file, or one that does not list symbols, it says so.
+
 ## 0.19.0
 
 Added
