@@ -29,7 +29,9 @@ set "SRC="
 where cargo >nul 2>&1
 if not errorlevel 1 if exist "%~dp0Cargo.toml" (
     rem A running weft.exe in target\release can't be replaced, but it can be renamed.
-    del /q "%~dp0target\release\weft-old-*.exe" >nul 2>&1
+    for %%f in ("%~dp0target\release\weft-old-*.exe") do (
+        2>nul (>>"%%~f" (call )) && del /q "%%~f" >nul 2>&1
+    )
     if exist "%~dp0target\release\weft.exe" (
         2>nul (>>"%~dp0target\release\weft.exe" (call )) || move /y "%~dp0target\release\weft.exe" "%~dp0target\release\weft-old-%RANDOM%.exe" >nul
     )
@@ -61,8 +63,11 @@ echo Installing weft %VERSION% into %DEST%
 if not exist "%DEST%" mkdir "%DEST%" || (echo weft: can't create %DEST% & pause & exit /b 1)
 
 rem A weft started from the installed copy keeps weft.exe from being
-rem replaced: move it aside (it runs on), and clear those left from before.
-del /q "%DEST%\weft-old-*.exe" >nul 2>&1
+rem replaced: move it aside (it runs on), and clear those left from before
+rem that no longer run (Windows 11 would delete a running one too).
+for %%f in ("%DEST%\weft-old-*.exe") do (
+    2>nul (>>"%%~f" (call )) && del /q "%%~f" >nul 2>&1
+)
 if exist "%DEST%\weft.exe" (
     2>nul (>>"%DEST%\weft.exe" (call )) || (
         move /y "%DEST%\weft.exe" "%DEST%\weft-old-%RANDOM%.exe" >nul

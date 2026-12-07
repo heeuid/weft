@@ -668,6 +668,20 @@ print(json.dumps({{'hits': hits, 'mine': mine, 'sys': s, 'path': g['_path']('/C:
         assert_eq!(askpass_dir(&[("SSH_ASKPASS".into(), "/x/weft".into())]), None);
     }
 
+    /// A weft whose program file was deleted or moved while it ran (as
+    /// Windows allows) says so, instead of ssh's "CreateProcessW failed".
+    #[test]
+    fn askpass_gone_is_said() {
+        assert_eq!(askpass_ready(&[]), Ok(()), "no password: nothing to start");
+        assert_eq!(askpass_ready(&askpass_env("pw")), Ok(()), "this test's own program is there");
+        let gone = std::env::temp_dir().join("weft-askpass-gone").join("weft.exe");
+        let e = askpass_ready(&[("SSH_ASKPASS".into(), gone.display().to_string())]).unwrap_err();
+        assert!(e.contains("no longer there") && e.contains("Start weft again"), "{e}");
+        assert_eq!(askpass_ready(&[("SSH_ASKPASS".into(), "weft".into())]), Ok(()), "a name: ssh looks for it");
+        assert_eq!(live_exe("/usr/bin/weft (deleted)".into()), std::path::PathBuf::from("/usr/bin/weft"), "Linux, replaced while it ran");
+        assert_eq!(live_exe("/usr/bin/weft".into()), std::path::PathBuf::from("/usr/bin/weft"));
+    }
+
     /// Procs on this PC: the list has this very process, in `ps`-like rows,
     /// and kill ends one.
     #[test]

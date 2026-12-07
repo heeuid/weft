@@ -220,7 +220,7 @@ impl Conn {
                 self.status = ConnStatus::Connecting;
                 let auth = if env.is_empty() { "keys/ssh-agent" } else { "password via askpass" };
                 self.write_log(&format!("spawn agent ({auth}): {}", truncate_for_log(&argv.join(" "))));
-                match spawn_agent(&argv, &env, wake) {
+                match askpass_ready(&env).and_then(|_| spawn_agent(&argv, &env, wake)) {
                     Ok(b) => self.backend = b,
                     Err(e) => {
                         self.write_log(&format!("spawn failed: {e}"));

@@ -26,6 +26,13 @@ Changed
   selected one at a time).
 
 Fixed
+- **An ssh password login failed with "CreateProcessW failed error:2"
+  after weft.bat was run again.** On Windows 11 a running program's file
+  can be deleted, and weft.bat (install.bat too) removed the copies of
+  weft still running; such a weft could no longer be started by ssh to
+  ask it the password, and the login failed as if the password were
+  wrong. Copies still running are now kept; and a weft whose file is
+  gone says so ("start weft again") instead of ssh's error.
 - **A password login failed on Windows when weft's folder had Korean (or
   other non-ASCII) letters in its path,** such as under a Korean user
   name: "CreateProcessW failed error:2 … ssh_askpass: posix_spawnp: No

@@ -9,7 +9,12 @@ set "BUILT=%~dp0target\release\weft.exe"
 rem A weft started from target\release itself (not from a copy, as below)
 rem keeps weft.exe from being replaced, and cargo then fails with "Access is
 rem denied". Windows does let a running .exe be renamed: move it aside.
-del /q "%~dp0target\release\weft-old-*.exe" >nul 2>&1
+rem Those moved aside before go once they no longer run. (Windows 11 lets a
+rem running .exe be deleted too; one that can't be opened for writing is
+rem running, and kept.)
+for %%f in ("%~dp0target\release\weft-old-*.exe") do (
+    2>nul (>>"%%~f" (call )) && del /q "%%~f" >nul 2>&1
+)
 if exist "%BUILT%" (
     2>nul (>>"%BUILT%" (call )) || move /y "%BUILT%" "%~dp0target\release\weft-old-%RANDOM%.exe" >nul
 )
@@ -38,11 +43,14 @@ if not exist "%BUILT%" (
 
 rem weft runs from a copy in target\run, so the build output is never in use:
 rem Windows won't replace a running .exe, and `cargo build` can now run while
-rem weft is open (even inside it). Copies still running are skipped; the
-rem others are removed. Data stays in target\release\data, as before.
+rem weft is open (even inside it). Copies still running are kept (a weft
+rem whose file is gone can't ask for an ssh password); the others are
+rem removed. Data stays in target\release\data, as before.
 set "RUN=%~dp0target\run"
 if not exist "%RUN%" mkdir "%RUN%"
-del /q "%RUN%\weft-*.exe" >nul 2>&1
+for %%f in ("%RUN%\weft-*.exe") do (
+    2>nul (>>"%%~f" (call )) && del /q "%%~f" >nul 2>&1
+)
 set "WEFT_EXE="
 for %%i in (1 2 3 4 5 6 7 8 9) do (
     if not defined WEFT_EXE (

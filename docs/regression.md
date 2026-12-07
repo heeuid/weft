@@ -486,6 +486,7 @@ What the numbers don't show:
 | No boxes for TUI symbols; Nerd icons | `theme::tests::tui_symbols_never_show_as_boxes`, `builtin_fonts_have_nerd_icons` |
 | A font that can't be read falls back; only regular faces are offered; themes keep text readable; which theme a setting means | `theme::tests::unreadable_fonts_fall_back_to_the_default`, `only_regular_faces_are_offered`, `themes_keep_body_text_readable`, `resolve_choices` |
 | Passwords in memory | `secret::tests::*`, `host::tests::askpass_answers`, `password_switches_agent_off_batch_mode` |
+| A weft whose program file was deleted or moved while it ran says so on a password login, not ssh's "CreateProcessW failed error:2"; weft.bat / install.bat keep copies still running (checked by hand: a running copy can't be opened for writing) | `host::tests::askpass_gone_is_said` |
 | A password login works with weft under a non-ASCII path on Windows (ssh started in weft's folder, `.\weft.exe` its askpass) | `host::tests::askpass_is_found_by_windows_openssh` |
 | Records and history limits | `records::tests::*` |
 | The theme menu: every theme offered, a click picks one, Follow system, closed by ×, Esc and a click elsewhere | `regress::the_theme_menu_picks_a_theme` |

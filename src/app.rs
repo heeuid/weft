@@ -2985,7 +2985,7 @@ impl App {
         pane.rec_seen = 0;
         pane.rec_cwd = None;
         pane.judge_at = None;
-        match Pty::spawn(&argv, local_cwd.as_deref(), &env, pane.term.cols as u16, pane.term.rows as u16, self.wake_term()) {
+        match host::askpass_ready(&env).and_then(|_| Pty::spawn(&argv, local_cwd.as_deref(), &env, pane.term.cols as u16, pane.term.rows as u16, self.wake_term())) {
             Ok(p) => {
                 pane.pty = Some(p);
                 pane.exited = false;
@@ -3068,7 +3068,7 @@ impl App {
                 })
             } else {
                 let dir = host::askpass_dir(&env).map(|d| d.display().to_string());
-                Pty::spawn(&argv, dir.as_deref(), &env, pane.term.cols as u16, pane.term.rows as u16, self.wake_term())
+                host::askpass_ready(&env).and_then(|_| Pty::spawn(&argv, dir.as_deref(), &env, pane.term.cols as u16, pane.term.rows as u16, self.wake_term()))
             }
         };
         match result {

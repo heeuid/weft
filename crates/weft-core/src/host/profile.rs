@@ -374,7 +374,7 @@ pub(in crate::host) fn nu_quote(s: &str) -> String {
 /// terminal.  The secret only lives in this process environment: it is never
 /// written to settings or logs.  `DISPLAY` lets OpenSSH < 8.4 use askpass too.
 pub fn askpass_env(secret: &str) -> Vec<(String, String)> {
-    let exe = std::env::current_exe().map(|p| askpass_program(&p, cfg!(windows)).0).unwrap_or_else(|_| "weft".into());
+    let exe = std::env::current_exe().map(|p| askpass_program(&live_exe(p), cfg!(windows)).0).unwrap_or_else(|_| "weft".into());
     vec![
         ("SSH_ASKPASS".into(), exe),
         ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
@@ -403,6 +403,37 @@ pub fn askpass_program(exe: &std::path::Path, windows: bool) -> (String, Option<
 /// where it would be).
 pub fn askpass_dir(env: &[(String, String)]) -> Option<std::path::PathBuf> {
     env.iter().any(|(k, v)| k == "SSH_ASKPASS" && v.starts_with(".\\")).then(|| std::env::current_exe().ok().and_then(|p| askpass_program(&p, cfg!(windows)).1)).flatten()
+}
+
+/// weft's program file as it is now: Linux names one replaced while it
+/// runs "/usr/bin/weft (deleted)", the new one being at "/usr/bin/weft".
+pub fn live_exe(exe: std::path::PathBuf) -> std::path::PathBuf {
+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(s) => s.into(),
+        None => exe,
+    }
+}
+
+/// Whether ssh can start the askpass in `env` (none: nothing to start).
+/// Windows lets a running weft's program file be deleted or moved (a
+/// launcher clearing old copies, an install): ssh then fails with
+/// "CreateProcessW failed error:2" and the password is never asked.
+pub fn askpass_ready(env: &[(String, String)]) -> Result<(), String> {
+    let Some((_, ask)) = env.iter().find(|(k, _)| k == "SSH_ASKPASS") else { return Ok(()) };
+    let path = match askpass_dir(env) {
+        Some(dir) => dir.join(ask.trim_start_matches(".\\")),
+        // A name, not a path (weft's own not to be had): ssh looks for it.
+        None if !std::path::Path::new(ask).is_absolute() => return Ok(()),
+        None => std::path::PathBuf::from(ask),
+    };
+    if path.is_file() {
+        Ok(())
+    } else {
+        Err(format!(
+            "weft's program file is no longer there ({}): it was deleted or moved while this weft ran, so ssh cannot ask weft for the password. Start weft again, then log in.",
+            path.display()
+        ))
+    }
 }
 
 /// What `weft --askpass PROMPT` answers: host key questions go to the user
