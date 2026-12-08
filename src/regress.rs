@@ -2942,6 +2942,9 @@ fn the_tab_bar_switches_moves_and_closes() {
 fn the_top_bar_buttons() {
     let mut h = Harness::new(json!({}));
     assert!(!h.app.win.editor.visible && !h.app.win.state.sidebar);
+    // The side panel's right of the editor's, beside the theme's.
+    let (ed, side, theme) = (h.icon("editor ("), h.icon("side panel ("), h.icon("theme"));
+    assert!(ed.x < side.x && side.x < theme.x, "{ed:?} {side:?} {theme:?}");
     h.click_icon("editor (");
     assert!(h.app.win.editor.visible);
     h.click_icon("editor (");

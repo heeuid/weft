@@ -7,6 +7,10 @@ when things are fixed or what is there made better.
 
 ## Unreleased
 
+Changed
+- **The side panel's button is right of the editor's** at the right of
+  the tabs (they changed places).
+
 Fixed
 - **When ssh cannot start weft to take a password, weft says so instead
   of asking again.** ("CreateProcessW failed error:2" on Windows.) weft

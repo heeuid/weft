@@ -727,17 +727,17 @@ impl App {
             ui.separator();
             return;
         }
-        let ec = if self.win.editor.visible { theme::accent() } else { theme::text_dim() };
-        if icons::button_colored(ui, Icon::Editor, &self.with_keys(Cmd::Editor, "editor"), ec).clicked() {
-            self.win.editor.visible = !self.win.editor.visible;
+        let sc = if self.win.state.sidebar { theme::accent() } else { theme::text_dim() };
+        if icons::button_colored(ui, Icon::Sidebar, &self.with_keys(Cmd::Sidebar, "side panel"), sc).clicked() {
+            self.win.state.sidebar = !self.win.state.sidebar;
         }
         if !icon_fits(ui) {
             ui.separator();
             return;
         }
-        let sc = if self.win.state.sidebar { theme::accent() } else { theme::text_dim() };
-        if icons::button_colored(ui, Icon::Sidebar, &self.with_keys(Cmd::Sidebar, "side panel"), sc).clicked() {
-            self.win.state.sidebar = !self.win.state.sidebar;
+        let ec = if self.win.editor.visible { theme::accent() } else { theme::text_dim() };
+        if icons::button_colored(ui, Icon::Editor, &self.with_keys(Cmd::Editor, "editor"), ec).clicked() {
+            self.win.editor.visible = !self.win.editor.visible;
         }
         for (icon, what, cmd) in [(Icon::SplitDown, "split down", Cmd::SplitDown), (Icon::SplitRight, "split right", Cmd::SplitRight), (Icon::Search, "command palette", Cmd::Palette)] {
             let tip = self.with_keys(cmd, what);
