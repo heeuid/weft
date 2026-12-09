@@ -7,6 +7,13 @@ when things are fixed or what is there made better.
 
 ## Unreleased
 
+Added
+- **A terminal tab can be named**: a double click on it, "Rename tab…"
+  in its menu or the tab list's, or the palette's "Rename this tab". Typed
+  on the tab: Enter keeps it, Esc leaves it as it was, nothing typed gives
+  its host and folder back. The name is shown in the tab bar, the tab
+  list (found by it), the window's title, and kept for the next start.
+
 Fixed
 - **A host with no Python always says so**: now and then (a busy PC) it
   said only "agent exited", as the end of the agent's output was seen

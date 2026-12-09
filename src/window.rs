@@ -46,6 +46,12 @@ pub struct TabBar {
     pub torn: bool,
     /// The pointer as last seen while dragging.
     pub drag_at: Option<egui::Pos2>,
+    /// A tab being renamed: a pane of it (the tab wherever it goes), the
+    /// name being typed, whether its field has had the focus.
+    pub rename: Option<(usize, String, bool)>,
+    /// Its command given (the palette, the tab list): the tab to rename,
+    /// where the strip is drawn.
+    pub start_rename: Option<usize>,
 }
 
 /// Where a tab dragged off its bar lands.
@@ -345,7 +351,7 @@ impl App {
             .others
             .iter()
             .map(|w| {
-                let shows = w.tabs.get(w.active_tab).and_then(|t| self.model.panes.get(&t.active)).map(|p| p.title()).unwrap_or_default();
+                let shows = w.tabs.get(w.active_tab).map(|t| t.title(self.model.panes.get(&t.active))).unwrap_or_default();
                 (w.win_no, format!("Window {} \u{2014} {shows}", w.win_no + 1))
             })
             .collect();
@@ -494,7 +500,7 @@ impl App {
         let mut i = 0;
         while i < self.others.len() {
             let w = &self.others[i];
-            let title = w.tabs.get(w.active_tab).and_then(|t| self.model.panes.get(&t.active)).map(|p| format!("weft \u{2014} {}", p.title())).unwrap_or_else(|| "weft".into());
+            let title = w.tabs.get(w.active_tab).map(|t| format!("weft \u{2014} {}", t.title(self.model.panes.get(&t.active)))).unwrap_or_else(|| "weft".into());
             let size = w.window_size.unwrap_or(egui::vec2(1100.0, 700.0));
             let mut b = egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size([720.0, 420.0]);
             if let Some(icon) = &self.model.window_icon {

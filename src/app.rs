@@ -755,7 +755,7 @@ pub struct WindowState {
     #[serde(default)]
     pub layout: Layout,
     #[serde(default)]
-    pub session: Vec<SavedNode>,
+    pub session: Vec<SavedTab>,
     /// The tab each side panel shows, by panel number (the first one's is
     /// what the side panel showed before there could be several).
     #[serde(default)]
@@ -949,6 +949,17 @@ fn keep_panes(n: SavedNode, kept: &dyn Fn(&str) -> bool) -> Option<SavedNode> {
     }
 }
 
+/// A tab kept with the session: its panes, and the name given it (beside
+/// them: a state.json of before reads as tabs with none, and one of now
+/// as before by an older weft).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SavedTab {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(flatten)]
+    pub root: SavedNode,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "t")]
 pub enum SavedNode {
@@ -1117,6 +1128,17 @@ pub struct Tab {
     pub active: usize,
     /// Show only the active pane, full size (tmux-style zoom).
     pub zoomed: bool,
+    /// The name given it (Rename tab): shown instead of its host and
+    /// folder.
+    pub name: Option<String>,
+}
+
+impl Tab {
+    /// What it is called: the name given it, else its pane's host and
+    /// folder.
+    pub fn title(&self, pane: Option<&Pane>) -> String {
+        self.name.clone().unwrap_or_else(|| pane.map(Pane::title).unwrap_or_default())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2469,15 +2491,42 @@ impl App {
         app
     }
 
+    /// What the tab a pane is in is called (in any window).
+    pub(crate) fn tab_title_of(&self, pane: usize) -> String {
+        let tab = std::iter::once(&self.win).chain(&self.others).flat_map(|w| &w.tabs).find(|t| {
+            let mut leaves = Vec::new();
+            t.root.leaves(&mut leaves);
+            leaves.contains(&pane)
+        });
+        match tab {
+            Some(t) => t.title(self.model.panes.get(&t.active)),
+            None => self.model.panes.get(&pane).map(Pane::title).unwrap_or_default(),
+        }
+    }
+
+    /// A tab named (what is typed, its ends trimmed): none, or what it is
+    /// called anyway (its host and folder, left as it was), is its host and
+    /// folder again, as they change.
+    pub(crate) fn rename_tab(&mut self, ti: usize, typed: &str) {
+        let Some(t) = self.win.tabs.get(ti) else { return };
+        let auto = self.model.panes.get(&t.active).map(Pane::title).unwrap_or_default();
+        let typed = typed.trim();
+        let name = (!typed.is_empty() && (typed != auto || t.name.is_some())).then(|| typed.to_string());
+        if name != t.name {
+            self.win.tabs[ti].name = name;
+            self.save_settings();
+        }
+    }
+
     /// App's window's tabs and what was open in it, from its settings
     /// (state.json); a terminal of this PC when it had none.
     pub(crate) fn restore_tabs(&mut self) {
         let session = std::mem::take(&mut self.win.state.session);
-        for node in &session {
-            let root = self.restore_node(node);
+        for saved in &session {
+            let root = self.restore_node(&saved.root);
             let mut leaves = Vec::new();
             root.leaves(&mut leaves);
-            self.win.tabs.push(Tab { root, active: leaves[0], zoomed: false });
+            self.win.tabs.push(Tab { root, active: leaves[0], zoomed: false, name: saved.name.clone() });
         }
         self.win.state.session = session;
         if self.win.tabs.is_empty() {
@@ -2796,7 +2845,7 @@ impl App {
         // kept: another start would take its name for a host).
         let trial: Vec<String> = self.model.trial_profiles.iter().map(|p| p.name.clone()).collect();
         let kept = |h: &str| !trial.iter().any(|t| t == h);
-        self.win.state.session = self.win.tabs.iter().filter_map(|t| keep_panes(self.save_node(&t.root), &kept)).collect();
+        self.win.state.session = self.win.tabs.iter().filter_map(|t| keep_panes(self.save_node(&t.root), &kept).map(|root| SavedTab { name: t.name.clone(), root })).collect();
         let mut open = self.saved_open();
         open.files.retain(|f| kept(&f.host));
         open.expanded.retain(|(h, _)| kept(h));
@@ -3108,7 +3157,7 @@ impl App {
 
     pub fn new_tab(&mut self, host: &str, cwd: Option<String>) {
         let id = self.spawn_pane(host, cwd);
-        self.win.tabs.push(Tab { root: Node::Leaf(id), active: id, zoomed: false });
+        self.win.tabs.push(Tab { root: Node::Leaf(id), active: id, zoomed: false, name: None });
         self.win.active_tab = self.win.tabs.len() - 1;
         self.win.focus_term = true;
         self.on_active_changed();

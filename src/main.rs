@@ -261,7 +261,7 @@ impl eframe::App for WeftApp {
                 }
             }
         }
-        let title = app.active_pane().map(|p| format!("weft — {}", p.title())).unwrap_or_else(|| "weft".into());
+        let title = app.win.tabs.get(app.win.active_tab).map(|t| format!("weft — {}", t.title(app.model.panes.get(&t.active)))).unwrap_or_else(|| "weft".into());
         // Only on change: every viewport command asks for another frame, so
         // sending it each frame kept weft redrawing ~100 times a second.
         if title != self.title {

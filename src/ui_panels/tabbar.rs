@@ -83,6 +83,13 @@ impl Rect2 {
     }
 }
 
+/// What was asked of a tab in the tab list.
+pub(in crate::ui_panels) enum ListPick {
+    Switch,
+    Rename,
+    Close(CloseWhich),
+}
+
 pub(in crate::ui_panels) fn close_menu(ui: &mut Ui, at: usize, n: usize) -> Option<CloseWhich> {
     let mut chosen = None;
     for (which, label) in CloseWhich::MENU {
@@ -138,7 +145,7 @@ impl App {
     /// host and folder), given the keys when it opens: a click switches to
     /// one, its × closes it, Up/Down choose one and Enter switches to it.
     /// (tab, None) to switch, (tab, Some(how)) to close.
-    pub(in crate::ui_panels) fn tab_list(&self, ui: &mut Ui, query: &mut String, sel: &mut usize) -> Option<(usize, Option<CloseWhich>)> {
+    pub(in crate::ui_panels) fn tab_list(&self, ui: &mut Ui, query: &mut String, sel: &mut usize) -> Option<(usize, ListPick)> {
         let mut out = None;
         ui.set_width(340.0);
         let keys = crate::widgets::list_field(ui, query, "search tabs\u{2026}", f32::INFINITY, self.win.id("tab-list-q"), true, sel, usize::MAX);
@@ -153,14 +160,15 @@ impl App {
                 let p = self.model.panes.get(&t.active)?;
                 let mut leaves = Vec::new();
                 t.root.leaves(&mut leaves);
-                Some((ti, p.title(), p.host.clone(), p.term.running(), leaves.len()))
+                // (Found by its name, or its host and folder.)
+                let title = t.title(Some(p));
+                (tf.hit(&title) || tf.hit(&p.title())).then(|| (ti, title, p.host.clone(), p.term.running(), leaves.len()))
             })
-            .filter(|(_, title, _, _, _)| tf.hit(title))
             .collect();
         *sel = (*sel).min(rows.len().saturating_sub(1));
         if keys.enter {
             if let Some(r) = rows.get(*sel) {
-                out = Some((r.0, None));
+                out = Some((r.0, ListPick::Switch));
             }
         }
         ui.add_space(2.0);
@@ -209,16 +217,21 @@ impl App {
                     icons::paint(ui.painter(), cr.shrink(4.5), Icon::Cross, if cresp.hovered() { theme::text() } else { theme::text_faint() });
                 }
                 if cresp.clicked() {
-                    out = Some((*ti, Some(CloseWhich::This)));
+                    out = Some((*ti, ListPick::Close(CloseWhich::This)));
                 } else if resp.clicked() {
-                    out = Some((*ti, None));
+                    out = Some((*ti, ListPick::Switch));
                 } else if resp.middle_clicked() {
-                    out = Some((*ti, Some(CloseWhich::This)));
+                    out = Some((*ti, ListPick::Close(CloseWhich::This)));
                 }
                 cresp.on_hover_text("close this tab");
                 resp.on_hover_text(format!("{title}\nclick: switch · middle-click or \u{00d7}: close · right-click: more")).context_menu(|ui| {
+                    if ui.button("Rename tab\u{2026}").clicked() {
+                        out = Some((*ti, ListPick::Rename));
+                        ui.close_menu();
+                    }
+                    ui.separator();
                     if let Some(w) = close_menu(ui, *ti, n) {
-                        out = Some((*ti, Some(w)));
+                        out = Some((*ti, ListPick::Close(w)));
                     }
                 });
             }
@@ -304,7 +317,7 @@ impl App {
         let natural: Vec<f32> = self
             .win.tabs
             .iter()
-            .map(|t| self.model.panes.get(&t.active).map(|p| ui.painter().layout_no_wrap(p.title(), font.clone(), theme::text()).size().x).unwrap_or(0.0))
+            .map(|t| self.model.panes.get(&t.active).map(|p| ui.painter().layout_no_wrap(t.title(Some(p)), font.clone(), theme::text()).size().x).unwrap_or(0.0))
             .map(|w| (w + 52.0).clamp(110.0, 260.0))
             .collect();
         let total: f32 = natural.iter().sum::<f32>() + 2.0 * n_tabs as f32;
@@ -329,6 +342,18 @@ impl App {
             _ => None,
         };
         let incoming = self.model.tab_drag.filter(|d| d.0 != self.win.win_no).and_then(|d| Some(d.1 - inner?.min.to_vec2()));
+        // A tab being renamed: its field in it, over its title. (Found by
+        // its pane: gone, or the tabs moved, it is where its pane is.)
+        let mut rename = self.win.tabbar.rename.take().and_then(|r| {
+            let ti = self.win.tabs.iter().position(|t| {
+                let mut leaves = Vec::new();
+                t.root.leaves(&mut leaves);
+                leaves.contains(&r.0)
+            })?;
+            Some((ti, r))
+        });
+        let mut start_rename: Option<usize> = self.win.tabbar.start_rename.take();
+        let mut renamed: Option<(usize, Option<String>)> = None;
         ui.scope(|ui| {
             ui.style_mut().always_scroll_the_only_direction = true;
             let scroll = &mut ui.style_mut().spacing.scroll;
@@ -351,10 +376,10 @@ impl App {
                             rects.push(egui::Rect::NOTHING);
                             continue;
                         };
-                        let title = p.title();
+                        let title = tab.title(Some(p));
                         let running = p.term.running();
                         let active = ti == self.win.active_tab;
-                        let w = natural[ti].min(cap);
+                        let w = if rename.as_ref().is_some_and(|r| r.0 == ti) { natural[ti].max(220.0) } else { natural[ti].min(cap) };
                         let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click_and_drag());
                         rects.push(rect);
                         if active && reveal || reveal_to == Some(ti) {
@@ -410,7 +435,34 @@ impl App {
                                     }
                                 }
                             }
-                            ui.painter().galley(pos2(rect.left() + 22.0, rect.center().y - g.size().y / 2.0), g, theme::text());
+                            match rename.as_mut().filter(|r| r.0 == ti) {
+                                Some((_, (_, typed, had))) => {
+                                    // Typed over its title: Enter or a click
+                                    // away keeps it, Esc leaves it as it was.
+                                    let id = self.win.id("tab-rename");
+                                    if !*had {
+                                        let mut st = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                                        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(typed.chars().count()))));
+                                        st.store(ui.ctx(), id);
+                                        ui.memory_mut(|m| m.request_focus(id));
+                                    }
+                                    let field = egui::Rect::from_min_max(pos2(rect.left() + 16.0, rect.top() + 3.0), pos2(rect.right() - 28.0, rect.bottom() - 3.0));
+                                    let auto = p.title();
+                                    // (In a child: put moved the strip's cursor
+                                    // back, the next tabs over this one's x.)
+                                    let out = ui.new_child(egui::UiBuilder::new().max_rect(field)).add(TextEdit::singleline(typed).id(id).font(font.clone()).hint_text(auto).margin(vec2(4.0, 2.0)).desired_width(field.width()));
+                                    if out.has_focus() {
+                                        *had = true;
+                                    } else if *had {
+                                        // (Its Enter and Esc taken: the terminal,
+                                        // focused again, ran its line on the Enter.)
+                                        let _ = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                                        let esc = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                                        renamed = Some((ti, (!esc).then(|| typed.clone())));
+                                    }
+                                }
+                                None => ui.painter().galley(pos2(rect.left() + 22.0, rect.center().y - g.size().y / 2.0), g, theme::text()),
+                            }
                         }
                         let cr = egui::Rect::from_center_size(pos2(rect.right() - 15.0, rect.center().y), vec2(18.0, 18.0));
                         if (hovered || active) && dragging.is_none() {
@@ -434,10 +486,18 @@ impl App {
                         if resp.clicked() {
                             activate = Some(ti);
                         }
+                        if resp.double_clicked() {
+                            start_rename = Some(ti);
+                        }
                         if resp.middle_clicked() {
                             close = Some((ti, CloseWhich::This));
                         }
-                        resp.on_hover_text(format!("{title}\nclick: switch · drag: move · middle-click: close · right-click: more")).context_menu(|ui| {
+                        resp.on_hover_text(format!("{title}\nclick: switch · double-click: rename · drag: move · middle-click: close · right-click: more")).context_menu(|ui| {
+                            if ui.button("Rename tab\u{2026}").clicked() {
+                                start_rename = Some(ti);
+                                ui.close_menu();
+                            }
+                            ui.separator();
                             if let Some(w) = close_menu(ui, ti, n_tabs) {
                                 close = Some((ti, w));
                             }
@@ -637,14 +697,40 @@ impl App {
         self.win.tabbar.list_sel = sel;
         if let Some((ti, which)) = picked.flatten() {
             match which {
-                None => {
+                ListPick::Switch => {
                     activate = Some(ti);
                     self.win.tabbar.reveal_to = Some(ti);
                     ui.memory_mut(|m| m.close_popup());
                 }
-                Some(w) => close = Some((ti, w)),
+                ListPick::Rename => {
+                    activate = Some(ti);
+                    start_rename = Some(ti);
+                    self.win.tabbar.reveal_to = Some(ti);
+                    ui.memory_mut(|m| m.close_popup());
+                }
+                ListPick::Close(w) => close = Some((ti, w)),
             }
         }
+        // Renamed: back to the terminal (the field gone). Started: its
+        // field, its name (or host and folder) there to type over; the tab
+        // brought to the front.
+        if let Some((ti, typed)) = renamed {
+            rename = None;
+            if let Some(typed) = typed {
+                self.rename_tab(ti, &typed);
+            }
+            self.win.focus_term = true;
+        }
+        if let Some(ti) = start_rename.filter(|&ti| ti < self.win.tabs.len()) {
+            let t = &self.win.tabs[ti];
+            rename = Some((ti, (t.active, t.title(self.model.panes.get(&t.active)), false)));
+            if ti != self.win.active_tab {
+                activate = Some(ti);
+            }
+            self.win.tabbar.reveal_to = Some(ti);
+            ui.ctx().request_repaint();
+        }
+        self.win.tabbar.rename = rename.map(|(_, r)| r);
         if let Some((from, to)) = moved {
             let active = self.win.tabs.get(self.win.active_tab).map(|t| t.active);
             let tab = self.win.tabs.remove(from);

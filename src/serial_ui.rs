@@ -252,7 +252,7 @@ impl App {
 
     /// Tabs of this weft that have `port` on `via` open.
     fn serial_tab(&self, via: &str, port: &str) -> Option<String> {
-        self.serial_tab_id(via, port).map(|id| self.model.panes[&id].title())
+        self.serial_tab_id(via, port).map(|id| self.tab_title_of(id))
     }
 
     fn serial_tab_id(&self, via: &str, port: &str) -> Option<usize> {
@@ -358,14 +358,14 @@ impl App {
                     // the tab that has it): that tab, not a second.
                     Some(id) if d.host == "local" => {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(format!("{p} is open in this weft already, in the tab \"{}\" (a port of this PC opens once).", self.model.panes[&id].title())).color(theme::warn()));
+                            ui.label(RichText::new(format!("{p} is open in this weft already, in the tab \"{}\" (a port of this PC opens once).", self.tab_title_of(id))).color(theme::warn()));
                             if ui.button("Go to that tab").clicked() {
                                 go_to = Some(id);
                             }
                         });
                     }
                     Some(id) => {
-                        ui.label(RichText::new(format!("{p} is open in this weft already, in the tab \"{}\". Two readers split the data and both see garbage: press Open again to open it anyway.", self.model.panes[&id].title())).color(theme::warn()));
+                        ui.label(RichText::new(format!("{p} is open in this weft already, in the tab \"{}\". Two readers split the data and both see garbage: press Open again to open it anyway.", self.tab_title_of(id))).color(theme::warn()));
                     }
                     None => {
                         ui.label(RichText::new(format!("{p} is open in another program (above). Two readers split the data and both see garbage: press Open again to open it anyway.")).color(theme::warn()));

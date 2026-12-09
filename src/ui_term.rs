@@ -2676,7 +2676,7 @@ mod tests {
             a: Box::new(Node::Leaf(1)),
             b: Box::new(Node::Split { vertical: false, ratio: 0.5, a: Box::new(Node::Leaf(2)), b: Box::new(Node::Leaf(3)) }),
         };
-        let mut tab = Tab { root, active: 3, zoomed: false };
+        let mut tab = Tab { root, active: 3, zoomed: false, name: None };
         let (mut panes, mut splits) = (Vec::new(), Vec::new());
         assert!(!tab_layout(&tab, full, &mut panes, &mut splits));
         assert_eq!(panes.len(), 3);
@@ -2689,7 +2689,7 @@ mod tests {
         assert!(splits.is_empty());
 
         // A single-pane tab never counts as zoomed.
-        let single = Tab { root: Node::Leaf(9), active: 9, zoomed: true };
+        let single = Tab { root: Node::Leaf(9), active: 9, zoomed: true, name: None };
         let (mut panes, mut splits) = (Vec::new(), Vec::new());
         assert!(!tab_layout(&single, full, &mut panes, &mut splits));
         assert_eq!(panes, vec![(9, full)]);
@@ -2699,7 +2699,7 @@ mod tests {
     fn junction_where_three_panes_meet() {
         let full = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
         let layout = |root: Node| {
-            let tab = Tab { root, active: 1, zoomed: false };
+            let tab = Tab { root, active: 1, zoomed: false, name: None };
             let (mut panes, mut splits) = (Vec::new(), Vec::new());
             tab_layout(&tab, full, &mut panes, &mut splits);
             split_junctions(&splits)

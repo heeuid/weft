@@ -8641,6 +8641,80 @@ fn a_right_click_copies_or_pastes() {
     assert_eq!(serde_json::from_value::<crate::app::Settings>(json!({})).unwrap().right_click, if cfg!(windows) { crate::app::RightClick::Paste } else { crate::app::RightClick::Menu }, "as the platform's terminals");
 }
 
+/// A terminal tab renamed, typed on the tab (a double click, its menu, the
+/// palette): Enter keeps it, Esc leaves it as it was, nothing typed gives
+/// its host and folder back (and Enter on them as they were names it
+/// nothing); found by it in the tab list; kept with the session, a
+/// state.json of before (no name) read as ever.
+#[test]
+fn a_tab_is_renamed() {
+    let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "session": [{"t": "Pane", "host": "local", "cwd": null}, {"t": "Pane", "host": "local", "cwd": null, "name": "build"}], "sidebar": false}));
+    h.frames(3);
+    assert_eq!(h.app.win.tabs.len(), 2);
+    assert_eq!((h.app.win.tabs[0].name.as_deref(), h.app.win.tabs[1].name.as_deref()), (None, Some("build")), "its name come back");
+    assert!(h.shows("build"), "on the tab");
+    // A double click: the name selected, typed over, Enter.
+    h.double_click(h.at("build"));
+    assert_eq!(h.app.win.active_tab, 1, "brought to the front");
+    assert!(h.app.win.tabbar.rename.as_ref().is_some_and(|r| r.1 == "build" && r.2), "its field, focused: {:?}", h.app.win.tabbar.rename);
+    let pane = h.app.win.tabs[1].active;
+    h.app.model.panes.get_mut(&pane).unwrap().sent_log.clear();
+    h.type_text("web");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.app.win.tabs[1].name.as_deref(), Some("web"));
+    let sent = h.app.model.panes[&pane].sent_log.clone();
+    assert!(!sent.contains(&b'\r') && !sent.windows(3).any(|w| w == b"web"), "its Enter and name not the shell's: {sent:?}");
+    assert!(h.app.win.tabbar.rename.is_none() && h.shows("web") && !h.shows("build"), "the field gone, the name on the tab");
+    // Esc: as it was (a window open too: Esc closed it, and the name was kept).
+    h.command("rename_tab");
+    h.type_text("zzz");
+    h.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(h.app.win.tabs[1].name.as_deref(), Some("web"), "Esc leaves it");
+    assert!(h.app.win.tabbar.rename.is_none());
+    h.command("help");
+    h.command("rename_tab");
+    h.type_text("zzz");
+    h.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(h.app.win.tabs[1].name.as_deref(), Some("web"), "Esc leaves it, Help open");
+    h.key(Key::Escape, Modifiers::NONE);
+    // The tabs after it stay clear of it while it is renamed (wider then).
+    h.app.win.active_tab = 0;
+    h.command("rename_tab");
+    assert!(h.app.win.tabbar.rename.is_some());
+    let tabs = h.app.win.strip_at.as_ref().map(|s| s.1.clone()).expect("the strip's tabs");
+    assert!(tabs[1].left() >= tabs[0].right(), "the next tab not over it: {tabs:?}");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.app.win.active_tab = 1;
+    // Found by its name in the tab list.
+    h.command("tab_list");
+    h.type_text("we");
+    assert!(!h.shows("no tab matches"), "by its name");
+    h.key(Key::Escape, Modifiers::NONE);
+    // Kept with the session (beside its panes); the other has none.
+    h.app.snapshot_window();
+    let saved = serde_json::to_value(&h.app.win.state.session).unwrap();
+    assert_eq!((saved[1]["name"].as_str(), saved[1]["t"].as_str()), (Some("web"), Some("Pane")), "{saved}");
+    assert!(saved[0].get("name").is_none(), "{saved}");
+    // Nothing typed: its host and folder again.
+    h.command("rename_tab");
+    h.key(Key::Backspace, Modifiers::NONE);
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.app.win.tabs[1].name, None, "named nothing");
+    // Enter on its host and folder as they were: still none (they follow
+    // the folder it is in).
+    h.app.win.active_tab = 0;
+    h.command("rename_tab");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.app.win.tabs[0].name, None, "not named its folder");
+    // Its menu.
+    h.right_click(h.app.win.tabbar.strip.map(|s| s.0.left_center() + egui::vec2(40.0, 0.0)).unwrap());
+    h.click_text("Rename tab\u{2026}");
+    assert!(h.app.win.tabbar.rename.as_ref().is_some_and(|r| r.2), "from its menu");
+    h.type_text("one");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.app.win.tabs[0].name.as_deref(), Some("one"));
+}
+
 #[test]
 fn a_tab_moves_between_windows() {
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "session": [{"t": "Pane", "host": "local", "cwd": null}], "sidebar": false}));

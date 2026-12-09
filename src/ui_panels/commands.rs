@@ -24,6 +24,7 @@ pub(crate) enum Cmd {
     MarkdownBreaks,
     NewWindow,
     TabToNewWindow,
+    RenameTab,
     NewTab,
     TabList,
     Connect,
@@ -108,6 +109,7 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::NewTab, "new_tab", "New tab (same host)", &["Ctrl+Shift+T"]),
     (Cmd::NewWindow, "new_window", "New window (a terminal of this PC)", &[]),
     (Cmd::TabToNewWindow, "tab_to_new_window", "Move this tab to a new window", &[]),
+    (Cmd::RenameTab, "rename_tab", "Rename this tab (empty: its host and folder again)", &[]),
     (Cmd::Connect, "connect", "Connect to host…", &["Ctrl+Shift+N"]),
     (Cmd::Serial, "serial", "Serial console… (UART: a COM port here or a /dev/tty port on the session's host)", &[]),
     (Cmd::SerialLog, "serial_log", "Serial console log: what each serial console sent and was sent, with times (text or raw, input / output, search)", &[]),
@@ -288,6 +290,7 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
         Cmd::NewTab
         | Cmd::NewWindow
         | Cmd::TabToNewWindow
+        | Cmd::RenameTab
         | Cmd::Connect
         | Cmd::Serial
         | Cmd::SerialLog
@@ -359,6 +362,12 @@ impl App {
             Cmd::TabList => {
                 if self.win.focus_mode.is_none() {
                     self.win.tabbar.open_list = true;
+                }
+            }
+            // (Its name is typed on the tab: not in focus mode, no tab bar.)
+            Cmd::RenameTab => {
+                if self.win.focus_mode.is_none() {
+                    self.win.tabbar.start_rename = Some(self.win.active_tab);
                 }
             }
             Cmd::TabToNewWindow => {
@@ -708,7 +717,7 @@ impl App {
             return;
         }
         if let Some(f) = focused {
-            if f == self.win.id("editor-find-q") || self.model.panes.keys().any(|id| f == Id::new(("composer", *id)) || f == Id::new(("search", *id))) || self.win.editor.tabs.iter().any(|e| e.diff.as_ref().is_some_and(|d| f == crate::diffview::find_field(d.id) || (d.find.is_some() && f == crate::diffview::view_field(d.id)))) {
+            if f == self.win.id("editor-find-q") || f == self.win.id("tab-rename") || self.model.panes.keys().any(|id| f == Id::new(("composer", *id)) || f == Id::new(("search", *id))) || self.win.editor.tabs.iter().any(|e| e.diff.as_ref().is_some_and(|d| f == crate::diffview::find_field(d.id) || (d.find.is_some() && f == crate::diffview::view_field(d.id)))) {
                 return;
             }
         }
