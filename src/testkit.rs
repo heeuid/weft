@@ -130,6 +130,15 @@ impl Harness {
             })
             .unwrap_or(self.held);
         self.now += 1.0 / 60.0;
+        // As eframe: the copy or cut asked for, given the next frame.
+        let mut events = events;
+        for c in &self.window {
+            match c {
+                egui::ViewportCommand::RequestCopy => events.push(Event::Copy),
+                egui::ViewportCommand::RequestCut => events.push(Event::Cut),
+                _ => {}
+            }
+        }
         let mut input = egui::RawInput { events, modifiers, time: Some(self.now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), ..Default::default() };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.native_scale);
         // The window on the screen (as an OS window is, not at 0,0).

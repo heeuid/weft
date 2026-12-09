@@ -186,9 +186,19 @@ impl App {
         // file's full path, narrowing as it is typed, as VS Code's Quick
         // Open; one outside the folder (not in its list) gone to when there.
         let typed = typed_path(&self.win.side.filter).map(|t| self.full_typed(&host, &root, &t));
-        match &typed {
-            Some(abs) if !under(abs, &root, self.host_windows(&host)) => open_first = self.ui_go_to(ui, &host, abs, open_first),
-            _ => self.win.side.goto = None,
+        // A path, also one in the folder (`works/a/doc.html`), asked of its
+        // host as well: the names are only the folder's first 20000, so one
+        // deep in a big folder (a home folder) was not found.
+        let ask = match &typed {
+            Some(abs) => Some((abs.clone(), !under(abs, &root, self.host_windows(&host)))),
+            None => rel_path(&self.win.side.filter).map(|q| (self.full_typed(&host, &root, &crate::app::join(&root, &q)), false)),
+        };
+        match &ask {
+            Some((abs, outside)) => {
+                open_first = self.ui_go_to(ui, &host, abs, open_first, *outside);
+                open_first = self.ui_typed_folder(ui, &host, abs, open_first);
+            }
+            None => self.win.side.goto = None,
         }
         if !self.win.side.filter.trim().is_empty() {
             self.ui_find_results(ui, &host, &root, open_first, typed.as_deref());
@@ -648,11 +658,11 @@ impl App {
         }
     }
 
-    /// A path typed outside the folder shown (so in none of its names):
-    /// what its host says of it; there, one row, a click on it or Enter
-    /// goes there (a folder) or opens it (a file). Not there (yet, while it
-    /// is typed): nothing, and Enter left to the names found (true).
-    fn ui_go_to(&mut self, ui: &mut Ui, host: &str, full: &str, enter: bool) -> bool {
+    /// A path typed: what its host says of it; there, one row, a click on
+    /// it or Enter goes there (a folder) or opens it (a file). Not there
+    /// (yet, while it is typed): nothing, and Enter left to the names found
+    /// (true). `outside` the folder shown, so in none of its names.
+    fn ui_go_to(&mut self, ui: &mut Ui, host: &str, full: &str, enter: bool, outside: bool) -> bool {
         let path = tidy_path(full);
         if self.win.side.goto.as_ref().is_none_or(|g| g.host != host || g.path != path) {
             self.win.side.goto = Some(GoTo { host: host.to_string(), path: path.clone(), seen: GoToSeen::Asking, go: false });
@@ -667,7 +677,8 @@ impl App {
             }
             GoToSeen::Asking | GoToSeen::Missing => return enter,
         };
-        let word = if dir { "outside this folder \u{00b7} click or Enter: show it" } else { "outside this folder \u{00b7} click or Enter: open it" };
+        let place = if outside { "outside this folder" } else { "this path" };
+        let word = format!("{place} \u{00b7} click or Enter: {}", if dir { "show it" } else { "open it" });
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
         let p = ui.painter();
         if resp.hovered() {
@@ -685,6 +696,68 @@ impl App {
         }
         ui.add_space(2.0);
         false
+    }
+
+    /// The folder of a path typed, read as a shell does: what in it starts
+    /// with the rest typed (`works/a/do`: `doc.html` in works/a), as the
+    /// names are only the folder's first 20000, nearest first (the files
+    /// of a folder deep in a home folder were not among them). A click (or
+    /// Enter) on a folder goes on into it in the filter, on a file opens
+    /// it. Enter taken (false) when it did.
+    fn ui_typed_folder(&mut self, ui: &mut Ui, host: &str, full: &str, enter: bool) -> bool {
+        let (dir, start) = match full.ends_with('/') {
+            true => (full.trim_end_matches('/').to_string(), String::new()),
+            false => (crate::app::parent(full), full.rsplit('/').next().unwrap_or("").to_string()),
+        };
+        let dir = if dir.is_empty() || dir.ends_with(':') { format!("{dir}/") } else { dir };
+        let key = (host.to_string(), dir.clone());
+        if self.model.dir_cache.get(&key).is_none_or(|l| l.at.elapsed() > Duration::from_secs(10)) {
+            self.list_dir(host, &dir);
+        }
+        let Some(listing) = self.model.dir_cache.get(&key) else { return enter };
+        let fold = |s: &str| s.to_lowercase();
+        let want = fold(&start);
+        // (The one typed whole is the row above.)
+        let found: Vec<(String, bool)> = listing.entries.iter().filter(|e| fold(&e.name).starts_with(&want) && e.name != start).map(|e| (e.name.clone(), e.dir)).collect();
+        if found.is_empty() {
+            return enter;
+        }
+        // The filter as typed up to the folder, for going on into one.
+        let typed = self.win.side.filter.trim().to_string();
+        let head = match typed.rfind(['/', '\\']) {
+            Some(i) => typed[..=i].to_string(),
+            None => String::new(),
+        };
+        const MAX: usize = 50;
+        ui.label(RichText::new(format!("in {dir}{}", if found.len() > MAX { format!(" \u{00b7} first {MAX} of {}", found.len()) } else { String::new() })).size(11.0).color(theme::text_faint()));
+        let mut chosen: Option<(String, bool)> = enter.then(|| found[0].clone());
+        for (name, is_dir) in found.iter().take(MAX) {
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+            let p = ui.painter();
+            if resp.hovered() {
+                p.rect_filled(rect, CornerRadius::same(4), theme::bg_hover());
+            }
+            icons::paint(p, egui::Rect::from_min_size(pos2(rect.left() + 4.0, rect.top() + 3.0), vec2(16.0, 16.0)), if *is_dir { Icon::Folder } else { Icon::File }, if *is_dir { theme::ansi(4) } else { theme::text_faint() });
+            let shown = if *is_dir { format!("{name}/") } else { name.clone() };
+            p.with_clip_rect(rect).text(pos2(rect.left() + 24.0, rect.center().y), Align2::LEFT_CENTER, shown, FontId::proportional(13.0), if *is_dir { theme::text() } else { theme::text_dim() });
+            if resp.clicked() {
+                chosen = Some((name.clone(), *is_dir));
+            }
+        }
+        ui.add_space(4.0);
+        match chosen {
+            Some((name, true)) => {
+                self.win.side.filter = format!("{head}{name}/");
+                false
+            }
+            Some((name, false)) => {
+                self.win.side.goto = None;
+                self.win.side.filter.clear();
+                self.open_file(host, &crate::app::join(&dir, &name), 0);
+                false
+            }
+            None => enter,
+        }
     }
 
     /// The filter's matches under the root (instead of the tree while
@@ -870,6 +943,14 @@ fn typed_path(q: &str) -> Option<String> {
     let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\');
     let from = |p: &str| q == p || q.starts_with(&format!("{p}/")) || q.starts_with(&format!("{p}\\"));
     (q.starts_with('/') || from("~") || from(".") || from("..") || drive || q.starts_with("\\\\")).then(|| q.to_string())
+}
+
+/// A path in the folder shown typed as one (`works/a/doc.html`, a folder
+/// and on): not a pattern of the match modes (`*.rs`, `a|b`).
+fn rel_path(q: &str) -> Option<String> {
+    let q = q.trim();
+    let name = |c: char| !"*?[]{}()|^$+".contains(c);
+    (q.contains(['/', '\\']) && !q.starts_with(['/', '\\']) && q.chars().all(name)).then(|| q.to_string())
 }
 
 /// A full path in the folder shown (or it): matched among its names.

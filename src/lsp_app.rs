@@ -298,6 +298,9 @@ pub struct Shown {
     /// size, the theme, the grammars there or not): coloring it every
     /// frame it is drawn took long for a long one.
     laid: Option<(HoverKey, Vec<HoverPart>)>,
+    /// Its own right-click menu open (Copy): it stays, as the pointer
+    /// goes to the menu.
+    menu: bool,
 }
 
 /// A place in a file, for Go back / Go forward: its line and column in
@@ -1441,8 +1444,9 @@ impl App {
             self.win.lsp.shown = None;
         }
         // A menu open (the right click's): the hover out of its way, and
-        // not back till the pointer is on another word (as VS Code).
-        if ui.ctx().is_context_menu_open() {
+        // not back till the pointer is on another word (as VS Code). Not
+        // for its own (opened from its text, for Copy).
+        if ui.ctx().is_context_menu_open() && !self.win.lsp.shown.as_ref().is_some_and(|s| s.menu) {
             self.win.lsp.shown = None;
             if let Some(p) = self.win.lsp.probe.as_mut() {
                 p.dismissed = true;
@@ -1529,7 +1533,7 @@ impl App {
             _ => ui.input(|i| i.pointer.hover_pos()).unwrap_or_default() + vec2(4.0, 18.0),
         };
         let (rect, sized) = self.win.lsp.shown.as_ref().filter(|_| same).map_or((egui::Rect::NOTHING, egui::Vec2::ZERO), |s| (s.rect, s.sized));
-        self.win.lsp.shown = Some(Shown { panel, host, path, word, anchor, moved: false, drawn: pass, problems, hover, rect, left: None, sized, laid: None });
+        self.win.lsp.shown = Some(Shown { panel, host, path, word, anchor, moved: false, drawn: pass, problems, hover, rect, left: None, sized, laid: None, menu: false });
         let id = self.win.id("lsp-hover");
         self.draw_shown(ui, id);
     }
@@ -1556,7 +1560,7 @@ impl App {
             return;
         }
         let on_word = word.is_some_and(|w| w == s.word);
-        let over = self.win.lsp.sizing.is_some() || self.win.lsp.moving || ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| s.rect.expand(6.0).contains(p));
+        let over = s.menu || self.win.lsp.sizing.is_some() || self.win.lsp.moving || ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| s.rect.expand(6.0).contains(p));
         if on_word || over || s.moved {
             s.left = None;
         } else {
@@ -1575,7 +1579,7 @@ impl App {
     /// that scrolls and whose text can be selected and copied, in the
     /// editor's font size. Its right or bottom edge or its corner dragged:
     /// the most it takes, kept (settings); a double click on the corner:
-    /// back to 80 columns by 20 lines. Its top dragged: moved.
+    /// back to `HOVER_SIZE`. Its top dragged: moved.
     fn draw_shown(&mut self, ui: &egui::Ui, id: egui::Id) {
         self.end_sizing(ui);
         let mono = egui::FontId::monospace(self.model.settings.font_size - 1.0);
@@ -1584,7 +1588,7 @@ impl App {
         let margin = popup.total_margin().sum();
         let screen = ui.ctx().screen_rect();
         // In columns and lines (bigger with the font), within the screen.
-        let kept = self.model.settings.hover_size.unwrap_or([80.0, 20.0]);
+        let kept = self.model.settings.hover_size.unwrap_or(HOVER_SIZE);
         let most = (vec2(kept[0], kept[1]) * cell).min(screen.size() - margin);
         let (sizing, moving) = (self.win.lsp.sizing, self.win.lsp.moving);
         let Some(s) = self.win.lsp.shown.as_mut() else { return };
@@ -1605,7 +1609,11 @@ impl App {
         let r = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(s.anchor).constrain(true).show(ui.ctx(), |ui| {
             let frame = popup.show(ui, |ui| {
                 // The sides dragged take the most, not what the text takes.
+                // (Its height as its width: the area would keep it to the
+                // size it had, at first egui's 600 by 400, so a long
+                // hover stayed short, and one after a short one, shorter.)
                 ui.set_max_width(most.x);
+                ui.set_max_height(most.y);
                 // (The area is as big as it was: made bigger.)
                 if follow.x > 0.0 {
                     ui.set_min_width(most.x);
@@ -1616,32 +1624,29 @@ impl App {
                 // Room above the text for its top's grip (not the text's
                 // own drag, which selects).
                 ui.add_space(4.0);
-                egui::ScrollArea::vertical().max_height(most.y).min_scrolled_height(0.0).auto_shrink([follow.x == 0.0, follow.y == 0.0]).show(ui, |ui| {
-                    for (sev, msg) in &s.problems {
-                        ui.add(egui::Label::new(RichText::new(msg).color(severity_color(*sev)).size(mono.size)).selectable(true));
+                let mut menu = false;
+                // Its markdown as read; code blocks colored as in the editor.
+                if let Some(h) = &s.hover {
+                    let key = (h.clone(), mono.size.to_bits(), theme::active(), crate::highlight::ready());
+                    if s.laid.as_ref().is_none_or(|(k, _)| *k != key) {
+                        s.laid = Some((key, hover_parts(h, &crate::highlight::ext_of(&s.path), mono.clone())));
                     }
-                    if let Some(h) = &s.hover {
+                }
+                egui::ScrollArea::vertical().max_height(most.y).min_scrolled_height(0.0).auto_shrink([follow.x == 0.0, follow.y == 0.0]).show(ui, |ui| {
+                    let all = || s.problems.iter().map(|p| p.1.clone()).chain(s.laid.as_ref().map(|(_, p)| hover_plain(p))).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+                    for (n, (sev, msg)) in s.problems.iter().enumerate() {
+                        let job = egui::text::LayoutJob::simple(msg.clone(), egui::FontId::proportional(mono.size), severity_color(*sev), f32::INFINITY);
+                        menu |= hover_text(ui, id.with(("problem", n)), &job, &all);
+                    }
+                    if s.hover.is_some() {
                         if !s.problems.is_empty() {
                             ui.separator();
                         }
-                        // Its markdown as read; code blocks colored as in the editor.
-                        let key = (h.clone(), mono.size.to_bits(), theme::active(), crate::highlight::ready());
-                        if s.laid.as_ref().is_none_or(|(k, _)| *k != key) {
-                            s.laid = Some((key, hover_parts(h, &crate::highlight::ext_of(&s.path), mono.clone())));
-                        }
-                        // (Its parts are each selected on their own: a right
-                        // click copies all of it, as shown.)
                         let parts = s.laid.as_ref().map_or(&[][..], |(_, p)| p);
-                        let all = || s.problems.iter().map(|p| p.1.clone()).chain(std::iter::once(hover_plain(parts))).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
-                        for part in parts {
+                        for (n, part) in parts.iter().enumerate() {
                             match part {
                                 HoverPart::Text(job) => {
-                                    ui.add(egui::Label::new(job.clone()).selectable(true)).context_menu(|ui| {
-                                        if ui.button("Copy all").clicked() {
-                                            ui.ctx().copy_text(all());
-                                            ui.close_menu();
-                                        }
-                                    });
+                                    menu |= hover_text(ui, id.with(("part", n)), job, &all);
                                 }
                                 HoverPart::Rule => {
                                     ui.separator();
@@ -1650,6 +1655,7 @@ impl App {
                         }
                     }
                 });
+                s.menu = menu;
             });
             // Its top, above the text (as a title bar, without a title):
             // dragged, it moves; a short bar drawn there shows it.
@@ -1747,6 +1753,34 @@ impl App {
 
 use crate::theme;
 use egui::{vec2, RichText, TextEdit};
+
+/// A part of a hover (a problem, a paragraph of what the server said),
+/// as text that can be selected but not typed in: a text field's, for
+/// its menu's Copy of what is dragged over (a label's selection is gone
+/// with the right button's press), and Copy all, all of it as shown. As
+/// wide as its text, as a label is. Its menu open: true.
+fn hover_text(ui: &mut egui::Ui, id: egui::Id, job: &egui::text::LayoutJob, all: &dyn Fn() -> String) -> bool {
+    let lay = |ui: &egui::Ui, wrap: f32| {
+        let mut j = job.clone();
+        j.wrap.max_width = wrap;
+        ui.fonts(|f| f.layout_job(j))
+    };
+    let wide = lay(ui, ui.available_width()).size().x.ceil() + 1.0;
+    let mut text: &str = job.text.as_str();
+    let mut layouter = |ui: &egui::Ui, _: &str, wrap: f32| lay(ui, wrap);
+    let out = TextEdit::multiline(&mut text).id(id).frame(false).margin(egui::Margin::ZERO).desired_rows(1).desired_width(wide).layouter(&mut layouter).show(ui);
+    crate::widgets::keep_selection(ui, &out, false);
+    out.response.context_menu(|ui| {
+            ui.set_min_width(180.0);
+            crate::widgets::edit_items(ui, &out, false, false);
+            ui.separator();
+            if ui.button("Copy all").clicked() {
+                ui.ctx().copy_text(all());
+                ui.close_menu();
+            }
+        });
+    out.response.context_menu_opened()
+}
 
 fn severity_color(s: Severity) -> egui::Color32 {
     match s {
@@ -2195,6 +2229,11 @@ pub struct LspStatus {
     pub warnings: usize,
     pub diags: Arc<Vec<DiagMark>>,
 }
+
+/// The most a hover takes until it is made another size, in columns and
+/// lines of the editor's font: a library's documentation read without
+/// first making the box bigger (80 by 20 was small on a big screen).
+pub const HOVER_SIZE: [f32; 2] = [120.0, 36.0];
 
 /// What a hover was laid out for: its text, the font's size, the theme,
 /// the grammars there or not.

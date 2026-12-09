@@ -241,6 +241,7 @@ pub(in crate::ui_panels) fn markdown_body(ui: &mut Ui, f: &mut crate::app::Docum
             .lock_focus(true)
             .layouter(&mut layouter)
             .show(ui);
+        crate::widgets::keep_selection(ui, &out, true);
         crate::widgets::select_word_on_double_click(ui, &out, &f.text, before);
         crate::widgets::field_menu(&out, !readonly, false);
         changed = out.response.changed();
@@ -1340,6 +1341,7 @@ impl App {
                     .lock_focus(true)
                     .layouter(&mut layouter)
                     .show(ui);
+                crate::widgets::keep_selection(ui, &out, true);
                 crate::widgets::select_word_on_double_click(ui, &out, &f.text, before);
                 if let Some(d) = &lsp_diags {
                     crate::lsp_app::underline(ui, &out.galley, out.galley_pos, &font, d);

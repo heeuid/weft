@@ -890,6 +890,46 @@ fn a_path_typed_in_files_is_gone_to() {
     assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path.ends_with("seen.txt"))), "opened");
     h.app.win.side.filter = "~".into();
     assert!(h.wait_for(20.0, |h| h.shows("click or Enter: show it")), "~: the home folder");
+    // In the folder, deeper than its names go (they are its first 20000,
+    // a home folder has more): the path typed is asked of the host too.
+    let r = root.display().to_string().replace('\\', "/");
+    h.app.set_root("local", &r);
+    let shown = (h.app.model.settings.show_hidden, h.app.model.settings.show_ignored);
+    let none = crate::app::FindIndex { entries: Vec::new(), full: Vec::new(), truncated: true, unread: Vec::new(), unread_n: 0, at: std::time::Instant::now(), generation: 99, shown };
+    h.app.model.find_index.insert(("local".into(), r.clone()), none);
+    h.app.win.side.filter = "sub/nope.txt".into();
+    h.frames(5);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    h.frames(5);
+    assert!(!h.shows("this path"), "not there: nothing said");
+    h.app.win.side.filter = "sub/inner.txt".into();
+    assert!(h.wait_for(20.0, |h| h.shows("this path \u{00b7} click or Enter: open it")), "there, though not among the names");
+    assert!(h.app.model.find_index[&("local".to_string(), r.clone())].entries.is_empty(), "(not found among them)");
+    h.click_text("open it");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path.ends_with("inner.txt"))), "opened");
+    // Typed on, as in a shell: its folder read, what in it starts so.
+    let fresh = |h: &mut Harness| {
+        let none = crate::app::FindIndex { entries: Vec::new(), full: Vec::new(), truncated: true, unread: Vec::new(), unread_n: 0, at: std::time::Instant::now(), generation: 99, shown };
+        h.app.model.find_index.insert(("local".into(), r.clone()), none);
+    };
+    fresh(&mut h);
+    h.app.win.side.filter = "sub/in".into();
+    assert!(h.wait_for(20.0, |h| h.shows("inner.txt") && h.shows("in ")), "the folder typed, read: what starts so");
+    fresh(&mut h);
+    h.app.win.side.filter = "./s".into();
+    assert!(h.wait_for(20.0, |h| h.shows("sub/") && h.shows("seen.txt")), "./s: both");
+    h.click_text("sub/");
+    assert_eq!(h.app.win.side.filter, "./sub/", "a folder: gone on into in the filter");
+    assert!(h.wait_for(20.0, |h| h.shows("inner.txt")), "what is in it");
+    h.app.win.editor.tabs.clear();
+    h.frames(2);
+    h.click_text("inner.txt");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path.ends_with("inner.txt"))), "a file: opened");
+    assert!(h.app.win.side.filter.is_empty());
+    // A pattern is no path: matched among the names as ever.
+    h.app.win.side.filter = "sub/*.txt".into();
+    h.frames(5);
+    assert!(h.app.win.side.goto.is_none(), "not asked of the host");
 }
 
 /// A new memo takes typing at once, and its Save button writes it.
@@ -7833,6 +7873,99 @@ fn a_local_port_in_use_is_named_and_asked_for() {
     h.click(h.at("Open"));
     h.frames(2);
     assert!(h.app.win.serial_dialog.is_none() && h.app.win.tabs.len() == tabs + 1, "opened when pressed again");
+}
+
+/// Text dragged over, then a right click on it: the menu's Copy copies
+/// it, in a text field and in the editor (egui took the right button's
+/// press for a new selection, so Copy was greyed out); in the editor a
+/// right click outside the selection puts the cursor there, as VS Code.
+#[test]
+fn a_selection_is_copied_from_the_right_click_menu() {
+    use egui::TextEdit;
+    let mut h = Harness::new(json!({"sidebar": true, "follow_cwd": false}));
+    files_on(&mut h, &["seen.txt"]);
+    // A text field (the Files filter).
+    h.app.win.side.filter = "hello world".into();
+    h.frames(3);
+    let t = h.find("hello world").unwrap();
+    h.drag(egui::pos2(t.min.x + 1.0, t.center().y), egui::pos2(t.center().x, t.center().y));
+    h.copied = None;
+    h.right_click(egui::pos2(t.min.x + t.width() * 0.2, t.center().y));
+    h.click_text("Copy");
+    h.frames(2);
+    let got = h.copied.clone().unwrap_or_default();
+    assert!(got.len() >= 4 && "hello world".starts_with(&got) && got.len() < 11, "what was dragged over: {got:?}");
+    // The editor.
+    let file = h.dir.join("copy.txt");
+    std::fs::write(&file, "alpha beta gamma\n").unwrap();
+    h.app.open_file("local", &file.display().to_string().replace('\\', "/"), 1);
+    assert!(h.wait_for(20.0, |h| h.shows("alpha beta gamma")), "opened");
+    let idx = h.app.win.editor.tabs.len() - 1;
+    let edit_id = h.app.editor_id(idx);
+    let range = |h: &Harness| TextEdit::load_state(&h.ctx, edit_id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index)));
+    let line = h.find("alpha beta gamma").unwrap();
+    let cw = line.width() / 16.0;
+    // (The block is the line and the empty one after it.)
+    let at = |k: f32| egui::pos2(line.min.x + k * cw, line.min.y + line.height() * 0.25);
+    h.drag(at(6.0), at(10.0));
+    assert_eq!(range(&h), Some((6, 10)), "\"beta\" dragged over");
+    h.copied = None;
+    h.right_click(at(8.5));
+    assert_eq!(range(&h), Some((6, 10)), "kept by a right click in it");
+    h.click_text("Copy");
+    h.frames(2);
+    assert_eq!(h.copied.as_deref(), Some("beta"));
+    h.right_click(at(1.5));
+    h.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(range(&h).is_some_and(|(a, b)| a == b && a <= 2), "a right click outside it: the cursor there ({:?})", range(&h));
+}
+
+/// A hover with much to say (a library's documentation): shown as big as
+/// it may be from the first (120 columns by 36 lines of the editor's font,
+/// within the window; it was 80 by 20, small on a big screen), not a box
+/// to be made bigger by hand.
+#[test]
+fn a_long_hover_is_shown_big_enough() {
+    let dir = std::env::temp_dir().join(format!("weft-lsp-long-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pyproject.toml"), "").unwrap();
+    let fake = dir.join("fake.py");
+    std::fs::write(&fake, weft_core::lsp::FAKE_SERVER).unwrap();
+    let file = dir.join("m.py");
+    std::fs::write(&file, "x = long\n").unwrap();
+    let py = weft_core::lsp::find_program(crate::testkit::py()).unwrap().display().to_string();
+    let mut h = Harness::new(json!({"lsp": {"langs": {"python": {"command": py, "args": [fake.display().to_string()]}}}}));
+    let path = file.display().to_string().replace('\\', "/");
+    h.app.open_file("local", &path, 1);
+    assert!(h.wait_for(60.0, |h| h.shows("fake-lsp 1.0")), "the server up");
+    let word = h.find("x = long").unwrap();
+    // (The block is the line and the empty one after it.)
+    let on = egui::pos2(word.min.x + word.width() * 6.5 / 8.0, word.min.y + word.height() * 0.25);
+    h.hover(on);
+    assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.is_positive())), "hover shown");
+    h.frames(3);
+    let rect = h.app.win.lsp.shown.as_ref().unwrap().rect;
+    let mono = egui::FontId::monospace(h.app.model.settings.font_size - 1.0);
+    let cell = h.app.model.ctx.fonts(|f| egui::vec2(f.glyph_width(&mono, 'x'), f.row_height(&mono)));
+    // (A screen of a big monitor's size: room for all of it.)
+    let screen = h.app.model.ctx.screen_rect();
+    let want = (egui::vec2(120.0, 36.0) * cell).min(screen.size() * 0.9);
+    assert!(rect.width() >= want.x * 0.95 && rect.height() >= want.y * 0.95, "as big as it may be: {:?} for {want:?}", rect.size());
+    // Some of it dragged over, a right click on it: Copy copies that.
+    let t = h.find("This function does").unwrap();
+    let y = t.min.y + cell.y * 0.5;
+    h.drag(egui::pos2(t.min.x + 1.0, y), egui::pos2(t.min.x + 80.0, y));
+    h.copied = None;
+    h.right_click(egui::pos2(t.min.x + 30.0, y));
+    assert!(h.shows("Copy all"), "its menu");
+    // (The menu's, not the toolbar's.)
+    let copy = h.texts.iter().find(|(s, r)| s == "Copy" && r.min.y > t.min.y).map(|(_, r)| r.center()).expect("Copy in the menu");
+    h.click(copy);
+    h.frames(2);
+    let got = h.copied.clone().unwrap_or_default();
+    assert!(got.starts_with("This fu") && got.len() < 20, "what was dragged over: {got:?}");
+    assert!(h.app.win.lsp.shown.is_some(), "still shown");
 }
 
 /// The editor with a language server (a stand-in in Python, given as the

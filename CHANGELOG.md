@@ -5,6 +5,28 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## Unreleased
+
+Fixed
+- **A path typed in Files is found however deep it is, as in a shell.**
+  Typed as `works/A/B/C/doc.html` (or as a full path) in a big folder, a
+  home folder say, it was "0 matches" when the file was not among the
+  folder's first 20000 names. The folder typed is now read as it is
+  typed: `works/A/B/C/d` lists what in C starts with "d" (a click on a
+  folder goes on into it, on a file opens it; Enter takes the first),
+  and the whole path typed, there, is the first row.
+- **A language server's hover opens big enough to read.** A long one (a
+  library's documentation) was cut to 400 pixels high, and after a short
+  one, to that one's size, until made bigger by hand. It now opens up to
+  120 columns by 36 lines of the editor's font (it was 80 by 20), within
+  the window, and a size dragged is kept as before.
+- **Copy in a right click's menu copies what was dragged over** in text
+  fields, the editor and a language server's hover. The right button's
+  press undid the selection first, so Copy was greyed out (a hover's
+  menu, Copy all, went away with the hover as it opened). In the editor
+  a right click outside the selection puts the cursor there, as in VS
+  Code; a hover's menu has Copy and Copy all, its problems too.
+
 ## 0.18.3
 
 Changed

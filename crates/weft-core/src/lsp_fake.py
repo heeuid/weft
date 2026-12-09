@@ -96,7 +96,12 @@ while True:
         docs.pop(params["textDocument"]["uri"], None)
     elif method == "textDocument/hover":
         w = word_at(params["textDocument"]["uri"], params["position"])
-        write({"jsonrpc": "2.0", "id": mid, "result": {"contents": {"kind": "markdown", "value": "word `%s`" % w}} if w else None})
+        said = "word `%s`" % w
+        if w == "long":
+            # As a library's documentation: paragraphs of long lines, code.
+            para = "This function does a great many things, each of them described here at some length so that the text runs well past one line of the box. "
+            said = "\n\n".join([para * 3] * 16 + ["```python\nlong(a, b, c)\n```"])
+        write({"jsonrpc": "2.0", "id": mid, "result": {"contents": {"kind": "markdown", "value": said}} if w else None})
     elif method in ("textDocument/definition", "textDocument/references"):
         uri = params["textDocument"]["uri"]
         w = word_at(uri, params["position"])

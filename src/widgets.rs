@@ -13,6 +13,7 @@ use std::cmp::Ordering;
 /// Copy, Paste, Select all), as every OS's: egui's own has none.
 pub fn field(ui: &mut Ui, edit: egui::TextEdit<'_>) -> egui::Response {
     let out = edit.show(ui);
+    keep_selection(ui, &out, false);
     field_menu(&out, true, false);
     out.response
 }
@@ -126,6 +127,34 @@ pub fn secret_field(ui: &mut Ui, edit: egui::TextEdit<'_>) -> egui::Response {
     let out = edit.show(ui);
     field_menu(&out, true, true);
     out.response
+}
+
+/// A text field's selection kept through a right click on it, for its
+/// menu's Copy: egui takes a press of any button for the start of a new
+/// selection, so what was dragged over was gone before the menu came.
+/// In an editor (`within`) only a click in the selection keeps it (one
+/// elsewhere puts the cursor there, as in VS Code); in a field, any.
+/// Called right after the field is shown.
+pub fn keep_selection(ui: &Ui, out: &egui::text_edit::TextEditOutput, within: bool) {
+    use egui::text::CCursorRange;
+    let (ctx, id) = (ui.ctx(), out.response.id);
+    let key = id.with("weft-kept-selection");
+    let mut state = egui::TextEdit::load_state(ctx, id);
+    let mut now = state.as_ref().and_then(|s| s.cursor.char_range());
+    let was: Option<CCursorRange> = ctx.data(|d| d.get_temp(key));
+    let pressed = ui.input(|i| i.pointer.secondary_pressed()) && out.response.contains_pointer();
+    if let (true, Some(was), Some(cur), Some(st)) = (pressed, was, now, state.as_mut()) {
+        let (a, b) = (was.primary.index.min(was.secondary.index), was.primary.index.max(was.secondary.index));
+        if a != b && cur.primary == cur.secondary && (!within || (a..=b).contains(&cur.primary.index)) {
+            st.cursor.set_char_range(Some(was));
+            st.clone().store(ctx, id);
+            now = Some(was);
+        }
+    }
+    ctx.data_mut(|d| match now {
+        Some(r) => d.insert_temp(key, r),
+        None => d.remove::<CCursorRange>(key),
+    });
 }
 
 /// The right-click menu of a text field (`editable`: can be typed in).
