@@ -5,6 +5,19 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## Unreleased
+
+Fixed
+- **A path typed in Files goes on into folders named with ( ) [ ] + and
+  the like** (`Program Files (x86)/`, `C++/`). Such a name was taken for
+  a pattern in every mode, so nothing under that folder was listed. Now
+  only the mode's own characters are a pattern: regex's `( ) [ ] { } + $
+  ^ |`, glob's `[ ] { }` (and `*` and `?`, which no Windows name has, in
+  every mode). Escaped with `\` as the mode does (`Program Files \(x86\)/`,
+  `main\.rs` in regex, `\[2024\]/` in glob) one is the character itself,
+  and a folder clicked there goes in escaped so; in glob and regex a
+  folder is `/`, as `\` escapes there.
+
 ## 0.18.4
 
 Fixed

@@ -926,6 +926,27 @@ fn a_path_typed_in_files_is_gone_to() {
     h.click_text("inner.txt");
     assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path.ends_with("inner.txt"))), "a file: opened");
     assert!(h.app.win.side.filter.is_empty());
+    // A folder named with ( ) + (no pattern in text or fuzzy): its files
+    // listed too (none were).
+    std::fs::create_dir_all(root.join("p (x)+")).unwrap();
+    std::fs::write(root.join("p (x)+").join("deep.txt"), "x").unwrap();
+    for (mode, q) in [(MatchMode::Fuzzy, "p (x)+/d"), (MatchMode::Text, "p (x)+/d"), (MatchMode::Glob, "p (x)+/d"), (MatchMode::Regex, "p \\(x\\)\\+/d")] {
+        h.app.model.settings.find_mode = mode;
+        fresh(&mut h);
+        h.app.win.side.filter = q.into();
+        assert!(h.wait_for(20.0, |h| h.shows("deep.txt")), "{mode:?}: in p (x)+ as {q}");
+    }
+    // Gone on into from there: the folder's name escaped as typed.
+    std::fs::create_dir_all(root.join("p (x)+").join("q (y)")).unwrap();
+    std::fs::write(root.join("p (x)+").join("q (y)").join("z.txt"), "x").unwrap();
+    fresh(&mut h);
+    h.app.win.side.filter = "p \\(x\\)\\+/q".into();
+    assert!(h.wait_for(20.0, |h| h.shows("q (y)/")), "the folder listed");
+    h.click_text("q (y)/");
+    assert_eq!(h.app.win.side.filter, "p \\(x\\)\\+/q \\(y\\)/");
+    assert!(h.wait_for(20.0, |h| h.shows("z.txt")), "what is in it");
+    h.app.model.settings.find_mode = MatchMode::Fuzzy;
+    h.app.win.side.filter.clear();
     // A pattern is no path: matched among the names as ever.
     h.app.win.side.filter = "sub/*.txt".into();
     h.frames(5);

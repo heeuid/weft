@@ -191,7 +191,7 @@ impl App {
         // deep in a big folder (a home folder) was not found.
         let ask = match &typed {
             Some(abs) => Some((abs.clone(), !under(abs, &root, self.host_windows(&host)))),
-            None => rel_path(&self.win.side.filter).map(|q| (self.full_typed(&host, &root, &crate::app::join(&root, &q)), false)),
+            None => rel_path(&self.win.side.filter, self.model.settings.find_mode).map(|q| (self.full_typed(&host, &root, &crate::app::join(&root, &q)), false)),
         };
         match &ask {
             Some((abs, outside)) => {
@@ -724,10 +724,8 @@ impl App {
         }
         // The filter as typed up to the folder, for going on into one.
         let typed = self.win.side.filter.trim().to_string();
-        let head = match typed.rfind(['/', '\\']) {
-            Some(i) => typed[..=i].to_string(),
-            None => String::new(),
-        };
+        let mode = self.model.settings.find_mode;
+        let head = typed_head(&typed, mode).to_string();
         const MAX: usize = 50;
         ui.label(RichText::new(format!("in {dir}{}", if found.len() > MAX { format!(" \u{00b7} first {MAX} of {}", found.len()) } else { String::new() })).size(11.0).color(theme::text_faint()));
         let mut chosen: Option<(String, bool)> = enter.then(|| found[0].clone());
@@ -747,7 +745,7 @@ impl App {
         ui.add_space(4.0);
         match chosen {
             Some((name, true)) => {
-                self.win.side.filter = format!("{head}{name}/");
+                self.win.side.filter = format!("{head}{}/", typed_name(&name, mode, typed_path(&typed).is_some()));
                 false
             }
             Some((name, false)) => {
@@ -945,12 +943,75 @@ fn typed_path(q: &str) -> Option<String> {
     (q.starts_with('/') || from("~") || from(".") || from("..") || drive || q.starts_with("\\\\")).then(|| q.to_string())
 }
 
+/// What is a pattern's in a match mode, not a name's: glob's (no ( ) +),
+/// regex's; text and fuzzy have none but * and ?, in no Windows name (a
+/// wildcard typed anyway).
+fn pattern_chars(mode: MatchMode) -> &'static str {
+    match mode {
+        MatchMode::Glob => "*?[]{}",
+        MatchMode::Regex => "*?[]{}()|^$+",
+        MatchMode::Text | MatchMode::Fuzzy => "*?",
+    }
+}
+
+/// Whether a \ escapes the character after it, as glob's and regex's do
+/// (text and fuzzy have no escape: a \ is a Windows path's there).
+fn escapes(mode: MatchMode) -> bool {
+    matches!(mode, MatchMode::Glob | MatchMode::Regex)
+}
+
 /// A path in the folder shown typed as one (`works/a/doc.html`, a folder
-/// and on): not a pattern of the match modes (`*.rs`, `a|b`).
-fn rel_path(q: &str) -> Option<String> {
-    let q = q.trim();
-    let name = |c: char| !"*?[]{}()|^$+".contains(c);
-    (q.contains(['/', '\\']) && !q.starts_with(['/', '\\']) && q.chars().all(name)).then(|| q.to_string())
+/// and on): not a pattern of the match mode (glob's `*.rs`, regex's
+/// `a|b`), so `Program Files (x86)/`, `C++/` are paths but in regex. One
+/// escaped as the mode does (`Program Files \(x86\)/` in regex, `\[1\]` in
+/// glob) is the character itself; regex's `\d`, `\b` are a pattern's.
+fn rel_path(q: &str, mode: MatchMode) -> Option<String> {
+    let special = pattern_chars(mode);
+    let mut path = String::new();
+    let mut cs = q.trim().chars();
+    while let Some(c) = cs.next() {
+        match c {
+            '\\' if escapes(mode) => match cs.next() {
+                Some(n) if mode == MatchMode::Glob || !n.is_alphanumeric() => path.push(n),
+                _ => return None,
+            },
+            c if special.contains(c) => return None,
+            c => path.push(c),
+        }
+    }
+    (path.contains(['/', '\\']) && !path.starts_with(['/', '\\'])).then_some(path)
+}
+
+/// The filter as typed up to its last folder (an escaping \ is none), to
+/// go on into one from.
+fn typed_head(q: &str, mode: MatchMode) -> &str {
+    let esc = escapes(mode) && typed_path(q).is_none();
+    let (mut end, mut cs) = (0, q.char_indices());
+    while let Some((i, c)) = cs.next() {
+        match c {
+            '\\' if esc => {
+                cs.next();
+            }
+            '/' | '\\' => end = i + 1,
+            _ => {}
+        }
+    }
+    &q[..end]
+}
+
+/// A name put in the filter as a path's: escaped where the mode takes it
+/// for a pattern (a full path typed is no pattern).
+fn typed_name(name: &str, mode: MatchMode, full: bool) -> String {
+    match escapes(mode) && !full {
+        true => name.chars().fold(String::new(), |mut s, c| {
+            if c == '\\' || pattern_chars(mode).contains(c) {
+                s.push('\\');
+            }
+            s.push(c);
+            s
+        }),
+        false => name.to_string(),
+    }
 }
 
 /// A full path in the folder shown (or it): matched among its names.
@@ -1009,5 +1070,28 @@ mod tests {
         for q in ["main", "src/main", ".git", "..x", "~x", "C:x"] {
             assert!(typed_path(q).is_none(), "{q}");
         }
+        // A path in the folder: what is no pattern in the mode.
+        for q in ["works/A/B", "Program Files (x86)/x", "C++/src/", "[2024]/a", "a$/b^"] {
+            assert!(rel_path(q, MatchMode::Text).is_some() && rel_path(q, MatchMode::Fuzzy).is_some(), "{q}");
+        }
+        assert!(rel_path("Program Files (x86)/x", MatchMode::Glob).is_some() && rel_path("C++/src", MatchMode::Glob).is_some());
+        assert!(rel_path("src/*.rs", MatchMode::Glob).is_none() && rel_path("[2024]/a", MatchMode::Glob).is_none());
+        assert!(rel_path("a|b/c", MatchMode::Regex).is_none() && rel_path("C++/src", MatchMode::Regex).is_none());
+        // Escaped as the mode does: the character itself; regex's \d a pattern.
+        assert_eq!(rel_path("Program Files \\(x86\\)/x", MatchMode::Regex).as_deref(), Some("Program Files (x86)/x"));
+        assert_eq!(rel_path("C\\+\\+/src/main\\.rs", MatchMode::Regex).as_deref(), Some("C++/src/main.rs"));
+        assert_eq!(rel_path("\\[2024\\]/a", MatchMode::Glob).as_deref(), Some("[2024]/a"));
+        assert!(rel_path("works\\d+/x", MatchMode::Regex).is_none() && rel_path("a/b\\", MatchMode::Regex).is_none());
+        // A \ in text and fuzzy: a Windows path's.
+        assert_eq!(rel_path("works\\A\\B", MatchMode::Fuzzy).as_deref(), Some("works\\A\\B"));
+        // Going on into a folder: after the last folder typed, the name escaped.
+        assert_eq!(typed_head("p \\(x\\)/a\\(", MatchMode::Regex), "p \\(x\\)/");
+        assert_eq!(typed_head("works\\A\\b", MatchMode::Fuzzy), "works\\A\\");
+        assert_eq!(typed_head("C:\\x\\y", MatchMode::Regex), "C:\\x\\");
+        assert_eq!(typed_name("q (y)+", MatchMode::Regex, false), "q \\(y\\)\\+");
+        assert_eq!(typed_name("[1] (y)", MatchMode::Glob, false), "\\[1\\] (y)");
+        assert_eq!(typed_name("q (y)", MatchMode::Regex, true), "q (y)");
+        assert_eq!(typed_name("q (y)", MatchMode::Fuzzy, false), "q (y)");
+        assert!(rel_path("sub/*.txt", MatchMode::Fuzzy).is_none() && rel_path("main", MatchMode::Text).is_none() && rel_path("/abs", MatchMode::Text).is_none());
     }
 }
