@@ -8,22 +8,22 @@ use super::*;
 /// Returns whether the text changed.
 #[allow(clippy::too_many_arguments)]
 /// History search: indices into `all`, newest first. The command is matched
-/// whole with the filter's mode; with `in_output`, output is searched for the
-/// text as typed (any case), or with the regex in regex mode.
+/// whole with the filter's mode; with `in_output`, its output too, line by
+/// line with the same matcher (as the editor, the Search tab, a log).
 pub(in crate::ui_panels) fn history_matches(all: &[crate::records::Record], q: &str, mode: MatchMode, in_output: bool, host: Option<&str>) -> Result<Vec<usize>, String> {
     let host_ok = |r: &crate::records::Record| host.map(|h| r.host == h).unwrap_or(true);
-    if q.is_empty() {
+    if find::blank(mode, q) {
         return Ok((0..all.len()).rev().filter(|&i| host_ok(&all[i])).collect());
     }
     let m = find::Matcher::for_lines(mode, q)?;
-    // The output: the text as typed, or the regex (a glob or fuzzy over a
-    // whole output means nothing).
-    let out = if in_output { Some(find::Matcher::for_lines(if mode == MatchMode::Regex { MatchMode::Regex } else { MatchMode::Text }, q)?) } else { None };
     Ok((0..all.len())
         .rev()
         .filter(|&i| {
             let r = &all[i];
-            host_ok(r) && (m.matches(&r.cmd).is_some() || out.as_ref().is_some_and(|o| o.matches(&r.out).is_some()))
+            // (Each line as the Search tab's: ^$ an empty one, none across
+            // lines; done at the first.)
+            // (A \r asked for, \r$: the lines with theirs.)
+            host_ok(r) && (m.matches(&r.cmd).is_some() || (in_output && r.out.split_terminator('\n').any(|l| m.matches(if m.asks_cr() { l } else { l.strip_suffix('\r').unwrap_or(l) }).is_some())))
         })
         .collect())
 }
@@ -202,10 +202,22 @@ mod tests {
         // Glob over the whole command, slashes and all.
         assert_eq!(find("ls /var/*", MatchMode::Glob, false, None), [2]);
         assert_eq!(find("^cargo .*release$", MatchMode::Regex, false, None), [1]);
-        // Output: only when asked, as typed in any case, or by regex.
+        // Output: only when asked, line by line in the mode (a glob was
+        // taken as text there).
         assert!(find("E0425", MatchMode::Fuzzy, false, None).is_empty());
         assert_eq!(find("e0425", MatchMode::Fuzzy, true, None), [1]);
+        assert_eq!(find("e0425", MatchMode::Text, true, None), [1]);
         assert_eq!(find(r"E\d{4}", MatchMode::Regex, true, None), [1]);
+        assert_eq!(find("*E0425*found", MatchMode::Glob, true, None), [1]);
+        assert!(find("*E0425*syslog", MatchMode::Glob, true, None).is_empty());
+        // Not across lines; ^$ an empty one.
+        assert!(find(r"main\s+error", MatchMode::Regex, true, None).is_empty());
+        let blank = [rec("local", "x", "a\n\nb"), rec("local", "y", "a\n"), rec("local", "z", "")];
+        assert_eq!(history_matches(&blank, "^$", MatchMode::Regex, true, None).unwrap(), [0], "no line after the last \\n");
+        let crlf = [rec("local", "x", "a\r\nb\n"), rec("local", "y", "c\n")];
+        assert_eq!(history_matches(&crlf, r"\r$", MatchMode::Regex, true, None).unwrap(), [0], "a \\r asked for");
+        // Spaces alone in fuzzy: nothing typed.
+        assert_eq!(find("  ", MatchMode::Fuzzy, false, None), [2, 1, 0]);
         assert!(history_matches(&all, "(", MatchMode::Regex, false, None).is_err());
     }
 }

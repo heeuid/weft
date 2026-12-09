@@ -412,6 +412,37 @@ assert agent._ere_lacks(r"[\d]", True) == r"\ in brackets" and agent._ere_lacks(
 for p in (r"foo\b{{end}}", r"x\B{{2}}", r"[\]]", r"[\-a]", "[[a-z]]", "[a-z&&[^aeiou]]", "[a--b]", "[a~~b]"):
     assert agent._ere_lacks(p, True), p
 assert agent._ere_lacks("[]a]x[^]b][[:alpha:]-]", True) == ""
+# Rust's regex, where Python's re searches: read as Rust reads it, or
+# wider (weft matches each line again). Each line was not found.
+import re, os, tempfile
+for p, line in ((r"\<main\>", "int main(void)"), (r"\bmain\b{{end}}", "main("), ("[a-z&&[^m]]", "k"), ("[[a-z]x]", "a"),
+                ("(?<n>ab)c", "abc"), (r"\x{{41}}B", "AB"), (r"\p{{L}}\d", "é1"), ("a(?i)B", "ab"), (r"end\z", "the end"),
+                ("a(?x) b c # c", "abc"), ("(a(?x) b) c", "ab c"), ("[[:^alpha:]]", "1"), ("[:alpha:]", "h"), ("a**b", "aab"), ("a*+a", "aa"), ("x{{2}}*y", "y"),
+                ("(?x)a(?-x) b", "a b"), ("a(?x:(?-x) b)", "a b"), ("(?x) foo # [note\n bar", "foobar"), ("(?x) a {{ 2 }}", "aa"),
+                ("[a[:b]c:]", "b"), ("(?P<a.b>x)", "x"), (r"caf\w\b", "cafe\u0301"), (r"[\w]+$", "e\u0301"),
+                (r"\bm\b", "10 m\u00b2"), (r"m\>", "m\u00b2"), (r"\W", "\u00bd"), (r"[^\w]", "\u00b2"), (r"[\W]", "\u00b2"), (r"a\Sb", "a\x1cb"),
+                (r"[^\s]", "\x1c"), ("a{{ 2 }}", "aa"), ("(?x)[ a - c ]", "b"), ("(?x)[ ^a ]", "b"), (r"(?x)\p {{L}}", "b"), (r"(?x)\x {{41}}", "A"), ("[a||b]", "b"),
+                (r"\b?a", "a"), (r"\b*a", "a"), (r"^\b*a", "a"), (r"a|\b+", "x"), (r"(\b+)", "x"), (r"\<+a", "a"), (r"a+\b??", "a"),
+                (r"a+?\b+", "a"), (r"(?x)a+ \b ?? a", "aa"), (r"a+\B+a", "aa"), (r"x+\b+", "x"), (r"\b{{start-half}}+a", "a")):
+    assert re.search(agent._rust_re(p), line), (p, agent._rust_re(p))
+assert re.fullmatch(agent._rust_re("[[:alpha:]]x"), "qx")
+assert not re.search(agent._rust_re("[:alpha:]"), "b"), "Rust's [:alpha:] alone: those letters"
+assert not re.search(agent._rust_re("(a(?x) b) c"), "abc"), "(?x) to its group's end"
+assert not re.search(agent._rust_re("(?x)a(?-x) b"), "ab"), "(?-x) ends it"
+assert agent._rust_re("a+?b") == "a+?b" and agent._rust_re("a{{2,3}}") == "a{{2,3}}"
+# A \r asked for as find.rs's asks_cr sees it.
+assert agent._asks_cr(r"\r$") and agent._asks_cr(r"\x0de") and agent._asks_cr(r"\u{{d}}") and agent._asks_cr("a\r")
+assert not agent._asks_cr(r"\\r") and not agent._asks_cr(r"\x0e") and not agent._asks_cr("ab")
+# Lines as rg's: parted at \n alone (a form feed parted them: line 3 was
+# said for line 2), the \r of a CRLF line kept only where asked for.
+t = tempfile.mkdtemp()
+with open(os.path.join(t, "f.txt"), "wb") as f:
+    f.write(b"a\x0cb\r\nneedle\r\nlast")
+assert [h[1:] for h in agent._grep_python(t, "needle", False, False, 50)] == [[2, "needle"]]
+assert [h[1:] for h in agent._grep_python(t, "needle$", False, False, 50)] == [[2, "needle"]]
+assert [h[1:] for h in agent._grep_python(t, "needle\\r$", False, False, 50, cr=True)] == [[2, "needle\r"]]
+assert [h[1:] for h in agent._grep_python(t, "last", False, False, 50)] == [[3, "last"]]
+shutil.rmtree(t)
 print("agent ok")
 "#
         );
@@ -1354,8 +1385,11 @@ print(json.dumps([len(rg),len(gr)]))"#
         let root = dir.display().to_string().replace('\\', "/");
         let queries: &[(MatchMode, &[&str])] = &[
             (MatchMode::Text, &["needle", "NEEDLE", "foo.bar", "(a+b)*", "C:\\path", "$HOME", "^$", "한글", "é", "end$", "café"]),
-            (MatchMode::Regex, &["^needle", "foo\\.bar", "(n|N)eedle [a-z]+$", "^$", "\\{1\\}", "é$", "^(git|stash) ", "Start\\(int", "[[:digit:]]", "\\d", "(?i)needle", "ne+?dle", "\\bstash\\b", "^\\w+\\s\\w+$", "\\sstatus", "[\\d]", "\\D\\d"]),
-            (MatchMode::Glob, &["*needle*", "needle", "st?sh*", "*(int*", "*.bar*", "[Cc]af*", "*$"]),
+            (MatchMode::Regex, &["^needle", "foo\\.bar", "(n|N)eedle [a-z]+$", "^$", "\\{1\\}", "é$", "^(git|stash) ", "Start\\(int", "[[:digit:]]", "\\d", "(?i)needle", "ne+?dle", "\\bstash\\b", "^\\w+\\s\\w+$", "\\sstatus", "[\\d]", "\\D\\d",
+                // Rust's own, Python's re read otherwise (lines missed with no rg or grep);
+                // a \r asked for: the CRLF lines.
+                "\\<stash\\>", "\\bneedle\\b{end}", "[a-z&&[^x]]eedle", "(?<w>ne)edle", "\\x{6E}eedle", "\\p{L}eedle", "a(?i)FE", "\\r$", "crlf\\r$"]),
+            (MatchMode::Glob, &["*needle*", "needle", "st?sh*", "*(int*", "*.bar*", "[Cc]af*", "*$", "needle "]),
             (MatchMode::Fuzzy, &["ndl", "gst", "cafe", "한글", "nee crlf", "ndl hid"]),
         ];
         struct Case { mode: MatchMode, q: &'static str, icase: bool, hidden: bool, ignored: bool, m: Matcher }
@@ -1382,7 +1416,9 @@ print(json.dumps([len(rg),len(gr)]))"#
                     continue;
                 }
                 let body = std::fs::read_to_string(dir.join(f)).unwrap();
-                for (i, line) in body.lines().enumerate() {
+                // (A line's \r its own where asked for.)
+                let lines: Vec<&str> = if c.m.asks_cr() { body.strip_suffix('\n').unwrap_or(&body).split('\n').collect() } else { body.lines().collect() };
+                for (i, line) in lines.into_iter().enumerate() {
                     let hit = match c.m.regex() { Some(re) => re.is_match(line), None => !c.m.find_in(line).is_empty() };
                     if hit {
                         out.push(format!("{f}:{}:{line}", i + 1));
@@ -1398,7 +1434,7 @@ print(json.dumps([len(rg),len(gr)]))"#
             let hits = v["hits"].as_array().ok_or_else(|| format!("{v}"))?;
             let mut out: Vec<String> = hits.iter().filter_map(|h| {
                 let t = h[2].as_str().unwrap();
-                let t = t.strip_suffix('\r').unwrap_or(t);
+                let t = if c.m.asks_cr() { t } else { t.strip_suffix('\r').unwrap_or(t) };
                 if !c.m.regex().map_or_else(|| !c.m.find_in(t).is_empty(), |re| re.is_match(t)) {
                     return None;
                 }

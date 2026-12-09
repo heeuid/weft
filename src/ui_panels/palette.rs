@@ -6,18 +6,18 @@ use super::*;
 /// Matched as everywhere (crate::find): fuzzy is fzf's, the best match
 /// first; text, glob and regex keep the list's order (a glob is the whole
 /// label, glob text with no wildcard is found anywhere in it). Nothing typed
-/// is everything; a pattern that can't be read matches nothing.
-pub fn palette_matches(mode: crate::editfind::MatchMode, query: &str, labels: &[String]) -> Vec<usize> {
+/// is everything; a pattern that can't be read is said so (as everywhere).
+pub fn palette_matches(mode: crate::editfind::MatchMode, query: &str, labels: &[String]) -> Result<Vec<usize>, String> {
     let q = query.trim();
     if q.is_empty() {
-        return (0..labels.len()).collect();
+        return Ok((0..labels.len()).collect());
     }
-    let Ok(m) = crate::find::Matcher::for_lines(mode, q) else { return Vec::new() };
+    let m = crate::find::Matcher::for_lines(mode, q)?;
     let mut hits: Vec<(i64, usize)> = labels.iter().enumerate().filter_map(|(i, l)| m.matches(l).map(|(score, _)| (score, i))).collect();
     if m.ranked() {
         hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     }
-    hits.into_iter().map(|h| h.1).collect()
+    Ok(hits.into_iter().map(|h| h.1).collect())
 }
 
 pub(in crate::ui_panels) fn replace_leaf(n: Node, target: usize, new_id: usize) -> Node {
@@ -35,7 +35,10 @@ impl App {
             theme::themes().map(|(i, _, name, light)| (Cmd::Theme(i), format!("Theme: {name}"), if light { "light".into() } else { "dark".into() })).collect();
         let all: Vec<(Cmd, String, String)> = COMMANDS.iter().map(|(c, _, l, _)| (*c, l.to_string(), self.keys_label(*c))).chain(theme_items).collect();
         let labels: Vec<String> = all.iter().map(|i| i.1.clone()).collect();
-        let items: Vec<(Cmd, String, String)> = palette_matches(self.model.settings.palette_mode, &st.query, &labels).into_iter().map(|i| all[i].clone()).collect();
+        let (items, bad): (Vec<(Cmd, String, String)>, Option<String>) = match palette_matches(self.model.settings.palette_mode, &st.query, &labels) {
+            Ok(found) => (found.into_iter().map(|i| all[i].clone()).collect(), None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
         let mut mode = self.model.settings.palette_mode;
         let mut run = None;
         let mut keep = true;
@@ -104,8 +107,13 @@ impl App {
                 if r.changed() || std::mem::take(&mut st.fresh) {
                     list = list.vertical_scroll_offset(0.0);
                 }
-                if items.is_empty() {
-                    crate::widgets::none_found(ui, "no command matches");
+                match &bad {
+                    // (A regex half typed: what is wrong, not "no command".)
+                    Some(e) => {
+                        ui.colored_label(theme::error(), e);
+                    }
+                    None if items.is_empty() => crate::widgets::none_found(ui, "no command matches"),
+                    None => {}
                 }
                 list.show(ui, |ui| {
                     for (i, (cmd, label, keys)) in items.iter().enumerate() {
@@ -297,7 +305,7 @@ mod tests {
         use super::{palette_matches, COMMANDS};
         use crate::editfind::MatchMode;
         let labels: Vec<String> = COMMANDS.iter().map(|c| c.2.to_string()).collect();
-        let found = |mode, q: &str| -> Vec<&str> { palette_matches(mode, q, &labels).into_iter().map(|i| labels[i].as_str()).collect() };
+        let found = |mode, q: &str| -> Vec<&str> { palette_matches(mode, q, &labels).unwrap().into_iter().map(|i| labels[i].as_str()).collect() };
         // Nothing typed: everything, in order.
         assert_eq!(found(MatchMode::Fuzzy, "  ").len(), labels.len());
         assert_eq!(found(MatchMode::Fuzzy, "")[0], labels[0]);
@@ -311,8 +319,8 @@ mod tests {
         // Glob and regex, any case, in the list's order.
         assert_eq!(found(MatchMode::Glob, "go to tab ?"), ["Go to tab 1", "Go to tab 2", "Go to tab 3", "Go to tab 4", "Go to tab 5", "Go to tab 6", "Go to tab 7", "Go to tab 8"]);
         assert_eq!(found(MatchMode::Regex, "^go to tab [1-3]$"), ["Go to tab 1", "Go to tab 2", "Go to tab 3"]);
-        // A pattern that can't be read: nothing, and no panic.
-        assert!(found(MatchMode::Regex, "(").is_empty());
+        // A pattern that can't be read: said so, and no panic.
+        assert!(palette_matches(MatchMode::Regex, "(", &labels).is_err());
         // Glob as in every line (History, the editor): {a,b}; anywhere in
         // the label, as text with no wildcard.
         let mut both = found(MatchMode::Glob, "{split down,command palette}");

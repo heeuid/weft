@@ -2199,7 +2199,10 @@ mod close_tests {
 
 /// The last filter run: its inputs and the hits (entry index, matched chars).
 pub struct FindResult {
+    /// Host, root, the filter typed, the mode chosen, the index's.
     pub key: (String, String, String, crate::find::MatchMode, u64),
+    /// The mode it was found in (a full path typed: maybe as it is).
+    pub mode: crate::find::MatchMode,
     pub hits: Vec<(usize, Vec<usize>)>,
     pub total: usize,
     pub error: Option<String>,
@@ -4363,9 +4366,11 @@ impl App {
         // A line as long as a host cuts it may go on past what came: kept
         // (its end can't be told).
         let cut = if m.exact_on_grep() { 4000 } else { 400 };
+        // (A line's \r kept where asked for: `\r$` found the CRLF lines.)
+        let cr = m.asks_cr();
         hits.retain(|h| {
             let t = h[2].as_str().unwrap_or("");
-            let t = t.strip_suffix('\r').unwrap_or(t);
+            let t = if cr { t } else { t.strip_suffix('\r').unwrap_or(t) };
             t.chars().count() >= cut || m.regex().map_or_else(|| !m.find_in(t).is_empty(), |re| re.is_match(t))
         });
         // By file and line, whatever order a host's grep went in (the
@@ -4374,10 +4379,14 @@ impl App {
         let more = hits.len() > GREP_SHOWN;
         hits.truncate(GREP_SHOWN);
         for h in hits.iter_mut() {
-            let t = h[2].as_str().unwrap_or("");
-            let t = t.strip_suffix('\r').unwrap_or(t);
-            let marks: Vec<[usize; 2]> = m.find_in(t).into_iter().map(|(a, b)| [a, b]).collect();
+            let raw = h[2].as_str().unwrap_or("");
+            let t = raw.strip_suffix('\r').unwrap_or(raw).to_string();
+            // (Where the \r was asked for, found with it: marked up to it.)
+            let n = t.len();
+            let marks: Vec<[usize; 2]> = m.find_in(if cr { raw } else { &t }).into_iter().filter(|r| r.0 < n).map(|(a, b)| [a, b.min(n)]).collect();
             if let Some(a) = h.as_array_mut() {
+                // (Shown without its \r.)
+                a[2] = json!(t);
                 a.push(json!(marks));
             }
         }
@@ -4840,12 +4849,14 @@ impl App {
                     self.win.side.grep_busy = false;
                     self.win.side.grep = None;
                     self.win.side.grep_err = None;
-                    if self.win.side.grep_q.is_empty() {
+                    // (Spaces alone in fuzzy: nothing to look for, as none; it
+                    // read every line and kept none.)
+                    let mode = self.win.side.grep_mode;
+                    if crate::find::blank(mode, &self.win.side.grep_q) {
                         continue;
                     }
                     // The host's grep is asked for the lines that may match;
                     // the matcher decides (crate::find), as everywhere.
-                    let mode = self.win.side.grep_mode;
                     let m = match crate::find::Matcher::build(mode, &self.win.side.grep_q, crate::find::Target::Line, Some(!self.win.side.grep_icase)) {
                         Ok(m) => m,
                         Err(e) => {

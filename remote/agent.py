@@ -697,6 +697,223 @@ def _posix_classes(p):
     return p
 
 
+
+
+def _rust_class(p, i):
+    """The end of the bracket class at p[i] as Rust reads it (classes in it,
+    [:name:] whole), and whether Python's re reads it the same: not with a
+    class in it, && -- ~~, \\p{..} or \\x{..}."""
+    import re
+    n, j, same = len(p), i + 1, True
+    depth = 1
+    for skip in "^]":
+        if p[j:j + 1] == skip:
+            j += 1
+    while j < n and depth:
+        c = p[j]
+        if c == "\\":
+            # (\W \S, \w \s negated: Python's words and spaces are
+            # Rust's but for a few (\u00b2, \x1c): fewer found.)
+            if p[j + 1:j + 2] in ("p", "P", "W", "S") or (p[j + 1:j + 2] in ("x", "u", "U") and p[j + 2:j + 3] == "{") or (p[j + 1:j + 2] in ("w", "s") and p[i + 1:i + 2] == "^"):
+                same = False
+            j += 2
+            continue
+        if c == "[":
+            m = re.match(r"\[:(\^?)[a-z]+:\]", p[j:])
+            if m:
+                # (Python has no [:^alpha:]: any one character.)
+                same = same and not m.group(1)
+                j += m.end()
+                continue
+            depth, same, j = depth + 1, False, j + 1
+            for skip in "^]":
+                if p[j:j + 1] == skip:
+                    j += 1
+            continue
+        # (|| too: Python warns of it on stderr, taken for the agent's end.)
+        if p[j:j + 2] in ("&&", "--", "~~", "||"):
+            same = False
+        if c == "]":
+            depth -= 1
+        j += 1
+    return j, same
+
+
+def _rust_re(p):
+    """A regex in Rust's syntax (weft's, rg's) as Python's re reads it the
+    same, or finds more (weft matches each line again): \\< \\> \\b{start}
+    its word boundaries none (Python's words are others: \u00b2 is one),
+    \\W \\S wider, (?<name> (?P<name>, \\x{..} the character, \\z \\Z;
+    a class Python reads otherwise (one in it, &&, \\p{L}, [:^alpha:]) and
+    \\p{..} any one character; flags Python lacks left out, a case flag
+    past the start for all of it, (?x) done here wherever it is (its
+    spaces and # comments taken out, to its group's end); a repeat of a
+    repeat (a**, a*+: Python's error, or its possessive) *; a group's name
+    left out (a.b no name of Python's; nothing refers to one); \\w any
+    letter past ASCII (Python's has no accents' marks). Python read \\< as
+    <, [a-z&&[^m]] as other letters: lines were missed, and nothing said."""
+    import re
+    out, i, n, icase = [], 0, len(p), False
+    # The depth of groups; whether x is on, and the groups that set it:
+    # (the depth they end below, what it was before).
+    depth, verbose, scopes = 0, False, []
+    # After a repeat (1), its lazy ? (2); where the repeats began in out.
+    quant, qstart = 0, 0
+    while i < n:
+        c = p[i]
+        was, quant = quant, 0
+        if verbose and c in " \t\n\r\f\v":
+            i += 1
+            quant = was
+            continue
+        if verbose and c == "#":
+            k = p.find("\n", i)
+            i = n if k < 0 else k + 1
+            quant = was
+            continue
+        rep = re.match(r"\{[\d\s]*,?[\d\s]*\}", p[i:]) if c == "{" else None
+        tok = re.sub(r"\s", "", rep.group()) if rep else c
+        if c in "*+?" or (rep and tok != "{}" and tok != "{,}"):
+            if c == "?" and was == 1:
+                out.append("?")
+                quant = 2
+            elif was:
+                # (A repeat of a repeat: any number of it.)
+                del out[qstart:]
+                out.append("*")
+                quant = 1
+            else:
+                qstart = len(out)
+                out.append(tok)
+                quant = 1
+            i += rep.end() if rep else 1
+            continue
+        if c == "\\" and i + 1 < n:
+            k = p[i + 1]
+            if verbose and k in "pPxuUb":
+                # (x: \p {L} is \p{L}.)
+                j = i + 2
+                while j < n and p[j] in " \t\n\r\f\v":
+                    j += 1
+                if p[j:j + 1] == "{" and j > i + 2:
+                    p = p[:i + 2] + p[j:]
+                    n = len(p)
+            if k in "<>bB":
+                # (A word's edge: none, as weft looks again; its repeats
+                # too, an edge or none: \b? was Python's "nothing to
+                # repeat", a+\b+ its a++.)
+                j = p.find("}", i) if k == "b" and p[i + 2:i + 3] == "{" else -1
+                i = j + 1 if j > 0 else i + 2
+                while i < n:
+                    if verbose and p[i] in " \t\n\r\f\v":
+                        i += 1
+                        continue
+                    m = re.match(r"[*+?]|\{[\d\s]*,?[\d\s]*\}", p[i:])
+                    if not m:
+                        break
+                    i += m.end()
+                quant = was
+            elif k in "WS":
+                out.append("[\\W\\u0080-\\U0010ffff]" if k == "W" else "[\\S\\x1c-\\x1f]")
+                i += 2
+            elif k in "pP":
+                j = p.find("}", i) if p[i + 2:i + 3] == "{" else i + 2
+                out.append(".")
+                i = (j if j > 0 else n - 1) + 1
+            elif k in "xuU" and p[i + 2:i + 3] == "{" and p.find("}", i) > 0:
+                j = p.find("}", i)
+                try:
+                    out.append(re.escape(chr(int(p[i + 3:j], 16))))
+                except ValueError:
+                    out.append(p[i:j + 1])
+                i = j + 1
+            elif k == "w":
+                out.append("[\\w\\u0080-\\U0010ffff]")
+                i += 2
+            else:
+                out.append(r"\Z" if k == "z" else p[i:i + 2])
+                i += 2
+            continue
+        if c == "[":
+            j, same = _rust_class(p, i)
+            # (x: its spaces are none in it either.)
+            same = same and not verbose
+            inner = _posix_classes(p[i + 1:j - 1]).replace(":", "\\:")
+            if "\\w" in inner and not inner.startswith("^"):
+                inner += "\\u0080-\\U0010ffff"
+            out.append("[" + inner + "]" if same else ".")
+            i = j
+            continue
+        if p.startswith("(?", i):
+            m = re.match(r"\(\?P?<([^>=!]*)>", p[i:])
+            if m:
+                out.append("(?:")
+                depth += 1
+                i += m.end()
+                continue
+            m = re.match(r"\(\?([a-zA-Z-]*)([:)])", p[i:])
+            if m:
+                on, _, off = m.group(1).partition("-")
+                kept = "".join(f for f in m.group(1) if f in "ims-").rstrip("-")
+                if m.group(2) == ":":
+                    out.append("(?" + kept + ":" if kept and kept != "-" else "(?:")
+                    depth += 1
+                elif i == 0 and kept and "-" not in kept:
+                    out.append("(?" + kept + ")")
+                else:
+                    # (Python takes a flag only at the start: any case for
+                    # all of it finds more; s, m no matter in a line.)
+                    icase = icase or "i" in on
+                if "x" in on or "x" in off:
+                    # (x here, to the end of the group it is in or opens.)
+                    scopes.append((depth, verbose))
+                    verbose = "x" in on
+                i += m.end()
+                continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            while scopes and depth < scopes[-1][0]:
+                verbose = scopes.pop()[1]
+        out.append(c)
+        i += 1
+    return ("(?i)" if icase else "") + "".join(out)
+
+
+def _asks_cr(p):
+    """Does a regex ask for a \\r (\\r$: the CRLF lines)? Then its lines end
+    as the file has them, \\r and all. Escape by escape, as find.rs's
+    asks_cr: \\r, \\x0d, \\x{D}, \\u000d, the character itself."""
+    i, n = 0, len(p)
+    while i < n:
+        c = p[i]
+        i += 1
+        if c == "\r":
+            return True
+        if c != "\\" or i >= n:
+            continue
+        k = p[i]
+        i += 1
+        if k == "r":
+            return True
+        if k in "xuU":
+            if p[i:i + 1] == "{":
+                j = p.find("}", i)
+                digits, i = (p[i + 1:j], j + 1) if j >= 0 else (p[i + 1:], n)
+            else:
+                j = i
+                while j < n and j - i < {"x": 2, "u": 4, "U": 8}[k] and p[j] in "0123456789abcdefABCDEF":
+                    j += 1
+                digits, i = p[i:j], j
+            try:
+                if int(digits.strip(), 16) == 13:
+                    return True
+            except ValueError:
+                pass
+    return False
+
+
 def _in_turn(pattern, flags):
     """A pattern of pieces joined by .* (a glob's, a fuzzy word's letters)
     as each piece found after the one before, or None: as one regex,
@@ -722,12 +939,13 @@ def _in_turn(pattern, flags):
     return search
 
 
-def _grep_python(root, pattern, icase, hidden, limit, line_max=400, ignored=True, stop=None, found=None, in_turn=False):
+def _grep_python(root, pattern, icase, hidden, limit, line_max=400, ignored=True, stop=None, found=None, in_turn=False, cr=False):
     """grep -rnIE in Python, where there is no grep (a Windows host): the
     same folders left out, binary files skipped, the pattern as Python's re
     reads it (the extended syntax grep -E has, near enough); what git
     ignores too unless `ignored`. `in_turn`: its pieces joined by .*
-    looked for one after another (see _in_turn)."""
+    looked for one after another (see _in_turn). Lines as rg's: parted at
+    \n alone, a \r before it left out unless `cr` (asked for)."""
     import re
     flags = re.IGNORECASE if icase else 0
     search = _in_turn(pattern, flags) if in_turn else None
@@ -765,7 +983,14 @@ def _grep_python(root, pattern, icase, hidden, limit, line_max=400, ignored=True
                 continue
             if b"\0" in data[:8192]:
                 continue
-            for num, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+            # (splitlines() parted at \f, \x1c,   and the like too: the
+            # line numbers were not the file's.)
+            lines = data.decode("utf-8", "replace").split("\n")
+            if lines and lines[-1] == "":
+                lines.pop()
+            for num, line in enumerate(lines, 1):
+                if not cr and line.endswith("\r"):
+                    line = line[:-1]
                 if search(line):
                     hits.append([path, num, line[:line_max]])
                     if found is not None:
@@ -871,15 +1096,16 @@ def _grep_watch(proc, stop):
     threading.Thread(target=watch, daemon=True).start()
 
 
-def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max, stop=None, found=None):
+def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max, stop=None, found=None, cr=False):
     """ripgrep, where the host has it: every core, and what git ignores
-    left out by ripgrep itself (not read at all)."""
+    left out by ripgrep itself (not read at all). `cr`: a \r asked for
+    (\r$), the lines as the file has them (no --crlf)."""
     if stop is not None and stop.is_set():
         return []  # stopped before it started: not started
     # --crlf: $ before a \r\n too (a file with Windows line ends).
     # --line-buffered: each line as found (to a pipe rg kept them till it
     # had a block, or till its end).
-    cmd = [rg, "--no-config", "--no-heading", "--with-filename", "--line-number", "--null", "--color", "never", "--crlf",
+    cmd = [rg, "--no-config", "--no-heading", "--with-filename", "--line-number", "--null", "--color", "never"] + ([] if cr else ["--crlf"]) + [
            "--line-buffered", "--no-ignore-dot", "-g", "!{" + ",".join(_grep_skip(ignored)) + "}/"]
     if icase:
         cmd.append("-i")
@@ -896,7 +1122,8 @@ def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max, stop=No
         path, _, rest = raw.partition(b"\0")
         num, _, text = rest.partition(b":")
         if num.isdigit():
-            hits.append([path.decode("utf-8", "replace"), int(num), text.decode("utf-8", "replace").rstrip("\n").rstrip("\r")[:line_max]])
+            line = text.decode("utf-8", "replace").rstrip("\n")
+            hits.append([path.decode("utf-8", "replace"), int(num), (line if cr else line.rstrip("\r"))[:line_max]])
             if found is not None:
                 found.add(hits[-1:])
         if len(hits) >= limit:
@@ -1149,10 +1376,11 @@ def _grep(req, stop, found=None):
     icase = bool(req.get("icase"))
     regex = bool(req.get("regex"))
     literal = pattern if regex else "".join("\\" + c if c in ".[]()*+?{}|^$\\" else c for c in pattern)
+    cr = regex and _asks_cr(pattern)
     import shutil
     rg = shutil.which("rg")
     if rg:
-        hits = _grep_rg(rg, root, literal, icase, hidden, ignored, limit, line_max, stop, found)
+        hits = _grep_rg(rg, root, literal, icase, hidden, ignored, limit, line_max, stop, found, cr)
         return {"root": root, "pattern": literal, "hits": hits, "truncated": len(hits) >= limit, "via": "rg"}
     # Why grep is not used for this search ("": it is).
     kind = _grep_kind()
@@ -1176,7 +1404,7 @@ def _grep(req, stop, found=None):
     try:
         # A glob's, a fuzzy word's pieces each after the one before.
         in_turn = (req.get("match") or {}).get("mode") in ("Glob", "Fuzzy")
-        hits = _grep_python(root, literal, icase, hidden, limit, line_max, ignored, stop, found, in_turn)
+        hits = _grep_python(root, _rust_re(literal) if regex else literal, icase, hidden, limit, line_max, ignored, stop, found, in_turn, cr)
     except Exception as e:
         raise ValueError("bad regex for this host's Python (no rg there): %s" % e if regex else str(e))
     note = "No ripgrep (rg) on this host and %s: searched by weft's agent in Python, slower. With rg there it is fast." % why

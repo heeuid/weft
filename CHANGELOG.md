@@ -17,6 +17,33 @@ Fixed
   `main\.rs` in regex, `\[2024\]/` in glob) one is the character itself,
   and a folder clicked there goes in escaped so; in glob and regex a
   folder is `/`, as `\` escapes there.
+- **A full path in Files is read in regex mode as typed** (`~/src/.*\.rs$`,
+  its capitals as typed, not the home's): its `\` and `..` were made a
+  path's first, and a Windows path pasted (`C:\Program Files (x86)\`)
+  listed no names under it. One that is no regex (that one), or finds
+  nothing with a Windows `\` in it (`C:\Windows\System32`), is found as the
+  path it is, and the count under the field says so; in glob a full path is a pattern only with a `*` or `?`
+  (`~/src/*.rs`).
+- **History's "search output too" searches in the mode chosen**, line by
+  line as the Search tab: a glob (`*error*denied*`) or fuzzy query was
+  taken as text there, and found nothing.
+- **The palette says what is wrong with a regex or glob** it can't read
+  (`(`), as the other search fields do, not "no command matches".
+- **A search on a host with no ripgrep finds what it finds with it.**
+  Where it searches in Python (no rg, and grep can't read the pattern),
+  Rust's regex was read otherwise and lines went missing with nothing
+  said: `\<` `\>` `\b{end}` (word ends), `[a-z&&[^m]]`, a class in a
+  class, `[[:^alpha:]]`, `(?<name>…)`, `\x{41}`, `\p{L}`, `a**`, a flag
+  after the start, `(?x)` and `(?-x)`, `\w` on accented letters. And
+  lines were parted at form feeds and the like as well, so the line
+  numbers were not the file's.
+- **The Search tab finds a line's `\r` when asked** (`\r$`: the lines with
+  Windows line ends), as the editor's Find does; it found none.
+- **A glob's spaces are its own**, as text's, where a field keeps what is
+  typed (the Search tab, the editor's Find, a log): `fn ` (with a space)
+  found `fnord` too, as the spaces at its ends were taken out. A fuzzy search of
+  spaces alone (no words) is no search, as nothing typed; the Search tab
+  read every line and kept none.
 
 ## 0.18.4
 

@@ -145,7 +145,8 @@ impl Matcher {
                 (Kind::Fuzzy(Pattern::new(query, c, Normalization::Smart, AtomKind::Fuzzy)), true)
             }
             MatchMode::Glob => {
-                let q = query.trim();
+                // (Spaces are a glob's characters, as globset's and rg's.)
+                let q = query;
                 if q.is_empty() {
                     return Err("type a pattern".into());
                 }
@@ -242,12 +243,12 @@ impl Matcher {
         match (&self.kind, self.mode) {
             (_, MatchMode::Text) => (self.query.clone(), false, icase.unwrap_or(true)),
             (_, MatchMode::Regex) => (self.query.clone(), true, icase.unwrap_or(!self.query.chars().any(char::is_uppercase))),
-            (Kind::Contains(_), _) => (ere_escape(self.query.trim()), true, icase.unwrap_or(true)),
+            (Kind::Contains(_), _) => (ere_escape(&self.query), true, icase.unwrap_or(true)),
             (Kind::Fuzzy(_), _) => {
                 let word = fuzzy_words(&self.query).into_iter().max_by_key(|w| w.chars().count()).unwrap_or_default();
                 (word.chars().map(fuzzy_class).collect::<Vec<_>>().join(".*"), true, true)
             }
-            _ => (glob_pieces(self.query.trim()).iter().map(|p| ere_escape(p)).collect::<Vec<_>>().join(".*"), true, true),
+            _ => (glob_pieces(&self.query).iter().map(|p| ere_escape(p)).collect::<Vec<_>>().join(".*"), true, true),
         }
     }
 
@@ -259,11 +260,24 @@ impl Matcher {
     pub fn target(&self) -> Target {
         self.target
     }
+
+    /// Whether a line's \r is asked for (regex `\r$`, the CRLF lines): its
+    /// line ends then as a file has them, \r and all (as rg without
+    /// --crlf), not as Windows' line ends taken whole.
+    pub fn asks_cr(&self) -> bool {
+        self.mode == MatchMode::Regex && asks_cr(&self.query)
+    }
+}
+
+/// Nothing to look for: nothing typed, or a fuzzy query of spaces alone
+/// (they part its words: it has none).
+pub fn blank(mode: MatchMode, q: &str) -> bool {
+    q.is_empty() || (mode == MatchMode::Fuzzy && q.trim().is_empty())
 }
 
 /// Does a regex ask for a carriage return (\r, \x0d, \x{D}, \u{d} or
 /// the character itself)? Escape by escape: \\r is a \ and an r.
-fn asks_cr(pat: &str) -> bool {
+pub(crate) fn asks_cr(pat: &str) -> bool {
     let mut cs = pat.chars().peekable();
     while let Some(c) = cs.next() {
         match c {
@@ -763,8 +777,12 @@ mod tests {
         assert!(fz("cafe").is_match("Café au lait"), "{}", grep(MatchMode::Fuzzy, "cafe").0);
         assert!(grep(MatchMode::Fuzzy, "k").0.contains('\u{212A}'), "the Kelvin sign is a k to nucleo");
         assert!(fz("foo\\ bar").is_match("foo bar") && !grep(MatchMode::Fuzzy, "foo\\ bar").0.contains('\\'));
-        // A blank glob is no pattern (it was every line).
-        assert!(Matcher::build(MatchMode::Glob, "   ", Target::Line, None).is_err());
+        // A glob's spaces are its characters (as text's): "fn " no "fnord".
+        assert!(Matcher::build(MatchMode::Glob, "", Target::Line, None).is_err());
+        let fn_ = Matcher::build(MatchMode::Glob, "fn ", Target::Line, None).unwrap();
+        assert!(fn_.matches("fnord").is_none() && fn_.matches("pub fn x").is_some());
+        assert!(grep(MatchMode::Glob, "fn ").0.ends_with(' ') && grep(MatchMode::Glob, " a*b ").0 == " a.*b ");
+        assert!(super::blank(MatchMode::Fuzzy, "  ") && super::blank(MatchMode::Text, "") && !super::blank(MatchMode::Text, "  "));
         assert!(Matcher::build(MatchMode::Glob, "*.rs", Target::Line, None).unwrap().exact_on_grep());
         assert!(!Matcher::build(MatchMode::Glob, "main", Target::Line, None).unwrap().exact_on_grep());
     }

@@ -890,8 +890,10 @@ pub(in crate::host) fn local_grep(root: &str, pattern: &str, icase: bool, regex:
     let pat = if regex { pattern.to_string() } else { regex::escape(pattern) };
     // Lines as text.lines() gives them: ^ and $ at each line's ends (as
     // ripgrep, always multi-line), a \r before the \n no part of the line
-    // (its --crlf: the matcher's and the searcher's line ends, the same).
-    let matcher = grep_regex::RegexMatcherBuilder::new().case_insensitive(icase).multi_line(true).crlf(true).build(&pat).map_err(|e| format!("bad regex: {e}"))?;
+    // (its --crlf: the matcher's and the searcher's line ends, the same);
+    // but where a \r is asked for (\r$: the CRLF lines), as the matcher.
+    let cr = regex && crate::find::asks_cr(&pat);
+    let matcher = grep_regex::RegexMatcherBuilder::new().case_insensitive(icase).multi_line(true).crlf(!cr).build(&pat).map_err(|e| format!("bad regex: {e}"))?;
     let mut walk = ignore::WalkBuilder::new(root);
     walk.hidden(false).ignore(false).parents(!ignored).git_ignore(!ignored).git_global(!ignored).git_exclude(!ignored).follow_links(false);
     walk.filter_entry(move |e| {
@@ -934,7 +936,8 @@ pub(in crate::host) fn local_grep(root: &str, pattern: &str, icase: bool, regex:
     walk.build_parallel().run(|| {
         let matcher = matcher.clone();
         let (hits, full, failed, since, held, hand_on) = (&hits, &full, &failed, &since, &held, &hand_on);
-        let mut searcher = SearcherBuilder::new().binary_detection(BinaryDetection::quit(0)).line_terminator(LineTerminator::crlf()).line_number(true).build();
+        let ends = if cr { LineTerminator::byte(b'\n') } else { LineTerminator::crlf() };
+        let mut searcher = SearcherBuilder::new().binary_detection(BinaryDetection::quit(0)).line_terminator(ends).line_number(true).build();
         Box::new(move |e| {
             if full.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
                 return ignore::WalkState::Quit;
@@ -948,7 +951,7 @@ pub(in crate::host) fn local_grep(root: &str, pattern: &str, icase: bool, regex:
             let mut found = Vec::new();
             let r = searcher.search_path(&matcher, e.path(), Bytes(|n, line| {
                 let line = String::from_utf8_lossy(line);
-                let line = line.trim_end_matches(['\n', '\r']);
+                let line = if cr { line.trim_end_matches('\n') } else { line.trim_end_matches(['\n', '\r']) };
                 if exact.filter(|m| m.exact_on_grep()).is_none_or(|m| !m.find_in(line).is_empty()) {
                     found.push((path.clone(), n, line.chars().take(line_max).collect()));
                 }

@@ -945,6 +945,33 @@ fn a_path_typed_in_files_is_gone_to() {
     h.click_text("q (y)/");
     assert_eq!(h.app.win.side.filter, "p \\(x\\)\\+/q \\(y\\)/");
     assert!(h.wait_for(20.0, |h| h.shows("z.txt")), "what is in it");
+    // A full path pasted in regex mode: the names under it found as it is
+    // (its ( ) were a group: none). (The names indexed again: made since.)
+    fresh(&mut h);
+    h.app.model.find_index.clear();
+    h.app.win.side.filter = format!("{}/p (x)+/", root.display());
+    let listed = |h: &Harness, mode| h.app.win.find_result.as_ref().is_some_and(|r| r.error.is_none() && r.total > 0 && r.mode == mode);
+    // (Windows' \ in it: the path as it is, the regex none or finding none.
+    // With / only it is a regex: its ( ) a group, as regex mode has them;
+    // escaped below.)
+    if cfg!(windows) {
+        assert!(h.wait_for(20.0, |h| listed(h, MatchMode::Text)), "names under the full path: {:?}", h.app.win.find_result.as_ref().map(|r| (&r.key, r.total, &r.error)));
+        h.frames(2);
+        assert!(h.shows("found as the path it is"), "said so");
+    } else {
+        assert!(h.wait_for(20.0, |h| h.app.win.find_result.as_ref().is_some_and(|r| r.mode == MatchMode::Regex && r.total == 0)), "a regex as typed");
+    }
+    // And a regex of full paths, as typed.
+    let slashed = root.display().to_string().replace('\\', "/");
+    h.app.win.side.filter = format!("{}/p .x.\\+/.*\\.txt$", regex::escape(&slashed));
+    assert!(h.wait_for(20.0, |h| listed(h, MatchMode::Regex) && h.shows("deep.txt")), "a regex of full paths: {:?}", h.app.win.find_result.as_ref().map(|r| (&r.key, r.total, &r.error)));
+    // Names matched as names (a glob's * not past a /, its end the name's).
+    std::fs::write(root.join("p (x)+").join("deep.txt.bak"), "x").unwrap();
+    h.app.model.find_index.clear();
+    h.app.model.settings.find_mode = MatchMode::Glob;
+    h.app.win.side.filter = "*.txt".into();
+    assert!(h.wait_for(20.0, |h| h.app.win.find_result.as_ref().is_some_and(|r| r.total > 0) && h.shows("deep.txt")), "a glob among the names");
+    assert!(!h.shows("deep.txt.bak"), "*.txt: not .txt.bak");
     h.app.model.settings.find_mode = MatchMode::Fuzzy;
     h.app.win.side.filter.clear();
     // A pattern is no path: matched among the names as ever.

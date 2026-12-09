@@ -640,7 +640,7 @@ impl App {
     /// `..` the folder shown, a Windows host's `\\` as `/`; its own `.` and
     /// `..` taken out, a trailing slash kept (`/a/b/` is what is in b).
     fn full_typed(&self, host: &str, root: &str, typed: &str) -> String {
-        let home = self.model.conns.get(host).and_then(|c| c.home()).or_else(|| (host == "local").then(|| std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default().replace('\\', "/")));
+        let home = self.typed_home(host);
         let mut path = match (typed.strip_prefix('~'), &home) {
             (Some(rest), Some(h)) if !h.is_empty() => format!("{}{rest}", h.trim_end_matches(['/', '\\'])),
             _ if typed.starts_with('.') => format!("{}/{typed}", root.trim_end_matches(['/', '\\'])),
@@ -655,6 +655,27 @@ impl App {
             tidy + "/"
         } else {
             tidy
+        }
+    }
+
+    /// The home a typed `~` is (the host's, as it says).
+    fn typed_home(&self, host: &str) -> Option<String> {
+        self.model.conns.get(host).and_then(|c| c.home()).or_else(|| (host == "local").then(|| std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default().replace('\\', "/")))
+    }
+
+    /// A full path typed in regex mode, as a regex of full paths: as typed,
+    /// its `~` and `./` the home and the folder shown (as they are); none
+    /// with `..` (no parent in a regex) or the home not known.
+    fn typed_regex(&self, host: &str, root: &str, typed: &str) -> Option<String> {
+        let lit = |p: &str| regex::escape(p.trim_end_matches(['/', '\\']));
+        if let Some(rest) = typed.strip_prefix('~') {
+            return self.typed_home(host).filter(|h| !h.is_empty()).map(|h| format!("{}{rest}", lit(&h)));
+        }
+        match typed.strip_prefix("./").or_else(|| typed.strip_prefix(".\\")) {
+            Some(rest) => Some(format!("{}/{rest}", lit(root))),
+            None if typed == "." => Some(lit(root)),
+            None if typed.starts_with('.') => None,
+            None => Some(typed.to_string()),
         }
     }
 
@@ -781,18 +802,41 @@ impl App {
             });
             return;
         };
-        let query = full.map(String::from).unwrap_or_else(|| self.win.side.filter.trim().to_string());
-        let mode = self.model.settings.find_mode;
-        let rkey = (host.to_string(), root.to_string(), query.clone(), mode, index.generation);
+        let typed = self.win.side.filter.trim().to_string();
+        let rkey = (host.to_string(), root.to_string(), typed.clone(), self.model.settings.find_mode, index.generation);
         if self.win.find_result.as_ref().map(|r| r.key != rkey).unwrap_or(true) {
-            let (hits, total, error) = match find::Matcher::new(mode, &query) {
+            let names = if full.is_some() { &index.full } else { &index.entries };
+            let run = |mode, query: &str, case| match find::Matcher::build(mode, query, find::Target::Path, case) {
                 Ok(m) => {
-                    let (h, t) = find::search(&m, if full.is_some() { &index.full } else { &index.entries }, 500);
-                    (h, t, None)
+                    let (h, t) = find::search(&m, names, 500);
+                    (mode, h, t, None)
                 }
-                Err(e) => (Vec::new(), 0, Some(e)),
+                Err(e) => (mode, Vec::new(), 0, Some(e)),
             };
-            self.win.find_result = Some(FindResult { key: rkey, hits, total, error });
+            // A full path typed: in regex mode a regex as typed (its `\` and
+            // `..` were made a path's first: `C:\x\.*` was `C:/x/.*`), its
+            // case as typed (not the home's `C:/Users`). One that is none (a
+            // Windows path pasted, `C:\Program Files (x86)\`: \P), or that
+            // finds none with a Windows host's `\` in it (`C:\Windows\System32`:
+            // \W \S, the names have /): the path as it is. In glob a pattern
+            // only with a wildcard (`~/src/*.rs`; `~/[2024]/` a name's).
+            let (mode, hits, total, error) = match (full, self.model.settings.find_mode) {
+                (Some(f), MatchMode::Regex) => {
+                    let as_path = || run(MatchMode::Text, f, None);
+                    match self.typed_regex(host, root, &typed) {
+                        Some(q) => match run(MatchMode::Regex, &q, Some(typed.chars().any(char::is_uppercase))) {
+                            (_, _, _, Some(_)) => as_path(),
+                            none @ (_, _, 0, _) if typed.contains('\\') && self.host_windows(host) => Some(as_path()).filter(|r| r.2 > 0).unwrap_or(none),
+                            found => found,
+                        },
+                        None => as_path(),
+                    }
+                }
+                (Some(f), MatchMode::Glob) if !f.contains(['*', '?']) => run(MatchMode::Text, f, None),
+                (Some(f), mode) => run(mode, f, None),
+                (None, mode) => run(mode, &typed, None),
+            };
+            self.win.find_result = Some(FindResult { key: rkey, mode, hits, total, error });
         }
         let index = &self.model.find_index[&key];
         let Some(res) = self.win.find_result.as_ref() else { return };
@@ -806,7 +850,7 @@ impl App {
                     index.entries.len(),
                     if index.truncated { " (first 20000)" } else { "" },
                     if res.total > res.hits.len() { " \u{00b7} first 500 shown" } else { "" }
-                ),
+                ) + if res.mode != res.key.3 { " \u{00b7} found as the path it is" } else { "" },
                 theme::text_faint(),
             ),
         };
