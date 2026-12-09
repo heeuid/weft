@@ -8,6 +8,9 @@ when things are fixed or what is there made better.
 ## Unreleased
 
 Fixed
+- **A host with no Python always says so**: now and then (a busy PC) it
+  said only "agent exited", as the end of the agent's output was seen
+  before the reason it wrote on its error output.
 - **A path typed in Files goes on into folders named with ( ) [ ] + and
   the like** (`Program Files (x86)/`, `C++/`). Such a name was taken for
   a pattern in every mode, so nothing under that folder was listed. Now

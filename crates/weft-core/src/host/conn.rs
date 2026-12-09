@@ -462,6 +462,10 @@ pub(in crate::host) fn spawn_agent(argv: &[String], env: &[(String, String)], wa
             }
         }
     });
+    // (Its exit said once what it said on stderr is in: `weft: no Python`
+    // came after the end of stdout, and "agent exited" was the reason. Not
+    // waiting for good: a stderr kept open by another.)
+    let (ended, stderr_ended) = mpsc::channel::<()>();
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
@@ -478,6 +482,7 @@ pub(in crate::host) fn spawn_agent(argv: &[String], env: &[(String, String)], wa
                 Err(_) => {}
             }
         }
+        let _ = stderr_ended.recv_timeout(std::time::Duration::from_secs(2));
         let _ = tx.send(AgentMsg::Exit);
         wake();
     });
@@ -489,6 +494,7 @@ pub(in crate::host) fn spawn_agent(argv: &[String], env: &[(String, String)], wa
                 wake2();
             }
         }
+        let _ = ended.send(());
     });
     Ok(Backend::Remote { stdin: Some(wtx), queued, rx, child, tree })
 }
