@@ -301,7 +301,16 @@ pub(in crate::host) fn local_op(req: &Value) -> Value {
 
 /// `local_op`, a search stopped when `stop` is set (with what it found so far).
 pub(in crate::host) fn local_op_until(req: &Value, stop: &AtomicBool) -> Value {
-    guarded(|| local_op_inner(req, stop))
+    guarded(|| local_op_inner(req, stop, None))
+}
+
+/// What a search found so far, handed on as it goes (the lines found since
+/// the last time), before its answer.
+pub(in crate::host) type Found<'a> = &'a Mutex<Box<dyn FnMut(Vec<Value>) + Send>>;
+
+/// `local_op_until`, a search's lines handed to `found` as they are found.
+pub(in crate::host) fn local_op_found(req: &Value, stop: &AtomicBool, found: Found) -> Value {
+    guarded(|| local_op_inner(req, stop, Some(found)))
 }
 
 /// An answer, whatever happens making it: a panic (a bug, on a path no test
@@ -314,7 +323,7 @@ pub(in crate::host) fn guarded(f: impl FnOnce() -> Value) -> Value {
     })
 }
 
-fn local_op_inner(req: &Value, stop: &AtomicBool) -> Value {
+fn local_op_inner(req: &Value, stop: &AtomicBool, found: Option<Found>) -> Value {
     let s = |k: &str| req.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let result: Result<Value, String> = (|| match req.get("op").and_then(|v| v.as_str()).unwrap_or("") {
         "hello" => Ok(local_hello()),
@@ -438,7 +447,7 @@ fn local_op_inner(req: &Value, stop: &AtomicBool) -> Value {
             }).filter(|m| m.exact_on_grep());
             // (Ignored files searched unless asked not to, as before.)
             let ignored = req.get("ignored").and_then(|v| v.as_bool()).unwrap_or(true);
-            local_grep(&s("path"), &s("pattern"), flag("icase"), flag("regex"), flag("hidden"), ignored, exact.as_ref(), num("limit", 500), num("line_max", 400), stop)
+            local_grep(&s("path"), &s("pattern"), flag("icase"), flag("regex"), flag("hidden"), ignored, exact.as_ref(), num("limit", 500), num("line_max", 400), stop, found)
         }
         "git" => local_git(req),
         "tree" => Ok(local_tree(
@@ -875,7 +884,7 @@ pub(in crate::host) fn local_tree(root: &str, hidden: bool, ignored: bool, limit
 /// what was found ("stopped": a whole home folder read from the disk the
 /// first time takes a minute or more).
 #[allow(clippy::too_many_arguments)]
-pub(in crate::host) fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool, ignored: bool, exact: Option<&crate::find::Matcher>, limit: usize, line_max: usize, stop: &AtomicBool) -> Result<Value, String> {
+pub(in crate::host) fn local_grep(root: &str, pattern: &str, icase: bool, regex: bool, hidden: bool, ignored: bool, exact: Option<&crate::find::Matcher>, limit: usize, line_max: usize, stop: &AtomicBool, found: Option<Found>) -> Result<Value, String> {
     use grep_matcher::LineTerminator;
     use grep_searcher::{BinaryDetection, SearcherBuilder, sinks::Bytes};
     let pat = if regex { pattern.to_string() } else { regex::escape(pattern) };
@@ -890,7 +899,10 @@ pub(in crate::host) fn local_grep(root: &str, pattern: &str, icase: bool, regex:
         if e.depth() == 0 {
             return true;
         }
-        if e.file_type().is_some_and(|t| t.is_dir()) && [".git", "node_modules", "target", "__pycache__"].contains(&name.as_ref()) {
+        // Unless what git ignores is searched, the folders Files leaves out
+        // too (a virtual environment, a cache, a build's output read through
+        // took most of a home folder's search).
+        if e.file_type().is_some_and(|t| t.is_dir()) && (if ignored { &TREE_SKIP[..4] } else { TREE_SKIP }).contains(&name.as_ref()) {
             return false;
         }
         !hidden_by(|| e.metadata().ok(), &name, hidden)
@@ -900,9 +912,28 @@ pub(in crate::host) fn local_grep(root: &str, pattern: &str, icase: bool, regex:
     // not taken for no hits.
     let failed: Mutex<Option<String>> = Mutex::new(None);
     let full = AtomicBool::new(false);
+    // Found since they were last handed on, and when that was: the first
+    // at once, then every 0.3 s, looked at with every file read (a big
+    // folder's search showed nothing till its end).
+    let since: Mutex<(Vec<Value>, Option<std::time::Instant>)> = Mutex::new((Vec::new(), None));
+    let held = AtomicBool::new(false);
+    let hand_on = |force: bool| {
+        let Some(found) = found else { return };
+        if !held.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut s = since.lock().unwrap_or_else(|p| p.into_inner());
+        if !s.0.is_empty() && (force || s.1.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(300))) {
+            let new = std::mem::take(&mut s.0);
+            s.1 = Some(std::time::Instant::now());
+            held.store(false, Ordering::Relaxed);
+            // (Handed on holding it: in order.)
+            (found.lock().unwrap_or_else(|p| p.into_inner()))(new);
+        }
+    };
     walk.build_parallel().run(|| {
         let matcher = matcher.clone();
-        let (hits, full, failed) = (&hits, &full, &failed);
+        let (hits, full, failed, since, held, hand_on) = (&hits, &full, &failed, &since, &held, &hand_on);
         let mut searcher = SearcherBuilder::new().binary_detection(BinaryDetection::quit(0)).line_terminator(LineTerminator::crlf()).line_number(true).build();
         Box::new(move |e| {
             if full.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
@@ -931,11 +962,19 @@ pub(in crate::host) fn local_grep(root: &str, pattern: &str, icase: bool, regex:
                 }
             }
             if found.is_empty() {
+                hand_on(false);
                 return ignore::WalkState::Continue;
             }
             let mut all = hits.lock().unwrap_or_else(|p| p.into_inner());
-            all.extend(found);
-            if all.len() >= limit {
+            // (No more than the answer holds.)
+            let room = limit.saturating_sub(all.len());
+            since.lock().unwrap_or_else(|p| p.into_inner()).0.extend(found.iter().take(room).map(|(p, n, t)| json!([p, n, t])));
+            held.store(true, Ordering::Relaxed);
+            all.extend(found.into_iter().take(room));
+            let done = all.len() >= limit;
+            drop(all);
+            hand_on(false);
+            if done {
                 full.store(true, Ordering::Relaxed);
                 return ignore::WalkState::Quit;
             }
@@ -945,6 +984,7 @@ pub(in crate::host) fn local_grep(root: &str, pattern: &str, icase: bool, regex:
     if let Some(err) = failed.into_inner().unwrap_or_else(|p| p.into_inner()) {
         return Err(format!("search failed: {err}"));
     }
+    hand_on(true);
     let mut hits = hits.into_inner().unwrap_or_else(|p| p.into_inner());
     hits.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
     let truncated = hits.len() >= limit;

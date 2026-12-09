@@ -620,6 +620,55 @@ def op_sys(req):
 
 
 _GREP_SKIP = (".git", "node_modules", "target", "__pycache__")
+# Left out too unless what git ignores is searched, as Files leaves them
+# out (TREE_SKIP): a virtual environment, a cache, a build's output read
+# through took most of a home folder's search.
+_GREP_SKIP_MORE = (".venv", "venv", ".cache", ".tox", "dist", "build")
+
+
+def _grep_skip(ignored):
+    """The folders a search leaves out (`ignored`: what git ignores searched)."""
+    return _GREP_SKIP if ignored else _GREP_SKIP + _GREP_SKIP_MORE
+
+
+class _Found(object):
+    """A search's lines handed on as they are found, before its answer
+    ({"partial": true}, the request's id): a big folder's search showed
+    nothing till its end. The first at once, then every 0.3 s, by a timer
+    too (lines found and then a long read with none kept back till its
+    end). No id: kept to itself. close() before the answer."""
+
+    def __init__(self, rid):
+        self.rid, self.new, self.at = rid, [], 0.0
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        if rid is not None:
+            t = threading.Thread(target=self._tick)
+            t.daemon = True
+            t.start()
+
+    def _tick(self):
+        while not self.done.wait(0.3):
+            self.flush(False)
+
+    def add(self, hits):
+        if self.rid is None:
+            return
+        with self.lock:
+            self.new.extend(hits)
+        self.flush(False)
+
+    def flush(self, force=True):
+        # (Sent holding it: never one after the answer.)
+        with self.lock:
+            if self.rid is None or not self.new or (not force and time.time() - self.at < 0.3):
+                return
+            new, self.new, self.at = self.new, [], time.time()
+            send({"id": self.rid, "ok": True, "partial": True, "hits": new})
+
+    def close(self):
+        self.done.set()
+        self.flush()
 
 
 def _ignored_files(paths, known):
@@ -648,13 +697,42 @@ def _posix_classes(p):
     return p
 
 
-def _grep_python(root, pattern, icase, hidden, limit, line_max=400, ignored=True, stop=None):
+def _in_turn(pattern, flags):
+    """A pattern of pieces joined by .* (a glob's, a fuzzy word's letters)
+    as each piece found after the one before, or None: as one regex,
+    Python's re tried every way to place them on a long line without them
+    (a 7-letter fuzzy word on a minified line did not end in 3 minutes)."""
+    import re
+    pieces = [p for p in pattern.split(".*") if p]
+    if len(pieces) < 2:
+        return None
+    try:
+        rxs = [re.compile(_posix_classes(p), flags) for p in pieces]
+    except re.error:
+        return None
+
+    def search(line):
+        at = 0
+        for rx in rxs:
+            m = rx.search(line, at)
+            if m is None:
+                return False
+            at = m.end()
+        return True
+    return search
+
+
+def _grep_python(root, pattern, icase, hidden, limit, line_max=400, ignored=True, stop=None, found=None, in_turn=False):
     """grep -rnIE in Python, where there is no grep (a Windows host): the
     same folders left out, binary files skipped, the pattern as Python's re
     reads it (the extended syntax grep -E has, near enough); what git
-    ignores too unless `ignored`."""
+    ignores too unless `ignored`. `in_turn`: its pieces joined by .*
+    looked for one after another (see _in_turn)."""
     import re
-    rx = re.compile(_posix_classes(pattern), re.IGNORECASE if icase else 0)
+    flags = re.IGNORECASE if icase else 0
+    search = _in_turn(pattern, flags) if in_turn else None
+    if search is None:
+        search = re.compile(_posix_classes(pattern), flags).search
     hits = []
     # Folders in a repository: git asked what in them it ignores.
     in_repo = {}
@@ -665,7 +743,7 @@ def _grep_python(root, pattern, icase, hidden, limit, line_max=400, ignored=True
         except (OSError, subprocess.SubprocessError):
             in_repo[root] = False
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in _GREP_SKIP and (hidden or not d.startswith(".")))
+        dirnames[:] = sorted(d for d in dirnames if d not in _grep_skip(ignored) and (hidden or not d.startswith(".")))
         if not ignored:
             repo = in_repo.get(dirpath, False) or os.path.exists(os.path.join(dirpath, ".git"))
             if repo:
@@ -688,8 +766,10 @@ def _grep_python(root, pattern, icase, hidden, limit, line_max=400, ignored=True
             if b"\0" in data[:8192]:
                 continue
             for num, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
-                if rx.search(line):
+                if search(line):
                     hits.append([path, num, line[:line_max]])
+                    if found is not None:
+                        found.add(hits[-1:])
                     if len(hits) >= limit:
                         return hits
     return hits
@@ -791,14 +871,16 @@ def _grep_watch(proc, stop):
     threading.Thread(target=watch, daemon=True).start()
 
 
-def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max, stop=None):
+def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max, stop=None, found=None):
     """ripgrep, where the host has it: every core, and what git ignores
     left out by ripgrep itself (not read at all)."""
     if stop is not None and stop.is_set():
         return []  # stopped before it started: not started
     # --crlf: $ before a \r\n too (a file with Windows line ends).
+    # --line-buffered: each line as found (to a pipe rg kept them till it
+    # had a block, or till its end).
     cmd = [rg, "--no-config", "--no-heading", "--with-filename", "--line-number", "--null", "--color", "never", "--crlf",
-           "--no-ignore-dot", "-g", "!{" + ",".join(_GREP_SKIP) + "}/"]
+           "--line-buffered", "--no-ignore-dot", "-g", "!{" + ",".join(_grep_skip(ignored)) + "}/"]
     if icase:
         cmd.append("-i")
     if hidden:
@@ -815,6 +897,8 @@ def _grep_rg(rg, root, pattern, icase, hidden, ignored, limit, line_max, stop=No
         num, _, text = rest.partition(b":")
         if num.isdigit():
             hits.append([path.decode("utf-8", "replace"), int(num), text.decode("utf-8", "replace").rstrip("\n").rstrip("\r")[:line_max]])
+            if found is not None:
+                found.add(hits[-1:])
         if len(hits) >= limit:
             proc.kill()
             break
@@ -849,16 +933,84 @@ def _grep_kind():
     return _GREP_KIND[0]
 
 
-def _ere_lacks(pattern):
-    """What in a regex (as weft takes it: Rust's syntax) grep -E would not
-    read the same, or "" (escapes but of its special characters, (?...),
-    lazy repeats, a backslash class such as \\d or \\p{L})."""
-    i, n = 0, len(pattern)
+# A backslash class of Rust's regex (Unicode's: \w takes 한, \d takes ٣) as
+# GNU grep -E takes no fewer characters, in a UTF-8 locale (weft matches
+# every line again): a word character or digit is never a space, a space
+# never a letter or digit; an assertion left out.
+_GNU_ESCAPES = {"w": "[^[:space:]]", "d": "[^[:space:]]", "s": "[^[:alnum:]_]",
+                "W": ".", "D": ".", "S": ".", "b": "", "B": ""}
+
+
+def _grep_utf8():
+    """Whether grep runs in a UTF-8 locale (its own or _utf8_env's): a
+    character one character to it, not its bytes. Not on Windows (Git's
+    grep is told none)."""
+    if os.name == "nt":
+        return False
+    cur = os.environ.get("LC_ALL") or os.environ.get("LC_CTYPE") or os.environ.get("LANG") or ""
+    return _utf8_env() is not None or "utf-8" in cur.lower() or "utf8" in cur.lower()
+
+
+def _ere_gnu(pattern):
+    """A regex for GNU grep -E, its backslash classes outside brackets as
+    _GNU_ESCAPES has them."""
+    out, i, n, inside = [], 0, len(pattern), False
     while i < n:
         c = pattern[i]
+        if inside:
+            out.append(c)
+            if c == "]" and not (out[-2:-1] == ["["] or out[-3:-1] == ["[", "^"]):
+                inside = False
+            i += 1
+            continue
         if c == "\\" and i + 1 < n:
-            if pattern[i + 1] not in ".[]()*+?{}|^$\\/-":
+            d = pattern[i + 1]
+            out.append(_GNU_ESCAPES.get(d, c + d))
+            i += 2
+            continue
+        if c == "[":
+            inside = True
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _ere_lacks(pattern, gnu=False):
+    """What in a regex (as weft takes it: Rust's syntax) grep -E would not
+    read the same, or "" (escapes but of its special characters, (?...),
+    lazy repeats, a backslash class such as \\d or \\p{L}; in brackets
+    a backslash and a letter, grep's \\ and that letter). `gnu`: the
+    backslash classes _ere_gnu makes for GNU grep in a UTF-8 locale too."""
+    i, n, inside = 0, len(pattern), False
+    while i < n:
+        c = pattern[i]
+        if inside:
+            # (A backslash in brackets is itself to grep; Rust's nested
+            # classes and && -- ~~ grep has not.)
+            if c == "\\":
+                return "\\ in brackets"
+            if c == "[" and pattern[i + 1:i + 2] in (":", ".", "="):
+                k = pattern.find(pattern[i + 1] + "]", i + 2)
+                i = k + 2 if k >= 0 else n
+                continue
+            if c == "[":
+                return "a class in a class"
+            if pattern[i:i + 2] in ("&&", "--", "~~"):
+                return pattern[i:i + 2] + " in brackets"
+            if c == "]" and not (pattern[i - 1:i] == "[" or pattern[i - 2:i] == "[^"):
+                inside = False
+            i += 1
+            continue
+        if c == "[":
+            inside = True
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            if pattern[i + 1] not in ".[]()*+?{}|^$\\/-" and not (gnu and pattern[i + 1] in _GNU_ESCAPES):
                 return "\\" + pattern[i + 1]
+            # \b{start} and the like: no \b to leave out.
+            if gnu and pattern[i + 1] in "bB" and pattern[i + 2:i + 3] == "{":
+                return "\\" + pattern[i + 1] + "{"
             i += 2
             continue
         if c == "(" and pattern[i + 1:i + 2] == "?":
@@ -869,13 +1021,14 @@ def _ere_lacks(pattern):
     return ""
 
 
-def _grep_grep(root, pattern, icase, hidden, ignored, limit, line_max, stop=None):
+def _grep_grep(root, pattern, icase, hidden, ignored, limit, line_max, stop=None, found=None):
     """grep -rnIE on the folder's entries from inside it; lines of files
     git ignores dropped unless `ignored` (git asked in batches: grep itself
     still reads those files). None when grep itself failed."""
     if stop is not None and stop.is_set():
         return []  # stopped before it started: not started
-    cmd = ["grep", "-rnIH"] + ["--exclude-dir=" + d for d in _GREP_SKIP]
+    # (--line-buffered: as rg's.)
+    cmd = ["grep", "-rnIH", "--line-buffered"] + ["--exclude-dir=" + d for d in _grep_skip(ignored)]
     if icase:
         cmd.append("-i")
     # Always extended syntax (-E: ( | + ? are operators, \( a bracket); text
@@ -890,7 +1043,7 @@ def _grep_grep(root, pattern, icase, hidden, ignored, limit, line_max, stop=None
     # applies --exclude-dir to the folders it is given too, by any part of
     # their path (so all of ~/.config/x would go): the rule works on names
     # below. The folders always left out taken out here too.
-    entries = sorted(e for e in os.listdir(root) if (hidden or not e.startswith(".")) and e not in _GREP_SKIP)
+    entries = sorted(e for e in os.listdir(root) if (hidden or not e.startswith(".")) and e not in _grep_skip(ignored))
     if not entries:
         return []
     if not hidden:
@@ -909,9 +1062,14 @@ def _grep_grep(root, pattern, icase, hidden, ignored, limit, line_max, stop=None
     pending = []
     known = {}
 
+    last = [0.0]
+
     def flush():
         drop = () if ignored else _ignored_files(set(h[0] for h in pending), known)
-        hits.extend(h for h in pending if h[0] not in drop)
+        kept = [h for h in pending if h[0] not in drop][:max(0, limit - len(hits))]
+        hits.extend(kept)
+        if found is not None:
+            found.add(kept)
         del pending[:]
 
     for raw in proc.stdout:
@@ -920,8 +1078,11 @@ def _grep_grep(root, pattern, icase, hidden, ignored, limit, line_max, stop=None
         num, _, text = rest.partition(":")
         if num.isdigit():
             pending.append([os.path.join(root, path), int(num), text[:line_max]])
-        if len(hits) + len(pending) >= limit or len(pending) >= 200:
+        # Handed on as found; git asked what it ignores of 200 at a time, or
+        # of what came in 0.3 s.
+        if len(hits) + len(pending) >= limit or ignored is not False or len(pending) >= 200 or time.time() - last[0] >= 0.3:
             flush()
+            last[0] = time.time()
         if len(hits) >= limit:
             proc.kill()
             break
@@ -961,12 +1122,16 @@ def op_grep(req):
         else:
             _searching[1].set()
             _searching[0], _searching[1] = job, stop
-    res = _grep(req, stop)
+    found = _Found(req.get("id"))
+    try:
+        res = _grep(req, stop, found)
+    finally:
+        found.close()
     res["stopped"] = stop.is_set()
     return res
 
 
-def _grep(req, stop):
+def _grep(req, stop, found=None):
     """Lines under a folder that a pattern finds, by the best the host has:
     rg (ripgrep: Rust's regex, as weft's own, on every core, what git
     ignores not read), else grep where it reads the pattern as weft does,
@@ -987,26 +1152,31 @@ def _grep(req, stop):
     import shutil
     rg = shutil.which("rg")
     if rg:
-        hits = _grep_rg(rg, root, literal, icase, hidden, ignored, limit, line_max, stop)
+        hits = _grep_rg(rg, root, literal, icase, hidden, ignored, limit, line_max, stop, found)
         return {"root": root, "pattern": literal, "hits": hits, "truncated": len(hits) >= limit, "via": "rg"}
     # Why grep is not used for this search ("": it is).
     kind = _grep_kind()
     why = ""
     if not kind:
         why = "its grep is not GNU's or BSD's" if shutil.which("grep") else "it has no grep"
-    elif regex and _ere_lacks(pattern):
-        why = "grep -E does not read %s as weft does" % _ere_lacks(pattern)
-    elif icase and any(ord(c) > 127 for c in pattern) and os.name != "nt" and _utf8_env() is None \
-            and not any(x in (os.environ.get("LC_ALL") or os.environ.get("LC_CTYPE") or os.environ.get("LANG") or "").lower() for x in ("utf-8", "utf8")):
+    elif regex and _ere_lacks(pattern, kind == "gnu" and _grep_utf8()):
+        why = "grep -E does not read %s as weft does" % _ere_lacks(pattern, kind == "gnu" and _grep_utf8())
+    # (What was typed: a fuzzy word's letters come with é and the like, in
+    # either case already, which grep then only takes as bytes: more lines,
+    # weft matching them again.)
+    elif icase and any(ord(c) > 127 for c in ((req.get("match") or {}).get("query") or pattern)) and os.name != "nt" and not _grep_utf8():
         why = "it has no UTF-8 locale for grep to tell the case of letters past A-Z"
     if not why:
-        hits = _grep_grep(root, literal, icase, hidden, ignored, limit, line_max, stop)
+        ere = _ere_gnu(literal) if regex and kind == "gnu" and _grep_utf8() else literal
+        hits = _grep_grep(root, ere, icase, hidden, ignored, limit, line_max, stop, found)
         if hits is not None:
             note = "No ripgrep (rg) on this host: searched with grep" + ("" if ignored else ", which still reads the files git ignores") + ". With rg there it is faster."
             return {"root": root, "pattern": literal, "hits": hits, "truncated": len(hits) >= limit, "via": "grep", "note": note}
         why = "its grep failed"
     try:
-        hits = _grep_python(root, literal, icase, hidden, limit, line_max, ignored, stop)
+        # A glob's, a fuzzy word's pieces each after the one before.
+        in_turn = (req.get("match") or {}).get("mode") in ("Glob", "Fuzzy")
+        hits = _grep_python(root, literal, icase, hidden, limit, line_max, ignored, stop, found, in_turn)
     except Exception as e:
         raise ValueError("bad regex for this host's Python (no rg there): %s" % e if regex else str(e))
     note = "No ripgrep (rg) on this host and %s: searched by weft's agent in Python, slower. With rg there it is fast." % why

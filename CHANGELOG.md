@@ -26,6 +26,20 @@ Fixed
   menu, Copy all, went away with the hover as it opened). In the editor
   a right click outside the selection puts the cursor there, as in VS
   Code; a hover's menu has Copy and Copy all, its problems too.
+- **Search shows what it finds as it finds it, and finds it sooner.** In
+  a big folder (a home folder) a search showed nothing until it had read
+  every file, 40 seconds and more, though rg or grep in a terminal found
+  the lines at once. The lines found are now shown as they come ("so
+  far", by file and line), here and on a remote host; a search that
+  fails after some were found keeps them. Unless "ignored" is ticked it
+  also leaves out the folders Files does (.venv, venv, .cache, .tox,
+  dist, build, besides .git, node_modules, target, __pycache__). On a
+  remote host without
+  ripgrep: a fuzzy or glob search is no longer read in Python whenever
+  it could have been grep's (a typed é still is, without a UTF-8
+  locale), a regex with \w, \s, \d or \b goes to GNU grep in a UTF-8
+  locale, and Python, where it is still used, reads a fuzzy word or a
+  glob on a long line in one pass (a minified line took minutes).
 
 ## 0.18.3
 

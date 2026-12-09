@@ -4353,11 +4353,70 @@ impl App {
         }
     }
 
+    /// Of the lines a host found, those weft's own matcher takes, as many
+    /// as are shown, each with its marks (found once, not every frame): a
+    /// host's rg, grep or Python only narrows them down (glob and fuzzy:
+    /// lines that may match; text and regex: its own reading of them).
+    /// True when some were left out (more than are shown).
+    fn grep_keep(&self, hits: &mut Vec<Value>) -> bool {
+        let Some(m) = self.win.side.grep_matcher.clone() else { return false };
+        // A line as long as a host cuts it may go on past what came: kept
+        // (its end can't be told).
+        let cut = if m.exact_on_grep() { 4000 } else { 400 };
+        hits.retain(|h| {
+            let t = h[2].as_str().unwrap_or("");
+            let t = t.strip_suffix('\r').unwrap_or(t);
+            t.chars().count() >= cut || m.regex().map_or_else(|| !m.find_in(t).is_empty(), |re| re.is_match(t))
+        });
+        // By file and line, whatever order a host's grep went in (the
+        // lines found so far are; the answer then puts none elsewhere).
+        hits.sort_by(|a, b| (a[0].as_str(), a[1].as_u64()).cmp(&(b[0].as_str(), b[1].as_u64())));
+        let more = hits.len() > GREP_SHOWN;
+        hits.truncate(GREP_SHOWN);
+        for h in hits.iter_mut() {
+            let t = h[2].as_str().unwrap_or("");
+            let t = t.strip_suffix('\r').unwrap_or(t);
+            let marks: Vec<[usize; 2]> = m.find_in(t).into_iter().map(|(a, b)| [a, b]).collect();
+            if let Some(a) = h.as_array_mut() {
+                a.push(json!(marks));
+            }
+        }
+        more
+    }
+
+    /// Lines the search `job` found so far (its answer still to come):
+    /// added to what is shown, by file and line, up to what is shown.
+    fn grep_found(&mut self, job: u64, r: Value) {
+        if job != self.win.side.grep_job {
+            return;
+        }
+        let mut new = r["hits"].as_array().cloned().unwrap_or_default();
+        self.grep_keep(&mut new);
+        // (The folder searched: the Files tab's may have changed since.)
+        let root = self.win.side.grep_key.as_ref().map(|k| k.1.clone()).unwrap_or_default();
+        let shown = self.win.side.grep.get_or_insert_with(|| json!({"root": root, "hits": [], "partial": true}));
+        let Some(hits) = shown["hits"].as_array_mut() else { return };
+        hits.extend(new);
+        hits.sort_by(|a, b| (a[0].as_str(), a[1].as_u64()).cmp(&(b[0].as_str(), b[1].as_u64())));
+        hits.truncate(GREP_SHOWN);
+    }
+
     /// An agent's answer, handled in the window that asked; that window
     /// closed: what it brings for all is kept, what was only for its view
     /// is not (docs/architecture.md 0.3).
     fn handle_response(&mut self, host: &str, r: Value) {
         let Some(id) = r.get("id").and_then(|v| v.as_u64()) else { return };
+        // A search's lines as found: shown in the window that asked, its
+        // answer still to come.
+        if r.get("partial") == Some(&Value::Bool(true)) {
+            if let Some(crate::model::Request { origin, what: Pending::Grep(job), .. }) = self.model.pending.get(&(host.to_string(), id)) {
+                let (win, job) = (origin.win, *job);
+                if self.has_window(win) {
+                    self.in_window(win, |a| a.grep_found(job, r));
+                }
+            }
+            return;
+        }
         let Some(crate::model::Request { origin, what, .. }) = self.model.pending.remove(&(host.to_string(), id)) else {
             // Failed already for want of it (fail_overdue): its answer is
             // only told to the log (the agent's has it whole).
@@ -4562,41 +4621,22 @@ impl App {
                 self.win.side.grep_busy = false;
                 self.win.side.grep_on = None;
                 if ok {
-                    // Every line a host found is matched here again, by
-                    // weft's own matcher: a host's rg, grep or Python only
-                    // narrows them down (glob and fuzzy: lines that may
-                    // match; text and regex: its own reading of them).
                     let mut r = r;
-                    if let (Some(m), Some(hits)) = (self.win.side.grep_matcher.clone(), r["hits"].as_array_mut()) {
-                        // A line as long as a host cuts it may go on past what
-                        // came: kept (its end can't be told).
-                        let cut = if m.exact_on_grep() { 4000 } else { 400 };
-                        hits.retain(|h| {
-                            let t = h[2].as_str().unwrap_or("");
-                            let t = t.strip_suffix('\r').unwrap_or(t);
-                            t.chars().count() >= cut || m.regex().map_or_else(|| !m.find_in(t).is_empty(), |re| re.is_match(t))
-                        });
-                        if hits.len() > GREP_SHOWN {
-                            hits.truncate(GREP_SHOWN);
+                    if let Some(hits) = r["hits"].as_array_mut() {
+                        if self.grep_keep(hits) {
                             r["truncated"] = json!(true);
-                        }
-                    }
-                    // Each line's marks, found once (not at every frame).
-                    if let (Some(m), Some(hits)) = (self.win.side.grep_matcher.clone(), r["hits"].as_array_mut()) {
-                        for h in hits.iter_mut() {
-                            let t = h[2].as_str().unwrap_or("");
-                            let t = t.strip_suffix('\r').unwrap_or(t);
-                            let marks: Vec<[usize; 2]> = m.find_in(t).into_iter().map(|(a, b)| [a, b]).collect();
-                            if let Some(a) = h.as_array_mut() {
-                                a.push(json!(marks));
-                            }
                         }
                     }
                     self.win.side.grep = Some(r);
                 } else {
                     // Under the field, where it was asked (a host's rg that
-                    // reads a regex otherwise, a folder gone).
+                    // reads a regex otherwise, a folder gone); what it found
+                    // before, kept, said so.
                     self.win.side.grep_err = Some(format!("search failed: {err}"));
+                    if let Some(g) = self.win.side.grep.as_mut().filter(|g| g["partial"] == true) {
+                        g["partial"] = Value::Null;
+                        g["failed"] = json!(true);
+                    }
                 }
             }
             Pending::Tree { root, shown } => {
@@ -5098,6 +5138,45 @@ mod tests {
         h.app.model.pending.insert(("local".into(), 34), Request { sent: Instant::now(), origin: Origin { win: 99 }, what: Pending::Tree { root: "/d".into(), shown: (false, false) } });
         h.app.handle_response("local", json!({"id": 34, "ok": true, "entries": [["a.txt", false]]}));
         assert!(h.app.model.find_inflight.is_empty() && h.app.model.find_index.contains_key(&("local".to_string(), "/d".to_string())));
+    }
+
+    /// A search's lines found so far are shown before its answer (a big
+    /// folder's showed nothing till its end), in the window that asked,
+    /// matched again and by file and line; its answer then takes their
+    /// place. Another search's (an older one's) are not shown.
+    #[test]
+    fn a_search_shows_its_lines_as_found() {
+        use crate::model::{Origin, Request};
+        let mut h = crate::testkit::Harness::new(json!({}));
+        let s = &mut h.app.win.side;
+        (s.grep_job, s.grep_busy, s.grep, s.grep_q) = (5, true, None, "needle".into());
+        s.grep_key = Some(("local".into(), "/d".into(), crate::find::MatchMode::Text, "needle".into(), true, false, false));
+        s.grep_matcher = Some(std::sync::Arc::new(crate::find::Matcher::build(crate::find::MatchMode::Text, "needle", crate::find::Target::Line, Some(false)).unwrap()));
+        let asked = |h: &mut crate::testkit::Harness, id, job| h.app.model.pending.insert(("local".into(), id), Request { sent: Instant::now(), origin: Origin { win: 0 }, what: Pending::Grep(job) });
+        asked(&mut h, 41, 5);
+        let lines = |h: &crate::testkit::Harness| h.app.win.side.grep.as_ref().map(|g| g["hits"].as_array().unwrap().iter().map(|x| format!("{}:{}", x[0].as_str().unwrap(), x[1])).collect::<Vec<_>>());
+        h.app.handle_response("local", json!({"id": 41, "ok": true, "partial": true, "hits": [["/d/b.txt", 3, "a needle"], ["/d/b.txt", 9, "no match here"]]}));
+        h.app.handle_response("local", json!({"id": 41, "ok": true, "partial": true, "hits": [["/d/a.txt", 2, "Needle"]]}));
+        assert_eq!(lines(&h), Some(vec!["/d/a.txt:2".to_string(), "/d/b.txt:3".into()]), "matched again, by file and line");
+        let g = h.app.win.side.grep.clone().unwrap();
+        assert!(g["partial"] == true && g["root"] == "/d" && g["hits"][0][3] == json!([[0, 6]]), "{g}");
+        assert!(h.app.win.side.grep_busy && h.app.model.pending.contains_key(&("local".into(), 41)), "still going on");
+        // An older search's: not shown.
+        asked(&mut h, 40, 4);
+        h.app.handle_response("local", json!({"id": 40, "ok": true, "partial": true, "hits": [["/d/old.txt", 1, "needle"]]}));
+        assert_eq!(lines(&h).unwrap().len(), 2);
+        // The answer: in their place.
+        h.app.handle_response("local", json!({"id": 41, "ok": true, "root": "/d", "hits": [["/d/a.txt", 2, "Needle"], ["/d/b.txt", 3, "a needle"], ["/d/c.txt", 1, "needle"]], "stopped": false}));
+        assert_eq!(lines(&h).unwrap().len(), 3);
+        assert!(h.app.win.side.grep.as_ref().unwrap()["partial"].is_null() && !h.app.win.side.grep_busy);
+        // One that fails after some were found: they stay, said so.
+        (h.app.win.side.grep_job, h.app.win.side.grep) = (6, None);
+        asked(&mut h, 42, 6);
+        h.app.handle_response("local", json!({"id": 42, "ok": true, "partial": true, "hits": [["/d/a.txt", 2, "Needle"]]}));
+        h.app.handle_response("local", json!({"id": 42, "ok": false, "error": "agent offline"}));
+        let g = h.app.win.side.grep.clone().unwrap();
+        assert!(g["partial"].is_null() && g["failed"] == true && g["hits"].as_array().unwrap().len() == 1, "{g}");
+        assert!(h.app.win.side.grep_err.as_deref().is_some_and(|e| e.contains("agent offline")));
     }
 
     /// An open folder that could not be listed says why under it (it

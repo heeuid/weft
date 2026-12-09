@@ -150,7 +150,12 @@ impl App {
         let hits = res["hits"].as_array().cloned().unwrap_or_default();
         // The matched part of each line gets the find background.
         let base = res["root"].as_str().unwrap_or("").replace('\\', "/");
-        let more = if res["stopped"].as_bool().unwrap_or(false) {
+        // Found so far, the search going on.
+        let more = if res["partial"].as_bool().unwrap_or(false) {
+            " so far"
+        } else if res["failed"].as_bool().unwrap_or(false) {
+            " (found before it failed)"
+        } else if res["stopped"].as_bool().unwrap_or(false) {
             " (stopped: found before it was)"
         } else if res["truncated"].as_bool().unwrap_or(false) {
             " (truncated)"

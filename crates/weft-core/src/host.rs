@@ -175,7 +175,7 @@ XDG_DOWNLOAD_DIR=\"$HOME/다운로드\"
         let search = |mode: MatchMode, q: &str, icase: bool, hidden| -> Vec<String> {
             let m = Matcher::build(mode, q, Target::Line, Some(!icase)).unwrap();
             let (p, regex, icase) = m.grep();
-            let v = local_grep(&root, &p, icase, regex, hidden, true, Some(&m), 500, 400, &AtomicBool::new(false)).unwrap();
+            let v = local_grep(&root, &p, icase, regex, hidden, true, Some(&m), 500, 400, &AtomicBool::new(false), None).unwrap();
             let mut l: Vec<String> = v["hits"].as_array().unwrap().iter().map(|h| h[2].as_str().unwrap().to_string()).collect();
             l.sort();
             l
@@ -201,7 +201,7 @@ XDG_DOWNLOAD_DIR=\"$HOME/다운로드\"
         std::fs::write(d.join("a.c"), "void Start(int x);\nStart here\nrestart(\n").unwrap();
         let root = d.display().to_string();
         let lines = |p: &str, icase, rx| -> Result<Vec<String>, String> {
-            let v = local_grep(&root, p, icase, rx, false, true, None, 500, 400, &AtomicBool::new(false))?;
+            let v = local_grep(&root, p, icase, rx, false, true, None, 500, 400, &AtomicBool::new(false), None)?;
             Ok(v["hits"].as_array().unwrap().iter().map(|h| h[2].as_str().unwrap().to_string()).collect())
         };
         assert_eq!(lines("Start(", false, false).unwrap(), ["void Start(int x);"], "text: ( is a character");
@@ -226,9 +226,9 @@ XDG_DOWNLOAD_DIR=\"$HOME/다운로드\"
         std::fs::write(d.join("sub/b.txt"), "a needle two\n").unwrap();
         let root = d.display().to_string().replace('\\', "/");
         let stop = AtomicBool::new(true);
-        let v = local_grep(&root, "needle", false, false, false, true, None, 500, 400, &stop).unwrap();
+        let v = local_grep(&root, "needle", false, false, false, true, None, 500, 400, &stop, None).unwrap();
         assert_eq!((v["stopped"].as_bool(), v["hits"].as_array().unwrap().len()), (Some(true), 0), "stopped: none read");
-        let v = local_grep(&root, "needle", false, false, false, true, None, 500, 400, &AtomicBool::new(false)).unwrap();
+        let v = local_grep(&root, "needle", false, false, false, true, None, 500, 400, &AtomicBool::new(false), None).unwrap();
         assert_eq!((v["stopped"].as_bool(), v["hits"].as_array().unwrap().len()), (Some(false), 2));
 
         let data = std::env::temp_dir().join(format!("weft-grep-stop-data-{}", std::process::id()));
@@ -241,7 +241,8 @@ XDG_DOWNLOAD_DIR=\"$HOME/다운로드\"
         let mut got = std::collections::HashMap::new();
         let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while got.len() < 4 && std::time::Instant::now() < end {
-            for r in conn.poll() {
+            // (Not the lines found so far: the answers.)
+            for r in conn.poll().into_iter().filter(|r| r["partial"] != true) {
                 got.insert(r["id"].as_u64().unwrap(), r);
             }
             thread::sleep(std::time::Duration::from_millis(10));
@@ -280,6 +281,137 @@ agent.op_grep_stop({{"job": 4}})
 assert not agent._searching[1].is_set(), "the stop of another leaves it"
 agent.op_grep_stop({{"job": 5}})
 assert agent._searching[1].is_set(), "its own stop"
+print("agent ok")
+"#
+        );
+        let out = Command::new(crate::pty::tests::python()).args(["-c", &code]).stdin(Stdio::null()).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("agent ok"), "{}", String::from_utf8_lossy(&out.stderr));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A search's lines are handed on as found, before its answer (a big
+    /// folder's showed nothing till its end): here, through a Conn, and by
+    /// the agent each way it searches; all of them, none past the limit.
+    /// The folders Files leaves out are left out; the agent's Python reads
+    /// a fuzzy word on a long line in one pass, and GNU grep gets \d as
+    /// [0-9].
+    #[test]
+    fn a_search_shows_what_it_found_so_far() {
+        let d = std::env::temp_dir().join(format!("weft-grep-found-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for i in 0..30 {
+            let sub = d.join(format!("d{i}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join("f.txt"), format!("needle {i}\nhay\nneedle again {i}\n")).unwrap();
+        }
+        for skip in [".venv", "venv", "build", "dist", ".cache", ".tox"] {
+            std::fs::create_dir_all(d.join(skip)).unwrap();
+            std::fs::write(d.join(skip).join("s.txt"), "needle skipped\n").unwrap();
+        }
+        let root = d.display().to_string().replace('\\', "/");
+        // Here: every line handed on, each once.
+        for limit in [500, 7] {
+            let all = Arc::new(Mutex::new(Vec::new()));
+            let into = all.clone();
+            let found: Mutex<Box<dyn FnMut(Vec<Value>) + Send>> = Mutex::new(Box::new(move |h| into.lock().unwrap().extend(h)));
+            let v = local_grep(&root, "needle", false, false, true, false, None, limit, 400, &AtomicBool::new(false), Some(&found)).unwrap();
+            let hits = v["hits"].as_array().unwrap();
+            assert_eq!(hits.len(), 60.min(limit), "the skipped folders left out: {hits:?}");
+            let mut handed: Vec<String> = all.lock().unwrap().iter().map(|h| h.to_string()).collect();
+            let mut answered: Vec<String> = hits.iter().map(|h| h.to_string()).collect();
+            handed.sort();
+            answered.sort();
+            assert_eq!(handed, answered, "limit {limit}");
+        }
+        // What git ignores searched: those folders too (a build folder git
+        // keeps is no build output).
+        let v = local_grep(&root, "needle", false, false, true, true, None, 500, 400, &AtomicBool::new(false), None).unwrap();
+        assert_eq!(v["hits"].as_array().unwrap().len(), 66);
+        // The first line handed on at once, not with the answer: a file
+        // found, then a long read (a stop at the first line handed on).
+        {
+            let stop = Arc::new(AtomicBool::new(false));
+            let s2 = stop.clone();
+            let found: Mutex<Box<dyn FnMut(Vec<Value>) + Send>> = Mutex::new(Box::new(move |_| s2.store(true, Ordering::Relaxed)));
+            let v = local_grep(&root, "needle", false, false, true, false, None, 500, 400, &stop, Some(&found)).unwrap();
+            assert!(v["stopped"] == true && v["hits"].as_array().unwrap().len() < 60, "handed on before the end: {}", v["hits"].as_array().unwrap().len());
+        }
+        // Through a Conn: the lines before the answer, with its id.
+        let data = std::env::temp_dir().join(format!("weft-grep-found-data-{}", std::process::id()));
+        let mut conn = Conn::open(Profile::local(), &DataDir::at(data.clone()), || {}, None);
+        let id = conn.request_value(json!({"op": "grep", "job": 1, "path": root, "pattern": "needle", "hidden": true, "ignored": false}));
+        let (mut parts, mut answer) = (0, None);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while answer.is_none() && std::time::Instant::now() < end {
+            for r in conn.poll() {
+                assert_eq!(r["id"].as_u64(), Some(id));
+                if r["partial"] == true {
+                    assert!(answer.is_none(), "after the answer");
+                    parts += r["hits"].as_array().unwrap().len();
+                } else {
+                    answer = Some(r);
+                }
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let answer = answer.expect("answered");
+        assert_eq!((parts, answer["hits"].as_array().unwrap().len()), (60, 60));
+
+        // The agent: each way, what it sends (send) before its answer.
+        let agent_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../remote").replace('\\', "/");
+        let code = format!(
+            r#"
+import sys, time, shutil
+sys.dont_write_bytecode = True
+sys.path.insert(0, {agent_dir:?})
+import agent
+root = {root:?}
+sent = []
+agent.send = sent.append
+which = shutil.which
+for blocked in ("", "rg", "rg grep"):
+    if blocked == "" and not which("rg") or blocked == "rg" and not agent._grep_kind():
+        continue
+    shutil.which = lambda n, *a: None if n in blocked.split() else which(n, *a)
+    for limit in (500, 7):
+        del sent[:]
+        r = agent.op_grep({{"id": 9, "job": 1, "path": root, "pattern": "needle", "hidden": True, "ignored": False, "limit": limit}})
+        assert all(m["id"] == 9 and m["partial"] is True for m in sent), sent
+        handed = sorted(map(repr, sum((m["hits"] for m in sent), [])))
+        assert len(r["hits"]) == min(60, limit) and handed == sorted(map(repr, r["hits"])), (blocked, limit, len(handed), r)
+    # No id (a test's, an old weft's): nothing before the answer.
+    del sent[:]
+    r = agent.op_grep({{"job": 1, "path": root, "pattern": "needle", "hidden": True}})
+    assert sent == [] and len(r["hits"]) == 66, (sent, len(r["hits"]))
+shutil.which = which
+# The first at once; one found within 0.3 s of it sent by the timer, no
+# more found after it (a long read with none).
+del sent[:]
+f = agent._Found(3)
+f.add([["a", 1, "x"]])
+f.add([["b", 1, "x"]])
+assert len(sent) == 1, sent
+time.sleep(0.8)
+assert len(sent) == 2, sent
+f.close()
+assert len(sent) == 2 and not f.new
+# A fuzzy word's letters on a long line without its last: one pass (as one
+# regex Python tried every way).
+long = "a" * 3000 + "b" * 3000 + "c" * 3000
+search = agent._in_turn("a.*b.*c.*d.*e.*f.*g", 0)
+t = time.time()
+assert not search(long) and search("xaybzc d e f g")
+assert time.time() - t < 1, time.time() - t
+assert agent._in_turn("abc", 0) is None, "one piece: one regex"
+assert agent._ere_gnu(r"\d+[\d]\D\b\.") == r"[^[:space:]]+[\d].\.", agent._ere_gnu(r"\d+[\d]\D\b\.")
+assert agent._ere_lacks(r"\s\w\b\d", True) == "" and agent._ere_lacks(r"\s", False) == r"\s"
+assert agent._ere_lacks(r"[\d]", True) == r"\ in brackets" and agent._ere_lacks("[[:digit:]]x", True) == ""
+# What grep reads otherwise, never searched by it (it lost lines).
+for p in (r"foo\b{{end}}", r"x\B{{2}}", r"[\]]", r"[\-a]", "[[a-z]]", "[a-z&&[^aeiou]]", "[a--b]", "[a~~b]"):
+    assert agent._ere_lacks(p, True), p
+assert agent._ere_lacks("[]a]x[^]b][[:alpha:]-]", True) == ""
 print("agent ok")
 "#
         );
@@ -1222,7 +1354,7 @@ print(json.dumps([len(rg),len(gr)]))"#
         let root = dir.display().to_string().replace('\\', "/");
         let queries: &[(MatchMode, &[&str])] = &[
             (MatchMode::Text, &["needle", "NEEDLE", "foo.bar", "(a+b)*", "C:\\path", "$HOME", "^$", "한글", "é", "end$", "café"]),
-            (MatchMode::Regex, &["^needle", "foo\\.bar", "(n|N)eedle [a-z]+$", "^$", "\\{1\\}", "é$", "^(git|stash) ", "Start\\(int", "[[:digit:]]", "\\d", "(?i)needle", "ne+?dle", "\\bstash\\b"]),
+            (MatchMode::Regex, &["^needle", "foo\\.bar", "(n|N)eedle [a-z]+$", "^$", "\\{1\\}", "é$", "^(git|stash) ", "Start\\(int", "[[:digit:]]", "\\d", "(?i)needle", "ne+?dle", "\\bstash\\b", "^\\w+\\s\\w+$", "\\sstatus", "[\\d]", "\\D\\d"]),
             (MatchMode::Glob, &["*needle*", "needle", "st?sh*", "*(int*", "*.bar*", "[Cc]af*", "*$"]),
             (MatchMode::Fuzzy, &["ndl", "gst", "cafe", "한글", "nee crlf", "ndl hid"]),
         ];

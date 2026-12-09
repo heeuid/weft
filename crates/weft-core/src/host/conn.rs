@@ -201,7 +201,14 @@ impl Conn {
                             }
                             let (answers, wake) = (answers.clone(), wake.clone());
                             thread::spawn(move || {
-                                let mut res = local_op_until(&req, &stop);
+                                // A search's lines as found, before its answer
+                                // (as an agent's: "partial").
+                                let (to, woken, id) = (answers.clone(), wake.clone(), req["id"].clone());
+                                let found: Mutex<Box<dyn FnMut(Vec<Value>) + Send>> = Mutex::new(Box::new(move |hits| {
+                                    let _ = to.send(json!({"id": id, "ok": true, "partial": true, "hits": hits}));
+                                    woken();
+                                }));
+                                let mut res = if req["op"] == "grep" { local_op_found(&req, &stop, &found) } else { local_op_until(&req, &stop) };
                                 res["id"] = req["id"].clone();
                                 let _ = answers.send(res);
                                 wake();
@@ -336,7 +343,9 @@ impl Conn {
                                 self.status = ConnStatus::Ready;
                                 self.info = v;
                             } else {
-                                if let Some(id) = v.get("id").and_then(Value::as_u64) {
+                                // (A search's lines as found: its answer is
+                                // still to come.)
+                                if let Some(id) = v.get("id").and_then(Value::as_u64).filter(|_| v.get("partial") != Some(&Value::Bool(true))) {
                                     self.waiting.remove(&id);
                                 }
                                 out.push(v);

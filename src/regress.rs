@@ -8511,7 +8511,8 @@ fn the_search_tab_searches_as_typed() {
 
 /// Two searches one after the other: what the second found is shown, the
 /// first's answer (stopped, or there first) not over it. While one goes
-/// on: its seconds and Stop, which asks its host to stop it.
+/// on: its seconds and Stop, which asks its host to stop it, and what it
+/// found so far.
 #[test]
 fn a_search_is_replaced_or_stopped() {
     let (mut h, _dir) = tree_harness();
@@ -8535,8 +8536,11 @@ fn a_search_is_replaced_or_stopped() {
     // to stop.
     h.app.win.side.grep_busy = true;
     h.app.win.side.grep_on = Some(("local".into(), std::time::Instant::now() - std::time::Duration::from_secs(12)));
+    // What it found so far shown, said so (app::tests has how they come).
+    h.app.win.side.grep.as_mut().unwrap()["partial"] = json!(true);
     h.frames(1);
     assert!(h.shows("12 s") && h.has("Stop"), "its seconds and Stop");
+    assert!(h.shows("1 matches so far") && h.shows("Needle two"), "found so far");
     h.click_text("Stop");
     // (As every request to it, in this PC's log.)
     let logged = || {
