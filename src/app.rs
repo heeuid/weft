@@ -2121,7 +2121,7 @@ impl Pending {
     pub fn for_window_only(&self) -> bool {
         matches!(
             self,
-            Pending::Procs | Pending::Grep(_) | Pending::GrepStop | Pending::DiffDoc { .. } | Pending::GitLog { .. } | Pending::GitRefs { .. } | Pending::GitLastMessage { .. } | Pending::Lsp(crate::lsp_app::Asked::Lines { .. })
+            Pending::Procs | Pending::Grep(_) | Pending::GrepStop | Pending::DiffDoc { .. } | Pending::GitDetails { .. } | Pending::GitLog { .. } | Pending::GitRefs { .. } | Pending::GitLastMessage { .. } | Pending::Lsp(crate::lsp_app::Asked::Lines { .. })
         )
     }
 }
@@ -2146,6 +2146,9 @@ pub enum Pending {
     GitUnderwayApply { top: String, names: Vec<String> },
     /// A page of a work tree's log (crate::gitlog_ui), by its asking.
     GitLog { top: String, asking: u64 },
+    /// A commit in the Git tab's History told whole (crate::gitlog_ui),
+    /// for which commit and path searched.
+    GitDetails { top: String, want: (String, Vec<String>) },
     /// The branches and tags a work tree's log may show.
     GitRefs { top: String, asking: u64 },
     /// The last commit's message (Amend ticked).
@@ -4520,6 +4523,7 @@ impl App {
             Pending::DiffDoc { id, asking } => self.on_diff(id, asking, ok, &r, err),
             Pending::Lsp(asked) => self.on_lsp_reply(host, asked, ok, &r, err),
             Pending::GitLog { top, asking } => self.on_git_log(host, top, asking, ok, &r, err),
+            Pending::GitDetails { top, want } => self.on_git_details(host, top, want, ok, &r, err),
             Pending::GitRefs { top, asking } => self.on_git_refs(host, top, asking, ok, &r),
             Pending::GitLastMessage { top } => self.on_git_last_message(host, top, ok, &r),
             Pending::GitRefList { top, asking } => self.on_git_ref_list(host, top, asking, false, ok, &r, err),

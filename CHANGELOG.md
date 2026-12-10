@@ -5,6 +5,24 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## 0.20.2
+
+Changed
+- **A commit clicked in the Git tab's Log opens under its row, told
+  whole.** Its whole message (the body too, which the list never showed),
+  who wrote it and when, who committed it if another or later (a rebase,
+  a cherry-pick), its hash with Copy hash and Copy message, its parents as
+  links (one clicked goes to that commit), its branches and tags, and the
+  files it changed with their added and removed lines (a merge's from its
+  first parent). A file clicked shows its changes alone, double-clicked in
+  a tab of its own; the commit's whole diff still shows beside as before.
+  Files are listed by their name, their folder after it. The graph's
+  lines go on through it; ↑ ↓ move it along with the selection (a page
+  is the view's height); a click on the commit again, its ✕ or ← folds
+  it, → opens it again. A log searched by a path lists the files under
+  that path (a commit with none there is still told). The row menu's
+  "Copy message", which copied the first line only, is now "Copy subject".
+
 ## 0.20.1
 
 Fixed

@@ -82,6 +82,116 @@ pub fn parse(out: &str) -> Vec<Commit> {
         .collect()
 }
 
+/// A commit as `git show` tells it all (`show_args`): its whole message,
+/// who wrote it and when, who committed it and when, the files it changed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Details {
+    pub hash: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    /// Seconds since 1970.
+    pub time: i64,
+    pub committer: String,
+    pub committer_email: String,
+    pub committed: i64,
+    pub refs: Vec<String>,
+    /// The subject, a blank line, the body (no line end after it).
+    pub message: String,
+    /// The files it changed (a merge's: from its first parent).
+    pub files: Vec<FileStat>,
+}
+
+/// A file a commit changed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileStat {
+    /// git's letter: A, M, D, R (renamed), C (copied), T (its type).
+    pub status: char,
+    pub path: String,
+    /// Renamed or copied: from where.
+    pub old_path: Option<String>,
+    /// Lines added and removed (None: a binary file).
+    pub lines: Option<(usize, usize)>,
+}
+
+impl Details {
+    /// Its message's first line, and what follows it (blank lines left out).
+    pub fn subject_body(&self) -> (&str, &str) {
+        let (s, b) = self.message.split_once('\n').unwrap_or((&self.message, ""));
+        (s.trim_end_matches('\r'), b.trim_matches(['\n', '\r']))
+    }
+}
+
+/// git's arguments for a commit's `Details`, its files only those under
+/// `paths` (none: all). diff-tree --always: told even with no file changed
+/// there (git show then says nothing at all); a signature's lines not
+/// printed before it, whatever log.showSignature says; a merge's files from
+/// its first parent, as its diff shows them (crate::diffview's -m
+/// --first-parent; --diff-merges is git 2.31's, newer than some hosts').
+pub fn show_args(rev: &str, paths: &[String]) -> Vec<String> {
+    let format = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%D%x1f%B";
+    let mut a: Vec<String> = ["-c", "log.showSignature=false", "diff-tree", "--no-color", "-z", "-r", "--always", "--root", "-m", "--first-parent", "--raw", "--numstat", "-M", format, rev, "--"].map(String::from).to_vec();
+    a.extend(paths.iter().cloned());
+    a
+}
+
+/// `show_args`' answer read: the message last, so a field mark in it is
+/// the message's (a NUL, which no message has, ends it).
+pub fn parse_details(out: &str) -> Option<Details> {
+    let (head, rest) = out.split_once('\0').unwrap_or((out, ""));
+    let f: Vec<&str> = head.splitn(10, '\x1f').collect();
+    if f.len() < 10 || !full_hash(f[0]) || !f[1].split_whitespace().all(full_hash) {
+        return None;
+    }
+    // Then each file as --raw tells it (`:modes hashes R100`, its path or
+    // two), then as --numstat (`added\tremoved\tpath`, or empty and two
+    // paths), in the same order; a merge's from its other parents after,
+    // each with the commit told again (diff-tree -m): those not read.
+    let mut files: Vec<FileStat> = Vec::new();
+    let mut counts: Vec<Option<(usize, usize)>> = Vec::new();
+    let mut t = rest.trim_start_matches('\n').split('\0').filter(|s| !s.is_empty()).peekable();
+    while let Some(x) = t.next() {
+        if x.contains('\x1f') {
+            break;
+        }
+        if let Some(raw) = x.strip_prefix(':') {
+            let status = raw.split_whitespace().last().and_then(|s| s.chars().next()).unwrap_or('M');
+            let first = t.next().unwrap_or_default().to_string();
+            let file = if matches!(status, 'R' | 'C') {
+                FileStat { status, path: t.next().unwrap_or_default().to_string(), old_path: Some(first), lines: None }
+            } else {
+                FileStat { status, path: first, old_path: None, lines: None }
+            };
+            files.push(file);
+        } else {
+            let mut n = x.splitn(3, '\t');
+            let (a, r, path) = (n.next().unwrap_or(""), n.next().unwrap_or(""), n.next().unwrap_or(""));
+            if path.is_empty() {
+                // (Renamed: its two paths follow.)
+                t.next();
+                t.next();
+            }
+            counts.push(a.parse().ok().zip(r.parse().ok()));
+        }
+    }
+    for (f, c) in files.iter_mut().zip(counts) {
+        f.lines = c;
+    }
+    Some(Details {
+        hash: f[0].to_string(),
+        parents: f[1].split_whitespace().map(String::from).collect(),
+        author: f[2].to_string(),
+        email: f[3].to_string(),
+        time: f[4].trim().parse().ok()?,
+        committer: f[5].to_string(),
+        committer_email: f[6].to_string(),
+        committed: f[7].trim().parse().ok()?,
+        refs: f[8].split(", ").filter(|r| !r.is_empty()).map(String::from).collect(),
+        message: f[9].trim_end().to_string(),
+        files,
+    })
+}
+
 /// A commit's row of the graph.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GraphRow {
@@ -289,6 +399,32 @@ pub fn ago(time: i64, now: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_commit_is_told_whole() {
+        let h = "a".repeat(40);
+        let (p1, p2) = ("b".repeat(40), "c".repeat(40));
+        // As git -z says it: the files after a NUL, --raw's then --numstat's.
+        let files = "\n:100644 100644 2d8dd70 31e1507 M\0a.txt\0:100644 100644 1 2 R090\0old name.txt\0new name.txt\0:000000 100644 0 3 A\0pic.png\0\
+                     1\t2\ta.txt\x004\t0\t\0old name.txt\0new name.txt\0-\t-\tpic.png\0\
+                     {h}\x1f{p1} {p2}\x1fAnn\x1fann@x.org\x1f1\x1fBo\x1fbo@x.org\x1f1\x1f\x1fMerge side\n\0\n:000000 100644 0 4 A\0from the side.txt\0";
+        let files = files.replace("{h}", &h).replace("{p1}", &p1).replace("{p2}", &p2);
+        let out = format!("{h}\x1f{p1} {p2}\x1fAnn\x1fann@x.org\x1f1700000000\x1fBo\x1fbo@x.org\x1f1700000100\x1fHEAD -> main, tag: v1\x1fMerge side\n\nWhy, at length.\x1fstill the body\n\n\0{files}");
+        let d = parse_details(&out).unwrap();
+        assert_eq!((d.hash.as_str(), d.parents.len(), d.author.as_str(), d.time, d.committer.as_str(), d.committed), (h.as_str(), 2, "Ann", 1700000000, "Bo", 1700000100));
+        assert_eq!(d.refs, ["HEAD -> main", "tag: v1"]);
+        assert_eq!(d.subject_body(), ("Merge side", "Why, at length.\x1fstill the body"), "a field mark in the message is the message's");
+        let fs: Vec<_> = d.files.iter().map(|f| (f.status, f.path.as_str(), f.old_path.as_deref(), f.lines)).collect();
+        assert_eq!(fs, [('M', "a.txt", None, Some((1, 2))), ('R', "new name.txt", Some("old name.txt"), Some((4, 0))), ('A', "pic.png", None, None)], "a merge's: from its first parent only");
+        // No file changed (under the path searched): told all the same.
+        let none = parse_details(&format!("{h}\x1f\x1fA\x1fa@b\x1f1\x1fA\x1fa@b\x1f1\x1f\x1fempty\n\0")).unwrap();
+        assert_eq!((none.subject_body().0, none.files.len()), ("empty", 0));
+        // A subject alone; what is no commit (an error, a made-up hash) none.
+        let one = parse_details(&format!("{h}\x1f\x1fA\x1fa@b\x1f1\x1fA\x1fa@b\x1f1\x1f\x1fone line\n")).unwrap();
+        assert_eq!((one.subject_body(), one.parents.len()), (("one line", ""), 0));
+        assert!(parse_details("fatal: bad object").is_none() && parse_details("--output=x\x1f\x1fA\x1fa\x1f1\x1fA\x1fa\x1f1\x1f\x1fm").is_none());
+        assert_eq!(show_args("abc", &["sub/f".into()])[2..], ["diff-tree", "--no-color", "-z", "-r", "--always", "--root", "-m", "--first-parent", "--raw", "--numstat", "-M", "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%D%x1f%B", "abc", "--", "sub/f"]);
+    }
 
     /// A test's short name as a full hash (its letters, then 0s).
     fn hx(s: &str) -> String {

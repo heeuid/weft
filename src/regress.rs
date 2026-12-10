@@ -7596,7 +7596,10 @@ fn the_branches_section_checks_out_renames_stashes_and_deletes() {
 }
 
 /// The Git tab's History: the log with its branches and tags, found by
-/// its message; a commit clicked shows its changes in a tab; its menu
+/// its message; a commit clicked shows its changes in a tab and opens
+/// under its row told whole (its body, who, the files it changed: one
+/// clicked, its changes alone; its parent as a link), folded by a click
+/// again, its ✕ or ←, opened by →, left open by a double-click; its menu
 /// makes a branch there.
 #[test]
 fn the_history_finds_and_shows_commits() {
@@ -7618,7 +7621,7 @@ fn the_history_finds_and_shows_commits() {
     assert!(git(&dir, &["add", "b.txt"]) && git(&dir, &["commit", "-q", "-m", "on the side"]));
     assert!(git(&dir, &["checkout", "-q", "main"]));
     std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
-    assert!(git(&dir, &["commit", "-q", "-am", "the needle commit"]));
+    assert!(git(&dir, &["commit", "-q", "-am", "the needle commit", "-m", "why: the body says it"]));
     assert!(git(&dir, &["merge", "-q", "--no-edit", "side"]) && git(&dir, &["tag", "v1"]));
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": true, "follow_cwd": false}));
     let root = dir.display().to_string().replace('\\', "/");
@@ -7691,6 +7694,47 @@ fn the_history_finds_and_shows_commits() {
     let row = h.at("the needle commit");
     h.click(row);
     assert!(h.wait_for(15.0, |h| h.app.win.editor.tabs.iter().any(|f| f.diff.as_ref().is_some_and(|d| matches!(d.spec, crate::diffview::DiffSpec::Commit { .. }) && !d.files.is_empty())) && h.has("two")), "its diff");
+    // Told whole under its row: its body, who, the file it changed, copy
+    // buttons.
+    let shown = |h: &Harness| {
+        h.app.win.editor.tabs.iter().find_map(|f| match f.diff.as_ref().map(|d| &d.spec) {
+            Some(crate::diffview::DiffSpec::Commit { rev, paths }) => Some((rev.clone(), paths.clone())),
+            _ => None,
+        })
+    };
+    let needle_hash = out(&dir, &["rev-parse", "HEAD^1"]).trim().to_string();
+    let told = |h: &Harness| h.shows("why: the body says it") && h.shows("weft test <t@example.com>") && h.has("1 file changed") && h.has("Copy message") && h.has("a.txt");
+    // (It was the one selected, by the keys, its details open: clicked
+    // again, they fold; clicked once more, they open.)
+    assert!(h.wait_for(5.0, |h| !h.shows("why: the body says it")), "folded by a click on the one selected");
+    h.click(h.at("the needle commit"));
+    assert!(h.wait_for(15.0, told), "the commit told whole: {:?}", h.texts.iter().map(|t| &t.0).take(80).collect::<Vec<_>>());
+    assert_eq!(shown(&h), Some((needle_hash.clone(), Vec::new())));
+    // Under its row, above the rows after it.
+    let (row_y, body_y) = (h.find("the needle commit").unwrap().top(), h.find("why: the body says it").unwrap().top());
+    assert!(body_y > row_y, "under its row: {row_y} {body_y}");
+    // A file in it: that file's changes alone.
+    h.click(h.at_exact("a.txt"));
+    assert!(h.wait_for(15.0, |h| shown(h) == Some((needle_hash.clone(), vec!["a.txt".to_string()]))), "the file's changes: {:?}", shown(&h));
+    // Its parent (not in the list found): its changes.
+    let parent = out(&dir, &["rev-parse", "HEAD^1^"]).trim().to_string();
+    h.click(h.at_exact(&parent[..7]));
+    assert!(h.wait_for(15.0, |h| shown(h).is_some_and(|s| s.0 == parent)), "the parent's changes: {:?}", shown(&h));
+    // Its ✕: folded.
+    h.click(h.at_exact("\u{2715}"));
+    assert!(h.wait_for(5.0, |h| !h.shows("why: the body says it")), "folded by its ✕");
+    h.click(h.at("the needle commit"));
+    assert!(h.wait_for(5.0, told), "shown again");
+    // By keys, the list having them (a click in it): ← folds, → opens.
+    h.key(Key::ArrowLeft, Modifiers::NONE);
+    assert!(h.wait_for(5.0, |h| !h.shows("why: the body says it")), "← folds");
+    h.key(Key::ArrowRight, Modifiers::NONE);
+    assert!(h.wait_for(5.0, told), "→ opens");
+    // A double-click on the one open: its details left open (its first
+    // click's folding undone).
+    h.double_click(h.at("the needle commit"));
+    h.frames(3);
+    assert!(h.wait_for(5.0, told), "the details still open after a double-click");
     // A branch made there (each step waited for: the diff tab opening
     // moves the list; a failure says git's own words).
     let said = |h: &Harness| h.app.win.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>();

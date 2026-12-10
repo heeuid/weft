@@ -44,6 +44,9 @@ pub enum ListKey {
     Enter,
     /// Stage / unstage (the Changes).
     Space,
+    /// ← (true) and → (false): what a row has under it folded or opened
+    /// (the Log's commit told whole), as a tree's rows are.
+    Fold(bool),
 }
 
 /// This frame's list key, taken, while `id` has the keyboard (`behind`:
@@ -83,6 +86,10 @@ pub fn list_key(ui: &Ui, id: egui::Id, page: usize, behind: bool) -> Option<List
             ListKey::Enter
         } else if take(Key::Space) {
             ListKey::Space
+        } else if take(Key::ArrowLeft) {
+            ListKey::Fold(true)
+        } else if take(Key::ArrowRight) {
+            ListKey::Fold(false)
         } else {
             return None;
         })
