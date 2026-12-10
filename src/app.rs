@@ -1663,6 +1663,10 @@ pub struct SideView {
     pub band: Option<(egui::Pos2, bool, Vec<String>)>,
 }
 
+/// The names (and whether each is a folder) found in a folder, or why
+/// none could be (a pattern still being typed).
+pub type NamesFound = std::sync::Arc<Result<Vec<(String, bool)>, String>>;
+
 pub struct SideState {
     pub tab: SideTab,
     pub root: Option<(String, String)>,
@@ -1713,6 +1717,9 @@ pub struct SideState {
     pub band: Option<(egui::Pos2, bool, Vec<String>)>,
     /// A path typed in the filter: what its host says of it.
     pub goto: Option<GoTo>,
+    /// The names found in a folder typed, by what was looked for there
+    /// (crate::ui_panels::side::files).
+    pub typed_found: Vec<(u64, NamesFound)>,
     /// A path to be shown in the tree ("Show in the tree"; its host, since
     /// when): scrolled to once its row is there (its folders may still be
     /// being listed), then forgotten; forgotten too after a while.
@@ -1863,6 +1870,7 @@ impl SideState {
             expanded: HashSet::new(),
             filter: String::new(),
             goto: None,
+            typed_found: Vec::new(),
             reveal: None,
             grep_q: String::new(),
             grep_icase: searched.files_icase,

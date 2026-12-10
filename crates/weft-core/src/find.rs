@@ -86,6 +86,38 @@ impl MatchMode {
     pub fn ignores_case(self, case: bool) -> bool {
         !case
     }
+
+    /// The characters that make a pattern in the mode, not text: glob's
+    /// (its ( ) + are text, as globset has them), regex's; text and fuzzy
+    /// have none.
+    pub fn pattern_chars(self) -> &'static str {
+        match self {
+            MatchMode::Glob => "*?[]{}",
+            MatchMode::Regex => ".*?[]{}()|^$+",
+            MatchMode::Text | MatchMode::Fuzzy => "",
+        }
+    }
+
+    /// Whether a `\` escapes the character after it, as in glob and regex
+    /// (text and fuzzy have no escape).
+    pub fn escapes(self) -> bool {
+        matches!(self, MatchMode::Glob | MatchMode::Regex)
+    }
+
+    /// `s` written so the mode reads it as the text it is (`q \(y\)` in
+    /// regex, `\[1\]` in glob).
+    pub fn literal(self, s: &str) -> String {
+        if !self.escapes() {
+            return s.to_string();
+        }
+        s.chars().fold(String::new(), |mut out, c| {
+            if c == '\\' || self.pattern_chars().contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+            out
+        })
+    }
 }
 
 /// What a query is matched against.
@@ -624,9 +656,123 @@ pub fn search(m: &Matcher, paths: &[(String, bool)], limit: usize) -> (Vec<(usiz
     (hits.into_iter().map(|(i, _, pos)| (i, pos)).collect(), total)
 }
 
+/// One folder of a path typed (or its last name), read with a match
+/// mode's rules: where it is in the query, and what it stands for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathPart {
+    /// Its bytes in the query, a separator after it left out.
+    pub start: usize,
+    pub end: usize,
+    /// The text it is when the mode reads it so: escapes taken out (glob's
+    /// `\[`, regex's `\(`), a regex's `.` the dot it also matches. None: a
+    /// pattern that matches other text too (`*.rs`, `a|b`, `\d`).
+    pub text: Option<String>,
+    /// A pattern of the mode is in it (a regex's `.` too).
+    pub pattern: bool,
+    /// A folder separator follows it.
+    pub sep: bool,
+}
+
+/// `q` read with `mode`'s rules folder by folder, as a shell reads a path
+/// with wildcards (`../run/qid-*`): `/` separates, and so does `\` where
+/// the mode has no escape (text, fuzzy) or, in a Windows path (`windows`),
+/// anywhere but before a pattern's character a Windows name may begin with
+/// (`C:\p \(x\)`, `\[1\]`, `\{a\}`; no name has `* ? |`, and a name's dot
+/// is the dot already: `C:\src\*.rs`, `~\.ssh`); elsewhere a `\` escapes
+/// what follows (glob: any character; regex: punctuation, its `\d` `\w`
+/// being patterns). What the parts mean as a path is the caller's.
+pub fn path_parts(mode: MatchMode, q: &str, windows: bool) -> Vec<PathPart> {
+    let special = mode.pattern_chars();
+    let win_escaped = match mode {
+        MatchMode::Regex => "()[]{}+",
+        MatchMode::Glob => "[]{}",
+        _ => "",
+    };
+    let mut parts = Vec::new();
+    let (mut start, mut text, mut exact, mut pattern) = (0, String::new(), true, false);
+    let mut cs = q.char_indices().peekable();
+    while let Some((i, c)) = cs.next() {
+        let next = cs.peek().map(|&(_, n)| n);
+        let sep = match c {
+            '/' => true,
+            '\\' if !mode.escapes() => true,
+            '\\' if windows && next.is_none_or(|n| !win_escaped.contains(n)) => true,
+            '\\' => {
+                match next {
+                    Some(n) if mode == MatchMode::Glob || !n.is_alphanumeric() => {
+                        text.push(n);
+                        cs.next();
+                    }
+                    // (A regex's \d, \b; a \ last: none yet.)
+                    _ => {
+                        exact = false;
+                        pattern = true;
+                        if next.is_some() {
+                            cs.next();
+                        }
+                    }
+                }
+                false
+            }
+            '.' if mode == MatchMode::Regex => {
+                text.push('.');
+                pattern = true;
+                false
+            }
+            c if special.contains(c) => {
+                exact = false;
+                pattern = true;
+                false
+            }
+            c => {
+                text.push(c);
+                false
+            }
+        };
+        if sep {
+            parts.push(PathPart { start, end: i, text: exact.then(|| std::mem::take(&mut text)), pattern, sep: true });
+            (start, exact, pattern) = (i + 1, true, false);
+            text.clear();
+        }
+    }
+    if start < q.len() || parts.is_empty() {
+        parts.push(PathPart { start, end: q.len(), text: exact.then_some(text), pattern, sep: false });
+    }
+    parts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_is_read_with_its_modes_rules() {
+        let read = |mode, q: &str, windows| path_parts(mode, q, windows).into_iter().map(|p| (p.text, p.pattern, p.sep)).collect::<Vec<_>>();
+        let t = |s: &str| Some(s.to_string());
+        // Regex: \.\. is .., a . the dot it also matches, (a|b) a pattern.
+        assert_eq!(read(MatchMode::Regex, r"\.\./run/qid-(141|ab)-", false), vec![(t(".."), false, true), (t("run"), false, true), (None, true, false)]);
+        assert_eq!(read(MatchMode::Regex, "../x", false), vec![(t(".."), true, true), (t("x"), false, false)]);
+        assert_eq!(read(MatchMode::Regex, r"p \(x\)\+/\d", false), vec![(t("p (x)+"), false, true), (None, true, false)]);
+        // Glob: ( ) are text, * a pattern, \[ the bracket.
+        assert_eq!(read(MatchMode::Glob, r"p (x)/\[1\]/*.rs", false), vec![(t("p (x)"), false, true), (t("[1]"), false, true), (None, true, false)]);
+        // Text and fuzzy: no escape, \ separates; * is text.
+        assert_eq!(read(MatchMode::Fuzzy, r"works\A\b*", false), vec![(t("works"), false, true), (t("A"), false, true), (t("b*"), false, false)]);
+        // A Windows path: \ before a letter separates, before ( it escapes;
+        // before a dot, a * or _ it separates (no name has *; .ssh is a name).
+        assert_eq!(read(MatchMode::Regex, r"C:\Users\p \(x\)", true), vec![(t("C:"), false, true), (t("Users"), false, true), (t("p (x)"), false, false)]);
+        assert_eq!(read(MatchMode::Regex, r"C:\me\.ssh\_x\", true), vec![(t("C:"), false, true), (t("me"), false, true), (t(".ssh"), true, true), (t("_x"), false, true)]);
+        assert_eq!(read(MatchMode::Glob, r"C:\src\*.rs", true), vec![(t("C:"), false, true), (t("src"), false, true), (None, true, false)]);
+        assert_eq!(read(MatchMode::Glob, r"C:\\[1\]\a", true), vec![(t("C:"), false, true), (t("[1]"), false, true), (t("a"), false, false)]);
+        assert_eq!(read(MatchMode::Glob, r"\[1\]\a", false), vec![(t("[1]a"), false, false)], "elsewhere \\ escapes any");
+        // A leading /, a trailing one: an empty part, none after.
+        assert_eq!(read(MatchMode::Text, "/a/", false), vec![(t(""), false, true), (t("a"), false, true)]);
+        // Where each is in the query.
+        let p = path_parts(MatchMode::Regex, r"\.\./run/q", false);
+        assert_eq!((p[1].start, p[1].end, p[2].start), (5, 8, 9));
+        assert_eq!(MatchMode::Regex.literal("q (y).rs"), r"q \(y\)\.rs");
+        assert_eq!(MatchMode::Glob.literal("[1] (y)"), r"\[1\] (y)");
+        assert_eq!(MatchMode::Fuzzy.literal("q (y)"), "q (y)");
+    }
 
     fn names(mode: MatchMode, q: &str, paths: &[&str]) -> Vec<String> {
         let list: Vec<(String, bool)> = paths.iter().map(|p| (p.to_string(), false)).collect();

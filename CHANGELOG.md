@@ -5,6 +5,26 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## Unreleased
+
+Fixed
+- **A path typed in Files' filter is read with the match mode's rules,
+  then as a path.** In regex, `../run/qid-(141|ab)-` and
+  `\.\./run/qid-(141|ab)-` list the two names in `../run` that start
+  so (they found nothing: the path was taken whole as text, or `\.\.`
+  not as a path at all); a glob after the folders is matched with the
+  whole name (`../run/qid-[19]*`), fuzzy with the letters in order, text
+  with what starts so, the same in and outside the folder shown. A folder
+  found that way is gone on into with its name as the mode reads it.
+  Outside the folder shown, a pattern past one folder (`../a/*/b`) says
+  that only the last name can be one there, and a regex still being typed
+  (`qid-(ab`) says why it finds nothing. A regex of full paths is matched
+  from the path's start. In a Windows path (`C:\…`, `\\server\…`, `~\…`)
+  a `\` ends a folder before a dot or a `*` too (`C:\Users\me\.ssh\`,
+  `C:\src\*.rs`), and a path pasted with ( ) in it in regex mode still has
+  its row to go there. A glob reads `[ ]` and `{ }` as the patterns they
+  are in a path too, as it does everywhere else (`\[2024\]` for the name).
+
 ## 0.20.0
 
 Added

@@ -978,6 +978,77 @@ fn a_path_typed_in_files_is_gone_to() {
     h.app.win.side.filter = "sub/*.txt".into();
     h.frames(5);
     assert!(h.app.win.side.goto.is_none(), "not asked of the host");
+    // Outside the folder shown, the mode's pattern after the folders typed
+    // (they nothing: `../run/qid-(141|ab)-` found none): read with the
+    // mode's rules first (`\.\.` is `..` in regex), then as a path, the
+    // pattern matched in the folder it names.
+    let run = root.join("run");
+    std::fs::create_dir_all(run.join("qid-ab-b")).unwrap();
+    std::fs::write(run.join("qid-ab-b").join("in.txt"), "x").unwrap();
+    std::fs::write(run.join("qid-141-a.txt"), "x").unwrap();
+    std::fs::write(run.join("qid-999-c.txt"), "x").unwrap();
+    h.app.set_root("local", &sub_s.replace('\\', "/"));
+    let only = |h: &Harness, yes: &[&str], no: &[&str]| yes.iter().all(|n| h.shows(n)) && !no.iter().any(|n| h.shows(n));
+    h.app.model.settings.find_mode = MatchMode::Regex;
+    for q in ["../run/qid-(141|ab)-", "\\.\\./run/qid-(141|ab)-"] {
+        h.app.win.side.filter = q.into();
+        assert!(h.wait_for(20.0, |h| only(h, &["qid-141-a.txt", "qid-ab-b/"], &["qid-999-c.txt"])), "regex {q}: the two");
+    }
+    h.app.win.side.filter = "../run/qid-.*-c".into();
+    assert!(h.wait_for(20.0, |h| only(h, &["qid-999-c.txt"], &["qid-141-a.txt"])), "regex: from a name's start");
+    // (The folder listed by now: what is not shown is not there.)
+    h.app.win.side.filter = "../run/id-(1)".into();
+    h.frames(3);
+    assert!(!h.shows("qid-141-a.txt"), "regex: a name's start, not inside it");
+    h.app.win.side.filter = "../run/qid-(ab".into();
+    assert!(h.wait_for(5.0, |h| h.shows("unclosed group")), "a regex still being typed: why it finds none");
+    assert!(!h.shows("qid-ab-b/"));
+    h.app.model.settings.find_mode = MatchMode::Glob;
+    h.app.win.side.filter = "../run/qid-[19]*".into();
+    assert!(h.wait_for(20.0, |h| only(h, &["qid-141-a.txt", "qid-999-c.txt"], &["qid-ab-b/"])), "glob: the whole name");
+    h.app.model.settings.find_mode = MatchMode::Fuzzy;
+    h.app.win.side.filter = "../run/q9c".into();
+    assert!(h.wait_for(20.0, |h| only(h, &["qid-999-c.txt"], &["qid-141-a.txt"])), "fuzzy: the letters in order");
+    h.app.model.settings.find_mode = MatchMode::Text;
+    h.app.win.side.filter = "../run/qid-1".into();
+    assert!(h.wait_for(20.0, |h| only(h, &["qid-141-a.txt"], &["qid-999-c.txt"])), "text: what starts so");
+    h.app.win.side.filter = "../run/id-1".into();
+    h.frames(3);
+    assert!(!h.shows("qid-141-a.txt"), "text: what starts so, not what has it");
+    // A folder found by a pattern: gone on into, its name as the mode reads it.
+    h.app.model.settings.find_mode = MatchMode::Regex;
+    h.app.win.side.filter = "../run/qid-(ab)".into();
+    assert!(h.wait_for(20.0, |h| h.shows("qid-ab-b/")));
+    h.click_text("qid-ab-b/");
+    assert_eq!(h.app.win.side.filter, "../run/qid-ab-b/");
+    assert!(h.wait_for(20.0, |h| h.shows("in.txt")), "what is in it");
+    std::fs::create_dir_all(run.join("a.b(1)")).unwrap();
+    std::fs::write(run.join("a.b(1)").join("k.txt"), "x").unwrap();
+    h.app.win.side.filter = "../run/a\\.b".into();
+    assert!(h.wait_for(20.0, |h| h.shows("a.b(1)/")));
+    h.click_text("a.b(1)/");
+    assert_eq!(h.app.win.side.filter, "../run/a.b\\(1\\)/", "its ( ) escaped, its dot a folder's");
+    assert!(h.wait_for(20.0, |h| h.shows("k.txt")), "what is in it");
+    // A Windows path's \ before a dot, a * (no name has one): a folder's end.
+    if cfg!(windows) {
+        std::fs::create_dir_all(run.join(".dot")).unwrap();
+        std::fs::write(run.join(".dot").join("in-dot.txt"), "x").unwrap();
+        let win = run.display().to_string().replace('/', "\\");
+        h.app.win.side.filter = format!("{win}\\.dot\\");
+        assert!(h.wait_for(20.0, |h| h.shows("in-dot.txt")), "regex: {win}\\.dot\\");
+        h.app.model.settings.find_mode = MatchMode::Glob;
+        h.app.win.side.filter = format!("{win}\\*-c.txt");
+        assert!(h.wait_for(20.0, |h| only(h, &["qid-999-c.txt"], &["qid-141-a.txt"])), "glob: {win}\\*-c.txt");
+        // A path pasted, its ( ) a regex's group: still gone to as it is.
+        h.app.model.settings.find_mode = MatchMode::Regex;
+        std::fs::create_dir_all(run.join("p (x)")).unwrap();
+        h.app.win.side.filter = format!("{win}\\p (x)\\");
+        assert!(h.wait_for(20.0, |h| h.shows("outside this folder \u{00b7} click or Enter: show it")), "the row to go there");
+    }
+    // Past one folder outside it: only its last name can be a pattern, said.
+    h.app.model.settings.find_mode = MatchMode::Glob;
+    h.app.win.side.filter = "../run/*/in.txt".into();
+    assert!(h.wait_for(20.0, |h| h.shows("a pattern only in the last name")), "said");
 }
 
 /// A new memo takes typing at once, and its Save button writes it.
