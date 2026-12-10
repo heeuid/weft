@@ -5,7 +5,7 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
-## Unreleased
+## 0.19.0
 
 Added
 - **A terminal tab can be named**: a double click on it, "Rename tab…"
