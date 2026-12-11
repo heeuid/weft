@@ -189,7 +189,7 @@ impl App {
         };
         let trash = self.trash_of(&op.host);
         let on_windows = cfg!(windows) && self.profile(&op.host).is_local();
-        crate::widgets::dialog(ctx, title, vec2(400.0, 130.0)).open(&mut open).resizable(false).show(ctx, |ui| {
+        crate::widgets::dialog(ctx, title, vec2(400.0, 130.0)).question().open(&mut open).resizable(false).show(ctx, |ui| {
             let small = |s: String| RichText::new(s).size(11.5).color(theme::text_faint());
             if op.kind == FileOpKind::Delete {
                 if op.more.is_empty() {

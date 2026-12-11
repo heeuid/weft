@@ -99,6 +99,7 @@ impl App {
                     }
                     ui.label(small(parts.join(" · "), theme::text_dim()));
                 }
+                self.ui_popup_bar(ui);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let cut = |ui: &mut Ui, text: String, color: Color32| ui.add(egui::Label::new(small(text.clone(), color)).truncate()).on_hover_text(text);
                     if let Some(t) = self.active_pane().and_then(|p| p.trace.as_ref()) {
@@ -127,6 +128,86 @@ impl App {
                 });
             });
         });
+    }
+
+    /// The open dialogs (Help, Settings…), as a taskbar: the list of them
+    /// all (to bring one to the front, minimize, close), and a minimized
+    /// one as a button that brings it back. Laid right to left.
+    pub(crate) fn ui_popup_bar(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let pops = crate::widgets::open_popups(&ctx);
+        if pops.is_empty() {
+            return;
+        }
+        let small = |s: String, c: Color32| RichText::new(s).size(11.5).color(c);
+        let n = pops.len();
+        let s = if n == 1 { "" } else { "s" };
+        let mut gone_to = None;
+        // (Settings with settings.json edited and not applied: Close all
+        // leaves it, as Esc does.)
+        let editing = self.model.settings_window.as_ref().is_some_and(|w| w.text != w.shown);
+        let list = ui.id().with("open-windows");
+        let button = ui.add(egui::Button::new(small(format!("{n} window{s} \u{25b4}"), theme::text_dim())).frame(false)).on_hover_text("the open windows: bring one to the front, minimize, close");
+        if button.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(list));
+        }
+        // Above its button: the status bar is at the bottom.
+        egui::popup_above_or_below_widget(ui, list, &button, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            let close_menu = |ui: &mut Ui| ui.memory_mut(|m| m.close_popup());
+            ui.set_min_width(260.0);
+            for p in &pops {
+                ui.horizontal(|ui| {
+                    let label = if p.minimized { format!("{} (minimized)", p.title) } else { p.title.clone() };
+                    let on_top = !p.minimized && crate::widgets::popup_on_top(&ctx, &p.title);
+                    let tip = if p.minimized { "bring it back" } else { "bring it to the front" };
+                    if ui.selectable_label(on_top, RichText::new(label).size(12.5)).on_hover_text(tip).clicked() {
+                        gone_to = Some(p.title.clone());
+                        close_menu(ui);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icons::button(ui, Icon::Cross, "close").clicked() {
+                            crate::widgets::close_popup(&ctx, &p.title);
+                            ctx.request_repaint();
+                        }
+                        if !p.minimized && icons::button(ui, Icon::Minus, "minimize").clicked() {
+                            crate::widgets::set_minimized(&ctx, &p.title, true);
+                            self.win.focus_term = true;
+                            ctx.request_repaint();
+                        }
+                    });
+                });
+            }
+            ui.separator();
+            if ui.add_enabled(pops.iter().any(|p| !p.minimized), egui::Button::new("Minimize all")).clicked() {
+                self.run_cmd(Cmd::MinimizeWindows);
+                close_menu(ui);
+            }
+            if ui.add_enabled(pops.iter().any(|p| p.minimized), egui::Button::new("Restore all")).clicked() {
+                self.run_cmd(Cmd::RestoreWindows);
+                close_menu(ui);
+            }
+            let tip = if editing { "close them all (Settings stays: settings.json is edited and not applied)" } else { "close them all" };
+            if ui.button("Close all").on_hover_text(tip).clicked() {
+                for p in pops.iter().filter(|p| !(editing && p.title == "Settings")) {
+                    crate::widgets::close_popup(&ctx, &p.title);
+                }
+                ctx.request_repaint();
+                close_menu(ui);
+            }
+        });
+        // The minimized ones, in the order the windows are drawn; more
+        // than four: in the list.
+        for p in pops.iter().filter(|p| p.minimized).take(4) {
+            let b = egui::Button::new(small(p.title.clone(), theme::text())).min_size(vec2(0.0, 18.0));
+            if ui.add(b).on_hover_text(format!("{} is minimized: click to bring it back", p.title)).clicked() {
+                gone_to = Some(p.title.clone());
+            }
+        }
+        if let Some(t) = gone_to {
+            crate::widgets::set_minimized(&ctx, &t, false);
+            ctx.request_repaint();
+        }
+        ui.add_space(6.0);
     }
 
     // ---- side panel -------------------------------------------------------------------

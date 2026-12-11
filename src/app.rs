@@ -2192,6 +2192,9 @@ pub enum CloseWhich {
     Right,
     Left,
     All,
+    /// The editor's tabs of the same kind as this one (files, memos, Git's
+    /// diffs): `App::files_to_close`. Terminal tabs have no kinds.
+    Kind,
 }
 
 impl CloseWhich {
@@ -2210,6 +2213,7 @@ pub fn tabs_to_close(n: usize, at: usize, which: CloseWhich) -> Vec<usize> {
             CloseWhich::Right => i > at,
             CloseWhich::Left => i < at,
             CloseWhich::All => true,
+            CloseWhich::Kind => i == at,
         })
         .collect()
 }
@@ -3262,6 +3266,18 @@ impl App {
         }
     }
 
+    /// The editor tabs `which` closes around tab `at`, highest first.
+    pub fn files_to_close(&self, at: usize, which: CloseWhich) -> Vec<usize> {
+        let tabs = &self.win.editor.tabs;
+        if which != CloseWhich::Kind {
+            return tabs_to_close(tabs.len(), at, which);
+        }
+        let memo_dir = format!("{}/", self.memo_dir());
+        let kind = |i: usize| crate::ui_panels::TabKind::of(&tabs[i], &self.model.docs[tabs[i].doc], &memo_dir);
+        let Some(k) = (at < tabs.len()).then(|| kind(at)) else { return Vec::new() };
+        (0..tabs.len()).rev().filter(|&i| kind(i) == k).collect()
+    }
+
     /// Close editor files around tab `at` (tab context menu).
     pub fn close_files(&mut self, at: usize, which: CloseWhich) {
         let kept = self.win.editor.tabs.get(self.win.editor.active).map(|t| t.doc);
@@ -3269,7 +3285,7 @@ impl App {
         self.flush_memos();
         let mut discarded = 0;
         let mut emptied = false;
-        for i in tabs_to_close(self.win.editor.tabs.len(), at, which) {
+        for i in self.files_to_close(at, which) {
             let id = self.win.editor.tabs.remove(i).doc;
             // Shown in another tab still (this window's or another's): kept.
             if self.doc_shown(id) {

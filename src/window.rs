@@ -533,8 +533,13 @@ impl App {
         } else if self.model.dialogs_in.is_none() && ctx.input(|i| i.viewport().focused == Some(true)) {
             self.model.dialogs_in = Some(self.win.win_no);
         }
-        let owner = self.model.dialogs_in.filter(|w| *w == self.win.win_no || self.others.iter().any(|o| o.win_no == *w)).unwrap_or(0);
-        owner == self.win.win_no
+        self.dialogs_owner() == self.win.win_no
+    }
+
+    /// The window weft's own dialogs are drawn in (`weft_dialogs_here`):
+    /// the one they opened in while it is there, else the main one.
+    pub fn dialogs_owner(&self) -> u64 {
+        self.model.dialogs_in.filter(|w| *w == self.win.win_no || self.others.iter().any(|o| o.win_no == *w)).unwrap_or(0)
     }
 
     /// The windows closed (their last tab gone, or closed) let go of, with

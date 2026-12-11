@@ -103,6 +103,9 @@ pub(crate) enum Cmd {
     Copy,
     Paste,
     FocusMode,
+    /// The open dialogs (Help, Settings…) into the status bar, and back.
+    MinimizeWindows,
+    RestoreWindows,
 }
 
 /// Every command: (command, id for settings "keys", label, default keys).
@@ -122,6 +125,8 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::FocusMode, "focus_mode", "Focus mode: terminals only (again to leave)", &["Ctrl+Shift+Enter"]),
     (Cmd::NextTab, "next_tab", "Next tab", &["Ctrl+Tab"]),
     (Cmd::PrevTab, "prev_tab", "Previous tab", &["Ctrl+Shift+Tab"]),
+    (Cmd::MinimizeWindows, "minimize_windows", "Minimize the open windows (Help, Settings…) into the status bar", &[]),
+    (Cmd::RestoreWindows, "restore_windows", "Bring back the minimized windows (from the status bar)", &[]),
     (Cmd::TabList, "tab_list", "Search tabs: every tab in a list, to switch to or close (the count at the tab bar's end, 3 tabs ▾)", &["Ctrl+Shift+A"]),
     (Cmd::GoTab(0), "tab_1", "Go to tab 1", &["Alt+1"]),
     (Cmd::GoTab(1), "tab_2", "Go to tab 2", &["Alt+2"]),
@@ -305,6 +310,8 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
         | Cmd::NextTab
         | Cmd::PrevTab
         | Cmd::TabList
+        | Cmd::MinimizeWindows
+        | Cmd::RestoreWindows
         | Cmd::GoTab(_)
         | Cmd::FocusLeft
         | Cmd::FocusRight
@@ -342,6 +349,25 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
     }
 }
 
+
+/// The window a command opens (its title), if one.
+fn window_of(c: Cmd) -> Option<&'static str> {
+    Some(match c {
+        Cmd::Help | Cmd::Features => "Help",
+        Cmd::SettingsWindow => "Settings",
+        Cmd::Keys => "Keyboard shortcuts",
+        Cmd::Fonts => "Fonts",
+        Cmd::OpenMemo => "Memos",
+        Cmd::Records => "Privacy",
+        Cmd::Shells => "Shells",
+        Cmd::RemotePython => "Python on remote hosts",
+        Cmd::Graphics => "Graphics backend",
+        Cmd::DisplayTest => "Display test",
+        Cmd::Serial => "Serial console",
+        Cmd::SerialLog => "Serial console log",
+        _ => return None,
+    })
+}
 impl App {
     /// Run a command by its settings id ("new_tab", "palette"…), for tests.
     #[cfg(test)]
@@ -352,6 +378,13 @@ impl App {
 
     pub(crate) fn run_cmd(&mut self, c: Cmd) {
         let pane = self.active_pane_id();
+        // A window's command with that window minimized brings it back
+        // (to the front), as a taskbar's button does.
+        if let Some(title) = window_of(c) {
+            if crate::widgets::minimized(&self.model.ctx, title) {
+                crate::widgets::set_minimized(&self.model.ctx, title, false);
+            }
+        }
         match c {
             Cmd::NewTab => {
                 let host = self.active_host();
@@ -390,6 +423,17 @@ impl App {
                 self.toast(about, crate::app::ToastKind::Info)
             }
             Cmd::DisplayTest => self.win.display_test = Some(0),
+            Cmd::MinimizeWindows | Cmd::RestoreWindows => {
+                let ctx = self.model.ctx.clone();
+                let min = c == Cmd::MinimizeWindows;
+                for p in crate::widgets::open_popups(&ctx).into_iter().filter(|p| p.minimized != min) {
+                    crate::widgets::set_minimized(&ctx, &p.title, min);
+                }
+                if min {
+                    self.win.focus_term = true;
+                }
+                ctx.request_repaint();
+            }
             Cmd::Trace => {
                 let Some(id) = pane else { return };
                 let stopped = self.model.panes.get_mut(&id).and_then(|p| p.trace.take());
@@ -690,8 +734,36 @@ impl App {
     /// shell gets no Esc for it. (A key being bound has taken its Esc by
     /// now: that cancels the binding, not the window.)
     pub fn escape_closes_windows(&mut self, ctx: &egui::Context) {
-        let windows = [self.win.display_test.is_some(), self.win.serial_dialog.is_some(), self.win.font_menu.is_some(), self.win.memo_picker, self.win.keys_window.is_some(), self.model.records_window.is_some(), self.win.help.is_some(), self.win.serial_log.is_some(), self.model.python_window.is_some(), self.model.graphics_window.is_some(), self.model.shells_window.is_some(), self.model.settings_window.is_some(), self.win.git.naming.is_some()];
-        let now = windows.iter().enumerate().fold(0u32, |m, (i, open)| m | ((*open as u32) << i));
+        // Settings, Privacy and the like are drawn in one window: Esc in
+        // another is not theirs (one minimized there would not be seen
+        // minimized here).
+        let mine = self.dialogs_owner() == self.win.win_no;
+        let open = [
+            (self.win.display_test.is_some(), "Display test"),
+            (self.win.serial_dialog.is_some(), "Serial console"),
+            (self.win.font_menu.is_some(), "Fonts"),
+            (self.win.memo_picker, "Memos"),
+            (self.win.keys_window.is_some(), "Keyboard shortcuts"),
+            (mine && self.model.records_window.is_some(), "Privacy"),
+            (self.win.help.is_some(), "Help"),
+            (self.win.serial_log.is_some(), "Serial console log"),
+            (mine && self.model.python_window.is_some(), "Python on remote hosts"),
+            (mine && self.model.graphics_window.is_some(), "Graphics backend"),
+            (mine && self.model.shells_window.is_some(), "Shells"),
+            (mine && self.model.settings_window.is_some(), "Settings"),
+            // (Naming a branch or tag is a question: never minimized.)
+            (self.win.git.naming.is_some(), ""),
+        ];
+        // A minimized one is not there for Esc: it stays in the status bar.
+        let windows = open.map(|(o, title)| o && (title.is_empty() || !crate::widgets::minimized(ctx, title)));
+        let bits = |w: &[bool]| w.iter().enumerate().fold(0u32, |m, (i, o)| m | ((*o as u32) << i));
+        let now = bits(&windows);
+        // One that was up has just been minimized: the keyboard goes back
+        // to the terminal, as when it is closed.
+        let minimized_now = bits(&open.map(|(o, title)| o && !title.is_empty() && crate::widgets::minimized(ctx, title)));
+        if self.win.esc_windows & minimized_now != 0 {
+            self.win.focus_term = true;
+        }
         // One that has just opened takes the keyboard from the terminal;
         // a click in a terminal gives it back, and Esc is then the shell's
         // again (vim beside an open Help keeps its Esc).
@@ -738,12 +810,34 @@ impl App {
             return;
         }
         // One at a time, the smaller ones (opened from the others) first.
-        if self.win.display_test.take().is_some() || self.win.serial_dialog.take().is_some() || self.win.font_menu.take().is_some() || std::mem::take(&mut self.win.memo_picker) || self.win.keys_window.take().is_some() || self.model.records_window.take().is_some() || self.win.serial_log.take().is_some() || self.model.python_window.take().is_some() || self.model.graphics_window.take().is_some() || self.model.shells_window.take().is_some() || self.win.git.naming.take().is_some() {
-        } else if self.model.settings_window.is_some() {
+        let [display_test, serial_dialog, fonts, memos, keys, records, help, serial_log, python, graphics, shells, settings, naming] = windows;
+        if display_test {
+            self.win.display_test = None;
+        } else if serial_dialog {
+            self.win.serial_dialog = None;
+        } else if fonts {
+            self.win.font_menu = None;
+        } else if memos {
+            self.win.memo_picker = false;
+        } else if keys {
+            self.win.keys_window = None;
+        } else if records {
+            self.model.records_window = None;
+        } else if serial_log {
+            self.win.serial_log = None;
+        } else if python {
+            self.model.python_window = None;
+        } else if graphics {
+            self.model.graphics_window = None;
+        } else if shells {
+            self.model.shells_window = None;
+        } else if naming {
+            self.win.git.naming = None;
+        } else if settings {
             if !editing && self.model.settings_window.take().is_some_and(|w| w.unsaved) {
                 self.save_settings();
             }
-        } else {
+        } else if help {
             self.win.help = None;
         }
         self.win.focus_term = true;
@@ -751,6 +845,14 @@ impl App {
 
     pub fn handle_global_keys(&mut self, ctx: &egui::Context) {
         if self.win.keys_window.as_ref().map(|w| w.capture.is_some()).unwrap_or(false) {
+            // Minimized while it waited for a key: the keys are the
+            // terminal's again, not bound in a window out of sight.
+            if crate::widgets::minimized(ctx, "Keyboard shortcuts") {
+                if let Some(w) = self.win.keys_window.as_mut() {
+                    w.capture = None;
+                }
+                return;
+            }
             self.capture_key(ctx);
             return;
         }

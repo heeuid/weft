@@ -76,7 +76,7 @@ impl App {
     }
 
     fn unsaved_among(&self, at: usize, which: CloseWhich) -> Vec<(String, String)> {
-        let mut found: Vec<(String, String)> = tabs_to_close(self.win.editor.tabs.len(), at, which).into_iter().map(|i| self.tab_doc(i).unwrap()).filter(|f| self.unsaved(f)).map(|f| (f.host.clone(), f.path.clone())).collect();
+        let mut found: Vec<(String, String)> = self.files_to_close(at, which).into_iter().map(|i| self.tab_doc(i).unwrap()).filter(|f| self.unsaved(f)).map(|f| (f.host.clone(), f.path.clone())).collect();
         found.reverse();
         found
     }
@@ -254,7 +254,7 @@ impl App {
         let Some(q) = self.model.host_keys.first() else { return };
         let mut answer = None;
         let mut open = true;
-        crate::widgets::dialog(ctx, "Trust this host's key?", vec2(520.0, 220.0)).open(&mut open).resizable(true).show(ctx, |ui| {
+        crate::widgets::dialog(ctx, "Trust this host's key?", vec2(520.0, 220.0)).question().open(&mut open).resizable(true).show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                 ui.label(RichText::new(q.prompt.trim()).monospace().size(12.0));
             });
@@ -317,7 +317,7 @@ impl App {
             Ask::Quit { restart: true } => ("Restart weft?", "Restart"),
         };
         let (mut ask_unsaved, mut ask_running) = (self.model.settings.confirm_unsaved, self.model.settings.confirm_running);
-        crate::widgets::dialog(ctx, title, vec2(440.0, 200.0)).open(&mut open).resizable(false).show(ctx, |ui| {
+        crate::widgets::dialog(ctx, title, vec2(440.0, 200.0)).question().open(&mut open).resizable(false).show(ctx, |ui| {
             let small = |s: &str| RichText::new(s.to_owned()).size(11.5).color(theme::text_faint());
             let list = |ui: &mut egui::Ui, items: &[String]| {
                 for it in items.iter().take(8) {

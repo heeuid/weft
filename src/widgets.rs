@@ -268,16 +268,206 @@ pub fn select_word_on_double_click(ui: &Ui, out: &egui::text_edit::TextEditOutpu
 
 /// A dialog window that fits the screen: at most `size`, never larger than
 /// the window it opens in (help and the like ran off a small window's edge).
-pub fn dialog(ctx: &egui::Context, title: &str, size: egui::Vec2) -> egui::Window<'static> {
+/// Its title bar has a × (with `open`) and a – that minimizes it into the
+/// status bar (not a question's: that is answered, not put aside).
+pub fn dialog<'a>(ctx: &egui::Context, title: &str, size: egui::Vec2) -> Dialog<'a> {
     let screen = ctx.screen_rect();
     let room = (screen.size() - vec2(24.0, 24.0)).max(vec2(160.0, 120.0));
-    egui::Window::new(title.to_owned())
+    let window = egui::Window::new(title.to_owned())
         .collapsible(false)
+        .title_bar(false)
         .default_size(size.min(room))
         .max_size(room)
         .default_pos(screen.center())
         .pivot(Align2::CENTER_CENTER)
-        .constrain_to(screen)
+        .constrain_to(screen);
+    Dialog { window, title: title.to_owned(), open: None, resizable: true, question: false }
+}
+
+/// A dialog being built (`dialog`), shown with `show`.
+pub struct Dialog<'a> {
+    window: egui::Window<'a>,
+    title: String,
+    open: Option<&'a mut bool>,
+    resizable: bool,
+    question: bool,
+}
+
+/// What a dialog's title bar was asked.
+enum TitleAct {
+    Close,
+    Minimize,
+}
+
+impl<'a> Dialog<'a> {
+    /// A × in its title bar sets `open` to false; so does "Close" in the
+    /// status bar's list of windows.
+    pub fn open(mut self, open: &'a mut bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
+    pub fn resizable(mut self, resizable: bool) -> Self {
+        self.resizable = resizable;
+        self.window = self.window.resizable(resizable);
+        self
+    }
+
+    /// A question (unsaved changes, a host key, a paste): no –, not in the
+    /// list of windows.
+    pub fn question(mut self) -> Self {
+        self.question = true;
+        self
+    }
+
+    /// Show it, unless it is minimized (then None, its `open` unchanged).
+    /// The title bar is drawn after the contents, as wide as they are (as
+    /// egui's own): it never widens the window.
+    pub fn show<R>(self, ctx: &egui::Context, add: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<Option<R>>> {
+        let Dialog { window, title, mut open, resizable, question } = self;
+        // (Read before `popups`: the context is locked inside it.)
+        let pass = ctx.cumulative_pass_nr();
+        let asked = popups(ctx, |p| {
+            p.seen(pass, &title, question);
+            if p.close.remove(&title) {
+                p.minimized.remove(&title);
+                return Some(TitleAct::Close);
+            }
+            p.minimized.contains(&title).then_some(TitleAct::Minimize)
+        });
+        match asked {
+            Some(TitleAct::Close) => {
+                if let Some(o) = open.as_deref_mut() {
+                    *o = false;
+                }
+                return None;
+            }
+            Some(TitleAct::Minimize) => return None,
+            None => {}
+        }
+        let closable = open.is_some();
+        let font = egui::TextStyle::Heading.resolve(&ctx.style());
+        let shown = window.show(ctx, |ui| {
+            let buttons = 24.0 * (closable as u8 + !question as u8) as f32;
+            let title_w = text_width(ui.painter(), &title, font.clone()) + buttons + 12.0;
+            let h = ui.spacing().interact_size.y.max(font.size + 6.0);
+            let (top, _) = ui.allocate_exact_size(vec2(title_w.min(ui.available_width()), h), Sense::hover());
+            ui.add_space(6.0);
+            let r = add(ui);
+            let w = if resizable { ui.max_rect().width() } else { ui.min_rect().width() };
+            let bar = Rect::from_min_size(top.min, vec2(w.max(top.width()), h));
+            let mut act = None;
+            let mut row = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            if closable && icons::button(&mut row, Icon::Cross, "close (Esc)").clicked() {
+                act = Some(TitleAct::Close);
+            }
+            if !question && icons::button(&mut row, Icon::Minus, "minimize: kept in the status bar, a click there brings it back").clicked() {
+                act = Some(TitleAct::Minimize);
+            }
+            let left = row.min_rect().left().min(bar.right()) - bar.left() - 8.0;
+            text_fit(ui.painter(), bar.left_center(), &title, font.clone(), ui.visuals().strong_text_color(), left);
+            ui.painter().hline(bar.x_range(), bar.bottom() + 3.0, ui.visuals().widgets.noninteractive.bg_stroke);
+            (r, act)
+        })?;
+        let egui::InnerResponse { inner, response } = shown;
+        let inner = inner.map(|(r, act)| {
+            match act {
+                Some(TitleAct::Close) => {
+                    if let Some(o) = open {
+                        *o = false;
+                    }
+                }
+                Some(TitleAct::Minimize) => popups(ctx, |p| {
+                    p.minimized.insert(title.clone());
+                }),
+                None => {}
+            }
+            r
+        });
+        Some(egui::InnerResponse { inner, response })
+    }
+}
+
+/// One dialog drawn in the last pass (minimized or not).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Popup {
+    pub title: String,
+    pub minimized: bool,
+}
+
+/// The dialogs of one window (viewport): which were drawn, which are
+/// minimized, what the status bar asked of them.
+#[derive(Clone, Default)]
+pub struct Popups {
+    pass: u64,
+    shown: Vec<(String, bool)>,
+    before: Vec<String>,
+    minimized: std::collections::HashSet<String>,
+    close: std::collections::HashSet<String>,
+}
+
+impl Popups {
+    fn seen(&mut self, pass: u64, title: &str, question: bool) {
+        if pass != self.pass {
+            let last = std::mem::take(&mut self.shown);
+            self.before = if self.pass + 1 == pass { last.into_iter().map(|(t, _)| t).collect() } else { Vec::new() };
+            self.pass = pass;
+        }
+        // Not drawn in the pass before: it has just opened (or opened
+        // again), so it shows, and a close asked of it then is stale.
+        if !self.before.iter().any(|t| t == title) {
+            self.minimized.remove(title);
+            self.close.remove(title);
+        }
+        self.shown.push((title.to_owned(), question));
+    }
+}
+
+fn popups<R>(ctx: &egui::Context, f: impl FnOnce(&mut Popups) -> R) -> R {
+    let id = Id::new(("weft-popups", ctx.viewport_id()));
+    ctx.data_mut(|d| f(d.get_temp_mut_or_default::<Popups>(id)))
+}
+
+/// The dialogs open in this window that can be minimized (not questions),
+/// in the order they were drawn: as of the last pass (the status bar is
+/// drawn before them).
+pub fn open_popups(ctx: &egui::Context) -> Vec<Popup> {
+    let now = ctx.cumulative_pass_nr();
+    // (None drawn in the last pass: none open.)
+    popups(ctx, |p| if p.pass + 1 < now { Vec::new() } else { p.shown.iter().filter(|(_, q)| !q).map(|(t, _)| Popup { title: t.clone(), minimized: p.minimized.contains(t) }).collect() })
+}
+
+/// Is this dialog minimized (Esc passes it by)?
+pub fn minimized(ctx: &egui::Context, title: &str) -> bool {
+    popups(ctx, |p| p.minimized.contains(title))
+}
+
+/// Minimize a dialog, or bring it back and to the front.
+pub fn set_minimized(ctx: &egui::Context, title: &str, min: bool) {
+    popups(ctx, |p| {
+        if min {
+            p.minimized.insert(title.to_owned());
+        } else {
+            p.minimized.remove(title);
+        }
+    });
+    if !min {
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, Id::new(title)));
+    }
+}
+
+/// Is this dialog the frontmost of the ones shown (not minimized)?
+pub fn popup_on_top(ctx: &egui::Context, title: &str) -> bool {
+    let ids: Vec<Id> = open_popups(ctx).iter().filter(|p| !p.minimized).map(|p| Id::new(&p.title)).collect();
+    let top = ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Middle && ids.contains(&l.id)).last());
+    top == Some(egui::LayerId::new(egui::Order::Middle, Id::new(title)))
+}
+
+/// Close a dialog (as its ×) at its next pass.
+pub fn close_popup(ctx: &egui::Context, title: &str) {
+    popups(ctx, |p| {
+        p.close.insert(title.to_owned());
+    });
 }
 
 /// Text at `pos` (left edge, vertically centred) cut with … to `max_w`,

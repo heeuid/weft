@@ -5,6 +5,32 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## 0.21.0
+
+Added
+- **Windows minimize into the status bar, which lists them all.** Help,
+  Settings, Keyboard shortcuts, Memos and every other window have a – by
+  their ✕: the window goes, a button with its name stays in the status
+  bar, and a click there brings it back (as a taskbar's). Esc passes a
+  minimized window by; the window's own command (F1 for Help) brings it
+  back too. "2 windows ▴" in the status bar lists the open
+  windows: a click brings one to the front (or back), each row minimizes
+  or closes its window, and Minimize all, Restore all and Close all do
+  that to them all (Settings with settings.json edits not applied stays, as
+  with Esc). The palette has "Minimize the open windows" and
+  "Bring back the minimized windows" (no key; one can be bound). In focus
+  mode, with no status bar, the minimized windows wait in a corner. A
+  question (unsaved changes, a host's key, a paste) has no –: it is
+  answered.
+
+Changed
+- **The editor's Tabs list closes every tab of a kind.** A ✕ by the Files
+  and Git headings closes all those tabs, the one by Memos the open
+  memos; a tab's right-click menu has "Close file tabs" (memo, Git) for
+  its kind (dimmed when it is the only one). Unsaved changes are asked about first, as with any close; a
+  search typed in the list does not narrow what the ✕ closes (its
+  tooltip says how many).
+
 ## 0.20.2
 
 Changed

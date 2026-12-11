@@ -4111,6 +4111,153 @@ fn the_tabs_list_shows_each_kind_and_goes_to_a_tab() {
     h.app.win.memo_query.clear();
 }
 
+/// A window (Help, Settings…) is minimized by the – in its title bar into
+/// the status bar, as a taskbar's: there a button brings it back, Esc
+/// passes it by, and "N windows ▴" lists them all to bring one to the
+/// front, minimize or close it (one or all). The commands minimize all
+/// and bring them back; in focus mode (no status bar) they wait in a
+/// corner. A question (unsaved changes) has no –.
+#[test]
+fn windows_minimize_into_the_status_bar() {
+    let mut h = Harness::new(json!({}));
+    let pane = h.app.active_pane_id().unwrap();
+    let in_terminal = |h: &Harness| h.ctx.memory(|m| m.focused()) == Some(egui::Id::new(("pane", pane)));
+    let min = |h: &Harness, t: &str| crate::widgets::minimized(&h.ctx, t);
+    let bottom = |h: &Harness, t: &str| {
+        let y = h.ctx.screen_rect().bottom() - 30.0;
+        h.texts.iter().find(|(s, r)| s == t && r.top() > y).map(|(_, r)| r.center())
+    };
+    h.command("help");
+    h.frames(2);
+    assert!(h.app.win.help.is_some() && h.icons.iter().any(|(t, _)| t.starts_with("minimize")));
+    h.click_icon("minimize: kept in the status bar");
+    h.frames(2);
+    assert!(h.app.win.help.is_some() && min(&h, "Help"), "minimized, still open");
+    assert!(in_terminal(&h), "the keyboard back to the terminal, as when closed");
+    assert!(bottom(&h, "Help").is_some(), "Help waits in the status bar");
+    assert!(h.has("1 window \u{25b4}"));
+    // Esc passes it by.
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
+    assert!(h.app.win.help.is_some(), "Esc does not close a minimized window");
+    // Its command brings it back, as its button does.
+    h.command("help");
+    h.frames(2);
+    assert!(!min(&h, "Help") && bottom(&h, "Help").is_none(), "F1 brings a minimized Help back");
+    // Closed while minimized, it opens again shown.
+    h.click_icon("minimize: kept in the status bar");
+    h.frames(2);
+    h.app.win.help = None;
+    h.frames(2);
+    h.command("help");
+    h.frames(2);
+    assert!(!min(&h, "Help") && bottom(&h, "Help").is_none(), "opened again: shown, not minimized");
+    h.click_icon("minimize: kept in the status bar");
+    h.frames(2);
+    let chip = bottom(&h, "Help").expect("Help waits in the status bar");
+    h.click(chip);
+    h.frames(2);
+    assert!(!min(&h, "Help") && bottom(&h, "Help").is_none(), "brought back");
+    // The list: two windows; close Help from it.
+    h.command("settings");
+    h.frames(2);
+    let list = h.at("2 windows \u{25b4}");
+    h.click(list);
+    h.frames(2);
+    assert!(h.has("Help") && h.has("Settings") && h.has("Minimize all") && h.has("Close all"));
+    let close_all = h.texts.iter().find(|(s, _)| s == "Close all").unwrap().1;
+    assert!(close_all.bottom() < list.y - 6.0, "the list opens upward, above its button: {close_all:?} {list:?}");
+    let help_row = h.texts.iter().filter(|(s, _)| s == "Help").map(|(_, r)| *r).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    let close = h.icons.iter().filter(|(t, r)| t == "close" && (r.center().y - help_row.center().y).abs() < 8.0).map(|(_, r)| r.center()).next().expect("Help's × in the list");
+    h.click(close);
+    h.frames(3);
+    assert!(h.app.win.help.is_none() && h.app.model.settings_window.is_some(), "closed from the list");
+    // The commands: all minimized, all back.
+    h.command("help");
+    h.frames(2);
+    h.command("minimize_windows");
+    h.frames(2);
+    assert!(min(&h, "Help") && min(&h, "Settings"));
+    assert!(bottom(&h, "Help").is_some() && bottom(&h, "Settings").is_some());
+    // Focus mode: in a corner.
+    h.command("focus_mode");
+    h.frames(3);
+    assert!(h.has("Help") && h.has("Settings"), "the minimized ones wait in a corner");
+    h.command("focus_mode");
+    h.frames(2);
+    h.command("restore_windows");
+    h.frames(2);
+    assert!(!min(&h, "Help") && !min(&h, "Settings"));
+    h.app.win.help = None;
+    h.app.model.settings_window = None;
+    h.frames(2);
+    assert!(!h.texts.iter().any(|(s, _)| s.ends_with("window \u{25b4}") || s.ends_with("windows \u{25b4}")), "none open: no list");
+    // A question has no –.
+    open_text(&mut h, "q.txt", "q\n");
+    let d = h.app.win.editor.tabs[0].doc;
+    h.app.model.docs[d].dirty = true;
+    h.app.ask_close_files(0, crate::app::CloseWhich::This);
+    h.frames(2);
+    assert!(h.shows("Unsaved changes") && !h.icons.iter().any(|(t, _)| t.starts_with("minimize")), "a question is answered, not put aside");
+    h.app.win.confirm = None;
+    h.app.model.docs[d].dirty = false;
+}
+
+/// The Tabs list closes every tab of a kind: a × by the kind's heading
+/// (files, Git, the open memos) and "Close file tabs" (and so on) in a
+/// tab's menu. Unsaved changes are asked about first, as any close; the
+/// search does not narrow it (what the × says it closes is what goes).
+#[test]
+fn the_tabs_list_closes_a_kind() {
+    let mut h = Harness::new(json!({}));
+    let dir = h.app.memo_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let memo = format!("{}/plan.md", dir.replace('\\', "/"));
+    std::fs::write(&memo, "# Plan\n\nsteps\n").unwrap();
+    open_text(&mut h, "a.txt", "this is a\n");
+    open_text(&mut h, "b.txt", "this is b\n");
+    h.app.open_file("local", &memo, 1);
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.len() == 3 && h.app.win.editor.tabs.iter().all(|t| !h.app.model.docs[t.doc].loading)));
+    let names = |h: &Harness| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).map(|f| f.path.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>();
+    // b has unsaved changes: asked about first, nothing closed yet.
+    let b = h.app.win.editor.tabs[1].doc;
+    h.app.model.docs[b].dirty = true;
+    h.frames(2);
+    h.click(h.at("Tabs 3"));
+    h.frames(2);
+    assert!(h.icons.iter().any(|(t, _)| t.starts_with("close the 1 memo tab")), "the open memo can be closed from its heading");
+    // Narrowed to a: the × still says (and closes) both file tabs.
+    h.click(h.at("search tabs and memos"));
+    h.type_text("a.txt");
+    h.frames(2);
+    h.click_icon("close the 2 file tabs");
+    h.frames(2);
+    let asked = h.app.win.confirm.as_ref().map(|c| (c.ask.clone(), c.unsaved.clone()));
+    assert!(matches!(asked, Some((crate::confirm::Ask::Files { which: crate::app::CloseWhich::Kind, .. }, ref u)) if u.len() == 1 && u[0].1.ends_with("b.txt")), "{asked:?}");
+    assert_eq!(names(&h).len(), 3, "nothing closed before the answer");
+    h.app.win.confirm = None;
+    h.app.model.docs[b].dirty = false;
+    h.click(h.at("Tabs 3"));
+    h.frames(2);
+    h.click_icon("close the 2 file tabs");
+    h.frames(2);
+    assert_eq!(names(&h), ["plan.md"], "the files closed, the memo kept");
+    // A tab's menu: its kind.
+    open_text(&mut h, "c.txt", "this is c\n");
+    open_text(&mut h, "d.txt", "this is d\n");
+    h.frames(2);
+    h.right_click(h.at_exact("c.txt"));
+    h.click_text("Close file tabs");
+    h.frames(2);
+    assert_eq!(names(&h), ["plan.md"], "the file tabs closed from a tab's menu");
+    // The only one of its kind: dimmed (Close is that), nothing closed.
+    h.right_click(h.at_exact("Plan"));
+    h.click_text("Close memo tabs");
+    h.frames(2);
+    assert_eq!(names(&h), ["plan.md"], "the only memo tab: Close memo tabs does nothing");
+    h.app.win.tabs_query.clear();
+}
+
 /// Every search field over a list takes the keys as VS Code's quick open:
 /// given the keyboard when its window or menu opens (what was typed before
 /// selected, to type over), Up/Down choose, Enter takes, and a line says

@@ -82,7 +82,7 @@ impl App {
         let mut ask = self.model.settings.confirm_paste;
         let mut said = a.said.take();
         let mut open = true;
-        crate::widgets::dialog(ctx, "Paste", egui::vec2(460.0, 180.0)).open(&mut open).resizable(false).show(ctx, |ui| {
+        crate::widgets::dialog(ctx, "Paste", egui::vec2(460.0, 180.0)).question().open(&mut open).resizable(false).show(ctx, |ui| {
             ui.label(RichText::new(title).size(13.5).strong());
             ui.label(RichText::new(why).size(12.0).color(theme::text_dim()));
             ui.add_space(4.0);

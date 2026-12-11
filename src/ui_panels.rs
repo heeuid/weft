@@ -17,6 +17,7 @@ use self::commands::*;
 use self::tabbar::*;
 pub(crate) use self::commands::{key_to_app, Cmd};
 pub(crate) use self::tabbar::tab_drop_index;
+pub(crate) use self::editor_ui::TabKind;
 #[cfg(test)]
 pub(crate) use self::editor_ui::{editor_layouts, kept_galleys};
 

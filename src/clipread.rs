@@ -133,7 +133,7 @@ impl App {
         let ready = r.quiet.ready(ctx);
         let host = r.host.clone();
         let (mut allow, mut refuse) = (false, false);
-        crate::widgets::dialog(ctx, "Clipboard", egui::vec2(420.0, 140.0)).resizable(false).show(ctx, |ui| {
+        crate::widgets::dialog(ctx, "Clipboard", egui::vec2(420.0, 140.0)).question().resizable(false).show(ctx, |ui| {
             ui.label(egui::RichText::new(format!("A program on {host} asks for this PC's clipboard.")).size(13.5).strong());
             ui.label(egui::RichText::new("It gets what is copied now (a password or a token too). Such an ask can come in any output a terminal shows, so allow only what you started (\"+p in Neovim). Keys wait until you answer.").size(12.0).color(crate::theme::text_dim()));
             ui.add_space(6.0);

@@ -106,6 +106,16 @@ impl App {
         self.ui_display_test(ctx);
         self.ui_clip_read(ctx);
         self.ui_paste_ask(ctx);
+        if self.win.focus_mode.is_some() && crate::widgets::open_popups(ctx).iter().any(|p| p.minimized) {
+            egui::Area::new(self.win.id("popup-corner"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-8.0, -8.0))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.ui_popup_bar(ui));
+                    });
+                });
+        }
         self.ui_toasts(ctx);
         self.ui_dock_drop(ctx);
         self.apply_actions();

@@ -581,7 +581,7 @@ pub(in crate::ui_panels) fn table_sel_text(cells: &[Vec<String>], s: &TableSel) 
 
 /// What an editor tab holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui_panels) enum TabKind {
+pub(crate) enum TabKind {
     File,
     Memo,
     /// A diff (Git's).
@@ -589,7 +589,7 @@ pub(in crate::ui_panels) enum TabKind {
 }
 
 impl TabKind {
-    pub(in crate::ui_panels) fn of(t: &EditorTab, f: &Document, memo_dir: &str) -> TabKind {
+    pub(crate) fn of(t: &EditorTab, f: &Document, memo_dir: &str) -> TabKind {
         if t.diff.is_some() {
             TabKind::Git
         } else if f.host == "local" && f.path.starts_with(memo_dir) {
@@ -614,6 +614,37 @@ impl TabKind {
             TabKind::Git => "Git",
         }
     }
+
+    /// The tab menu's item that closes every tab of this kind.
+    pub(in crate::ui_panels) fn close_label(self) -> &'static str {
+        match self {
+            TabKind::File => "Close file tabs",
+            TabKind::Memo => "Close memo tabs",
+            TabKind::Git => "Close Git tabs",
+        }
+    }
+}
+
+/// A kind's heading in the Tabs list, with a × closing every tab of that
+/// kind (`open` of them; none: no ×). True when it was clicked.
+fn kind_heading(ui: &mut Ui, text: String, kind: TabKind, open: usize) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(text).size(11.5).color(theme::text_faint()));
+        if open == 0 {
+            return false;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let what = match kind {
+                TabKind::File => "file",
+                TabKind::Memo => "memo",
+                TabKind::Git => "Git",
+            };
+            let s = if open == 1 { "" } else { "s" };
+            icons::button(ui, Icon::Cross, &format!("close the {open} {what} tab{s} (a search does not narrow this; unsaved changes are asked about)")).clicked()
+        })
+        .inner
+    })
+    .inner
 }
 
 /// A tab's name: a memo's first line, a diff's file (with a delta), a
@@ -675,7 +706,9 @@ impl App {
         // Every open tab by its kind, and every memo: the tab strip only
         // shows so many (as VS Code's Open Editors, JetBrains' tab list).
         let tabs: Vec<(TabKind, usize, String, String)> = self.win.editor.tabs.iter().enumerate().map(|(i, t)| (t, &self.model.docs[t.doc], i)).map(|(t, f, i)| (TabKind::of(t, f, &memo_dir), i, tab_name(t, f, &memo_dir), tab_tip(t, f))).collect();
-        let (mut pick, mut go, mut shut) = (None, None, None);
+        let (mut pick, mut go, mut shut, mut shut_kind) = (None, None, None, None);
+        let open_of = |k: TabKind| tabs.iter().filter(|t| t.0 == k).count();
+        let first_of = |k: TabKind| tabs.iter().find(|t| t.0 == k).map(|t| t.1);
         let q_id = self.win.id("tabs-q");
         ui.menu_button(RichText::new(format!("Tabs {}", tabs.len())).size(12.0).color(theme::text_dim()), |ui| {
             ui.set_width(360.0);
@@ -694,7 +727,9 @@ impl App {
                     if rows.is_empty() {
                         continue;
                     }
-                    ui.label(RichText::new(format!("{} \u{00b7} {}", kind.label(), rows.len())).size(11.5).color(theme::text_faint()));
+                    if kind_heading(ui, format!("{} \u{00b7} {}", kind.label(), rows.len()), kind, open_of(kind)) {
+                        shut_kind = first_of(kind);
+                    }
                     for (k, i, name, tip) in rows {
                         let chosen = keyed && n == sel;
                         ui.horizontal(|ui| {
@@ -716,14 +751,17 @@ impl App {
                     }
                     ui.add_space(4.0);
                 }
-                ui.label(RichText::new("Memos").size(11.5).color(theme::text_faint()));
+                // (Every memo, open or not: the × closes the open ones.)
+                if kind_heading(ui, "Memos".into(), TabKind::Memo, open_of(TabKind::Memo)) {
+                    shut_kind = first_of(TabKind::Memo);
+                }
                 let at = sel.checked_sub(n).filter(|_| keyed);
                 let (p, m) = self.memo_rows(ui, usize::MAX, &query, at, keys.moved, keys.enter);
                 pick = p;
                 n += m;
             });
             self.win.tabs_sel = sel.min(n.saturating_sub(1));
-            if pick.is_some() || go.is_some() {
+            if pick.is_some() || go.is_some() || shut_kind.is_some() {
                 ui.close_menu();
             }
         })
@@ -738,6 +776,9 @@ impl App {
         }
         if let Some(i) = shut {
             close = Some((i, CloseWhich::This));
+        }
+        if let Some(i) = shut_kind {
+            close = Some((i, CloseWhich::Kind));
         }
         let reveal = std::mem::take(&mut self.win.editor_tab_reveal);
         ui.add_space(6.0);
@@ -754,9 +795,10 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let n = self.win.editor.tabs.len();
+                let kinds: Vec<TabKind> = self.win.editor.tabs.iter().map(|t| TabKind::of(t, &self.model.docs[t.doc], &memo_dir)).collect();
                 for (i, t) in self.win.editor.tabs.iter().enumerate() {
                     let f = &self.model.docs[t.doc];
-                    let kind = TabKind::of(t, f, &memo_dir);
+                    let kind = kinds[i];
                     let memo = kind == TabKind::Memo;
                     let sel = i == self.win.editor.active;
                     // Memos save themselves, so no unsaved dot for them.
@@ -787,6 +829,11 @@ impl App {
                         }
                         if let Some(w) = close_menu(ui, i, n) {
                             close = Some((i, w));
+                        }
+                        // (The only one of its kind: Close is that.)
+                        if ui.add_enabled(kinds.iter().filter(|k| **k == kind).count() > 1, egui::Button::new(kind.close_label())).clicked() {
+                            close = Some((i, CloseWhich::Kind));
+                            ui.close_menu();
                         }
                     });
                     if icons::button(ui, Icon::Cross, "close (middle-click also works; right-click the tab for more)").clicked() {
