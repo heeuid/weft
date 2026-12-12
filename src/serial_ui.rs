@@ -13,6 +13,7 @@ use crate::app::{App, Pending};
 use crate::editfind::MatchMode;
 use crate::host::{HostKind, Profile, BAUDS};
 use crate::theme;
+use crate::tools::Tool;
 use egui::{vec2, FontId, RichText, ScrollArea, TextEdit};
 use weft_core::serial_log::{self, Chunk, Dir, Line, Show};
 use serde_json::Value;
@@ -591,9 +592,14 @@ impl App {
         self.win.serial_log = Some(SerialLogView::new(&logs, pane_host.map(String::from)));
     }
 
-    pub fn ui_serial_log(&mut self, ctx: &egui::Context) {
+    pub fn ui_serial_log(&mut self, ctx: &egui::Context, inside: Option<&mut egui::Ui>) {
+        if inside.is_none() && self.tool_in_editor(Tool::SerialLog) {
+            return;
+        }
         let q_id = self.win.id("serial-log-q");
         let Some(mut v) = self.win.serial_log.take() else { return };
+        let mut dock = false;
+        let can_dock = self.can_dock(Tool::SerialLog);
         let mut open = true;
         let mut reread = false;
         let mut pick: Option<std::path::PathBuf> = None;
@@ -618,7 +624,7 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_millis(700));
         let modes = &mut self.model.settings.search;
         let before = *modes;
-        crate::widgets::dialog(ctx, "Serial console log", vec2(760.0, 560.0)).open(&mut open).resizable(true).show(ctx, |ui| {
+        crate::widgets::dialog(ctx, Tool::SerialLog.title(), vec2(760.0, 560.0)).open(&mut open).dock(can_dock, &mut dock).resizable(true).show_or_in(ctx, inside, |ui| {
             ui.horizontal(|ui| {
                 let name = match (&v.file, &v.follow) {
                     (Some(f), _) => serial_log::title(f),
@@ -755,6 +761,9 @@ impl App {
         }
         if open {
             self.win.serial_log = Some(v);
+        }
+        if dock {
+            self.dock_tool(Tool::SerialLog);
         }
     }
 }

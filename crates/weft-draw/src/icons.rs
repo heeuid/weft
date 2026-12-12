@@ -203,7 +203,9 @@ pub fn seen() -> Vec<(String, Rect)> {
     SEEN.with(|s| s.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
 }
 
-fn note(tip: &str, rect: Rect) {
+/// An icon button drawn by hand (a tab's ×): where it is and its tip,
+/// for the UI tests (`seen`).
+pub fn note(tip: &str, rect: Rect) {
     SEEN.with(|s| {
         if let Some(v) = s.borrow_mut().as_mut() {
             v.push((tip.to_string(), rect));

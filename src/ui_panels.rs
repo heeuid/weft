@@ -5,6 +5,7 @@
 //! is here (docs/architecture.md 0.7, step 5).
 
 mod commands;
+mod strip;
 mod tabbar;
 mod status;
 mod layout;
@@ -14,9 +15,11 @@ mod palette;
 mod dialogs;
 
 use self::commands::*;
-use self::tabbar::*;
+use self::side::SIDE_TABS;
+use crate::tools::Tool;
+use self::strip::{ListGroup, ListPick, ListRow, Mark, MenuAt, StripAct, StripOpts, StripTab};
 pub(crate) use self::commands::{key_to_app, Cmd};
-pub(crate) use self::tabbar::tab_drop_index;
+pub(crate) use self::strip::tab_drop_index;
 pub(crate) use self::editor_ui::TabKind;
 #[cfg(test)]
 pub(crate) use self::editor_ui::{editor_layouts, kept_galleys};

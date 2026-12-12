@@ -8,6 +8,7 @@
 use crate::app::{App, CursorStyle, Settings, ToastKind};
 use crate::host::{HostKind, LocalShell};
 use crate::theme;
+use crate::tools::Tool;
 use egui::{vec2, RichText, ScrollArea, TextEdit};
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -92,6 +93,15 @@ fn host_kind(k: &HostKind) -> String {
 
 impl App {
     pub fn open_settings_window(&mut self, page: Page) {
+        // Open already (here, in another window, in an editor tab): that
+        // one, on this page, its edits kept.
+        if let Some(w) = self.model.settings_window.as_mut() {
+            w.page = page;
+            if self.tool_docked(Tool::Settings) && !self.win.tools_docked.contains(&Tool::Settings) {
+                self.toast("Settings is open in another weft window's editor", ToastKind::Info);
+            }
+            return;
+        }
         let text = self.advanced_text();
         self.model.settings_window = Some(SettingsWindow { page, shown: text.clone(), text, ..Default::default() });
     }
@@ -173,8 +183,13 @@ impl App {
         }
     }
 
-    pub fn ui_settings_window(&mut self, ctx: &egui::Context) {
+    pub fn ui_settings_window(&mut self, ctx: &egui::Context, inside: Option<&mut egui::Ui>) {
+        if inside.is_none() && self.tool_in_editor(Tool::Settings) {
+            return;
+        }
         let Some(mut w) = self.model.settings_window.take() else { return };
+        let mut dock = false;
+        let can_dock = self.can_dock(Tool::Settings);
         // An unedited Advanced text follows the settings as they change.
         let now = self.advanced_text();
         if w.text == w.shown && now != w.shown {
@@ -183,7 +198,7 @@ impl App {
         }
         let mut open = true;
         let before = self.model.settings.clone();
-        crate::widgets::dialog(ctx, "Settings", vec2(620.0, 560.0)).open(&mut open).resizable(true).show(ctx, |ui| {
+        crate::widgets::dialog(ctx, Tool::Settings.title(), vec2(620.0, 560.0)).open(&mut open).dock(can_dock, &mut dock).resizable(true).show_or_in(ctx, inside, |ui| {
             ui.horizontal(|ui| {
                 for (page, label) in [(Page::General, "General"), (Page::Hosts, "Hosts"), (Page::Lsp, "Language servers"), (Page::Advanced, "Advanced (settings.json)")] {
                     if ui.selectable_label(w.page == page, label).clicked() {
@@ -223,6 +238,9 @@ impl App {
             self.model.settings_window = Some(w);
         } else if w.unsaved {
             self.save_settings();
+        }
+        if dock {
+            self.dock_tool(Tool::Settings);
         }
     }
 

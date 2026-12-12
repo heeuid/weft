@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// A tab dragged off a side panel's or an editor's strip: what the new
+/// panel shows.
+pub(in crate::ui_panels) enum PanelTab {
+    /// A file's (host, path).
+    Editor((String, String)),
+    Side(SideTab),
+}
+
 impl App {
     /// Drag handle that moves the panel being drawn to another window edge
     /// or beside another panel (drop zones are drawn by `ui_dock_drop`);
@@ -38,17 +46,36 @@ impl App {
                     self.split_panel(panel, Dock::Bottom);
                     ui.close_menu();
                 }
-                if ui.button(self.closing_words(panel).1).clicked() {
+                if ui.button("Minimize").clicked() {
+                    self.minimize_panel(panel);
+                    ui.close_menu();
+                }
+                if ui.button(self.closing_words(panel).0).clicked() {
                     self.close_or_hide(panel);
+                    ui.close_menu();
+                }
+            } else {
+                ui.separator();
+                if ui.add_enabled(self.can_minimize(panel), egui::Button::new("Minimize")).clicked() {
+                    self.minimize_panel(panel);
                     ui.close_menu();
                 }
             }
         });
     }
 
-    /// Split and close buttons for the side panel or editor being drawn,
-    /// after its grip.
+    /// Split, minimize and close buttons for the side panel or editor
+    /// being drawn, after its grip (docs/architecture.md 1.1, rule 3: `–`
+    /// minimizes, `×` closes).
     pub(in crate::ui_panels) fn panel_buttons(&mut self, ui: &mut Ui) {
+        // (Close together, as the terminal's tab bar: the tabs' room.)
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            self.panel_buttons_in(ui);
+        });
+    }
+
+    fn panel_buttons_in(&mut self, ui: &mut Ui) {
         let panel = self.win.drawing;
         let what = panel.region.name().to_lowercase();
         let split = icons::button(ui, Icon::SplitDown, &format!("another {what} below (right-click: to the right)"));
@@ -57,40 +84,192 @@ impl App {
         } else if split.secondary_clicked() {
             self.split_panel(panel, Dock::Right);
         }
-        // (One of several: an x; the last: a bar, hidden, not the tabs' x.)
-        let (icon, _, tip) = self.closing_words(panel);
-        if icons::button(ui, icon, &tip).clicked() {
+        if icons::button(ui, Icon::Minus, &format!("minimize this {what} into the status bar")).clicked() {
+            self.minimize_panel(panel);
+        }
+        if icons::button(ui, Icon::Cross, &self.closing_words(panel).1).clicked() {
             self.close_or_hide(panel);
         }
     }
 
-    /// What closing `panel` does, as its button and menu show and say it:
-    /// one of several, it goes; the last, it is hidden as by its toggle
-    /// (its files and place kept, its key and the toolbar's button bring
-    /// it back).
-    fn closing_words(&self, panel: PanelId) -> (Icon, &'static str, String) {
+    /// What closing `panel` does, as its menus and button say it: one of
+    /// several, it goes; the last, it is hidden as by its toggle (its files
+    /// and place kept, its key and the status bar's button bring it back).
+    pub(in crate::ui_panels) fn closing_words(&self, panel: PanelId) -> (&'static str, String) {
         let back = |c: Cmd| match self.keys_label(c) {
-            k if k.is_empty() => "the toolbar's button brings it back".to_string(),
-            k => format!("{k} or the toolbar's button brings it back"),
+            k if k.is_empty() => "the status bar's button brings it back".to_string(),
+            k => format!("{k} or the status bar's button brings it back"),
         };
         match (panel.region, self.panels_of(panel.region).len() > 1) {
-            (Region::Editor, true) => (Icon::Cross, "Close this editor", "close this editor (the others stay)".into()),
-            (_, true) => (Icon::Cross, "Close this side panel", "close this side panel (the others stay)".into()),
-            (Region::Editor, false) => (Icon::Minus, "Hide the editor", format!("hide the editor, its files kept open ({})", back(Cmd::Editor))),
-            (_, false) => (Icon::Minus, "Hide the side panel", format!("hide the side panel ({})", back(Cmd::Sidebar))),
+            (Region::Editor, true) => ("Close this editor", "close this editor (the others stay)".into()),
+            (_, true) => ("Close this side panel", "close this side panel (the others stay)".into()),
+            (Region::Editor, false) => ("Close the editor", format!("close the editor, its files kept open ({})", back(Cmd::Editor))),
+            (_, false) => ("Close the side panel", format!("close the side panel ({})", back(Cmd::Sidebar))),
         }
     }
 
-    /// One of several side panels or editors closed; the last hidden.
+    /// One of several side panels or editors closed; the last hidden (not
+    /// minimized: its toggle brings it back).
     pub fn close_or_hide(&mut self, panel: PanelId) {
         if self.panels_of(panel.region).len() > 1 {
             self.close_panel(panel);
             return;
         }
+        self.win.state.minimized.retain(|p| *p != panel);
         match panel.region {
             Region::Side => self.win.state.sidebar = false,
             Region::Editor => self.win.editor.visible = false,
             Region::Terms => {}
+        }
+    }
+
+    /// Whether `p` is on screen: in the layout, its kind not hidden, not
+    /// minimized.
+    pub(crate) fn panel_on_screen(&self, p: PanelId) -> bool {
+        let on = match p.region {
+            Region::Side => self.win.state.sidebar,
+            Region::Editor => self.win.editor.visible,
+            Region::Terms => true,
+        };
+        on && !self.win.state.minimized.contains(&p) && self.win.state.layout.contains(p)
+    }
+
+    /// `panel` can be minimized: on screen, and not the only panel there
+    /// (the window is never left empty).
+    pub(crate) fn can_minimize(&self, panel: PanelId) -> bool {
+        let mut all = Vec::new();
+        self.win.state.layout.panels(&mut all);
+        self.panel_on_screen(panel) && all.iter().any(|p| *p != panel && self.panel_on_screen(*p))
+    }
+
+    /// Panel `panel` minimized into the status bar (docs/architecture.md
+    /// 1.1, rule 3): out of the layout, the others taking its room; its
+    /// place, tabs and view kept. Commands for its kind go to another one
+    /// on screen, if any. The terminal's tabs stay, the active one picked
+    /// in the status bar; what is typed goes to a panel on screen.
+    pub fn minimize_panel(&mut self, panel: PanelId) {
+        if !self.can_minimize(panel) {
+            return;
+        }
+        let keys_here = self.key_panel() == panel;
+        self.win.state.minimized.push(panel);
+        if panel.region == Region::Terms {
+            self.win.focus_term = false;
+            let ctx = self.model.ctx.clone();
+            if let Some(f) = ctx.memory(|m| m.focused()).filter(|f| self.model.panes.keys().any(|id| *f == Id::new(("pane", *id)))) {
+                ctx.memory_mut(|m| m.surrender_focus(f));
+            }
+            let mut all = Vec::new();
+            self.win.state.layout.panels(&mut all);
+            if let Some(o) = all.into_iter().find(|p| self.panel_on_screen(*p)) {
+                self.win.last_panel = o;
+                self.focus_panel(o);
+            }
+            self.save_settings();
+            return;
+        }
+        if keys_here {
+            self.win.focus_term = true;
+        }
+        if self.win.last_panel == panel {
+            self.win.last_panel = PanelId::TERMS;
+        }
+        let focused = match panel.region {
+            Region::Side => self.win.side_focus,
+            Region::Editor => self.win.editor_focus,
+            Region::Terms => return,
+        } == panel.n;
+        let other = self.panels_of(panel.region).into_iter().find(|p| !self.win.state.minimized.contains(p));
+        if let (true, Some(o)) = (focused, other) {
+            self.focus_panel(o);
+        }
+        self.save_settings();
+    }
+
+    /// A minimized panel back where it was, the one its kind's commands go to.
+    pub fn restore_panel(&mut self, panel: PanelId) {
+        self.win.state.minimized.retain(|p| *p != panel);
+        match panel.region {
+            Region::Side => self.win.state.sidebar = true,
+            Region::Editor => self.win.editor.visible = true,
+            Region::Terms => self.win.focus_term = true,
+        }
+        self.win.last_panel = panel;
+        self.focus_panel(panel);
+        self.save_settings();
+    }
+
+    /// Whether a side panel (or an editor) is on screen: its kind not
+    /// hidden, and not all of them minimized.
+    pub fn region_shown(&self, region: Region) -> bool {
+        let on = match region {
+            Region::Side => self.win.state.sidebar,
+            Region::Editor => self.win.editor.visible,
+            Region::Terms => true,
+        };
+        on && self.panels_of(region).iter().any(|p| !self.win.state.minimized.contains(p))
+    }
+
+    /// The side panels (or editors, or the terminal) on screen for
+    /// something shown there (a file opened, a view asked for, a tab
+    /// opened, a command run): hidden by their toggle, they come back; all
+    /// minimized, they all come back.
+    pub fn show_region(&mut self, region: Region) {
+        if self.region_shown(region) {
+            return;
+        }
+        match region {
+            Region::Side => self.win.state.sidebar = true,
+            Region::Editor => self.win.editor.visible = true,
+            Region::Terms => self.win.focus_term = true,
+        }
+        if !self.region_shown(region) {
+            let mine = self.panels_of(region);
+            self.win.state.minimized.retain(|p| !mine.contains(p));
+            self.save_settings();
+        }
+    }
+
+    /// The side panel's or the editor's toggle (its key, the status bar's
+    /// button): on screen, hidden; otherwise shown (`show_region`).
+    pub fn toggle_region(&mut self, region: Region) {
+        if !self.region_shown(region) {
+            self.show_region(region);
+            return;
+        }
+        match region {
+            Region::Side => self.win.state.sidebar = false,
+            Region::Editor => self.win.editor.visible = false,
+            Region::Terms => self.minimize_panel(PanelId::TERMS),
+        }
+    }
+
+    /// A side panel's or editor's name where it is listed (the status bar):
+    /// its kind and the tab it shows.
+    pub(in crate::ui_panels) fn panel_title(&self, p: PanelId) -> String {
+        match p.region {
+            Region::Editor => {
+                let memo_dir = format!("{}/", self.memo_dir());
+                let shown = self.win.editor_shows.get(&p.n).and_then(|(h, path)| self.win.editor.tabs.iter().find(|t| {
+                    let f = &self.model.docs[t.doc];
+                    &f.host == h && &f.path == path
+                }));
+                match shown {
+                    Some(t) => format!("Editor \u{00b7} {}", super::editor_ui::tab_name(t, &self.model.docs[t.doc], &memo_dir)),
+                    None => "Editor".into(),
+                }
+            }
+            Region::Side => {
+                let tab = if p.n == self.win.side_focus { Some(self.win.side.tab) } else { self.win.state.side_tabs.get(&p.n).copied() };
+                match tab.and_then(|t| SIDE_TABS.iter().find(|s| s.0 == t)) {
+                    Some(s) => format!("Side panel \u{00b7} {}", s.1),
+                    None => "Side panel".into(),
+                }
+            }
+            Region::Terms => match self.win.tabs.get(self.win.active_tab) {
+                Some(t) => format!("Terminal \u{00b7} {}", t.title(self.model.panes.get(&t.active))),
+                None => "Terminal".into(),
+            },
         }
     }
 
@@ -141,6 +320,7 @@ impl App {
         if let Some(rest) = std::mem::take(&mut self.win.state.layout).remove(panel) {
             self.win.state.layout = rest;
         }
+        self.win.state.minimized.retain(|p| *p != panel);
         match panel.region {
             Region::Side => {
                 self.win.state.side_tabs.remove(&panel.n);
@@ -150,6 +330,7 @@ impl App {
             }
             Region::Terms => {}
         }
+        self.win.panel_bars.remove(&panel);
         let first = self.panels_of(panel.region).first().map(|p| p.n).unwrap_or(0);
         match panel.region {
             Region::Side if self.win.side_focus == panel.n => self.win.side_focus = first,
@@ -164,6 +345,63 @@ impl App {
         let layout = std::mem::take(&mut self.win.state.layout);
         self.win.state.layout = layout.moved(panel, target, side);
         self.save_settings();
+    }
+
+    /// The panel the keyboard is in, the tab commands' (docs/architecture.md
+    /// 1.1, rule 2): the terminal when a pane has it, else the panel of the
+    /// field that has it, else the one last clicked in.
+    pub(in crate::ui_panels) fn key_panel(&self) -> PanelId {
+        let ctx = &self.model.ctx;
+        let terms = !self.win.state.minimized.contains(&PanelId::TERMS);
+        if let Some(f) = ctx.memory(|m| m.focused()).filter(|_| !self.key_in_popup()) {
+            if terms && self.win.pane_rects.iter().any(|(id, _)| f == Id::new(("pane", *id))) {
+                return PanelId::TERMS;
+            }
+            let at = ctx.read_response(f).map(|r| r.rect.center());
+            if let Some(p) = at.and_then(|at| self.win.panel_rects.iter().find(|(_, r)| r.contains(at))).map(|(p, _)| *p) {
+                return p;
+            }
+        }
+        if self.win.panel_rects.contains_key(&self.win.last_panel) {
+            self.win.last_panel
+        } else if terms {
+            PanelId::TERMS
+        } else {
+            self.win.panel_rects.keys().min_by_key(|p| (p.region as u8, p.n)).copied().unwrap_or(PanelId::TERMS)
+        }
+    }
+
+    /// Has a popup (Help, Settings…: not a panel, drawn above them) the
+    /// keyboard? The tab keys are then no panel's (a search field in
+    /// Help over an editor is not that editor's).
+    pub(in crate::ui_panels) fn key_in_popup(&self) -> bool {
+        let ctx = &self.model.ctx;
+        ctx.memory(|m| m.focused()).and_then(|f| ctx.read_response(f)).is_some_and(|r| r.layer_id.order != egui::Order::Background)
+    }
+
+    /// Make side panel or editor `p` the one commands go to: its own tab
+    /// and view brought in (between frames the shared state is the
+    /// focused one's).
+    pub(in crate::ui_panels) fn focus_panel(&mut self, p: PanelId) {
+        match p.region {
+            Region::Side if p.n != self.win.side_focus => {
+                self.win.side_focus = p.n;
+                if let Some(&tab) = self.win.state.side_tabs.get(&p.n) {
+                    self.win.side.tab = tab;
+                }
+                if let Some(v) = self.win.side_views.get(&p.n).cloned() {
+                    self.set_side_view(v);
+                }
+            }
+            Region::Editor if p.n != self.win.editor_focus => {
+                self.win.editor_focus = p.n;
+                let shows = self.win.editor_shows.get(&p.n).and_then(|(h, path)| self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).position(|f| &f.host == h && &f.path == path));
+                if let Some(i) = shows {
+                    self.win.editor.active = i;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// What changed since the last frame for "the" side panel or editor (a
@@ -206,21 +444,47 @@ impl App {
     }
 
     /// The panels where the layout tree puts them, with draggable dividers.
-    /// Hidden panels (side panel, editor) keep their place in the tree.
+    /// Hidden and minimized panels (side panel, editor) keep their place in
+    /// the tree.
     pub fn ui_layout(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         self.win.layout_rect = rect;
         let (side, editor) = (self.win.state.sidebar, self.win.editor.visible);
-        let shown = |p: PanelId| match p.region {
-            Region::Side => side,
-            Region::Editor => editor,
-            Region::Terms => true,
+        let minimized = self.win.state.minimized.clone();
+        let shown = |p: PanelId| {
+            !minimized.contains(&p)
+                && match p.region {
+                    Region::Side => side,
+                    Region::Editor => editor,
+                    Region::Terms => true,
+                }
         };
         if !self.win.state.layout.contains(PanelId::TERMS) {
             self.win.state.layout = crate::app::Layout::default();
         }
         self.panels_follow_focus();
-        let Some(tree) = self.win.state.layout.pruned(&shown) else { return };
+        // Nothing left on screen (the terminal minimized, then the last
+        // other panel hidden; or so saved): the terminal comes back.
+        let tree = match self.win.state.layout.pruned(&shown) {
+            Some(t) => t,
+            None if minimized.contains(&PanelId::TERMS) => {
+                self.win.state.minimized.retain(|p| *p != PanelId::TERMS);
+                self.win.focus_term = true;
+                let minimized = self.win.state.minimized.clone();
+                let shown = |p: PanelId| {
+                    !minimized.contains(&p)
+                        && match p.region {
+                            Region::Side => side,
+                            Region::Editor => editor,
+                            Region::Terms => true,
+                        }
+                };
+                let Some(t) = self.win.state.layout.pruned(&shown) else { return };
+                self.save_settings();
+                t
+            }
+            None => return,
+        };
         let mut panels = Vec::new();
         let mut dividers = Vec::new();
         tree.rects(rect, &mut panels, &mut dividers);
@@ -228,8 +492,10 @@ impl App {
         let pressed = ui.input(|i| (i.pointer.primary_pressed() || i.pointer.secondary_pressed()).then(|| i.pointer.interact_pos()).flatten());
         for (panel, r) in panels {
             self.win.drawing = panel;
-            // A click in a side panel or editor makes it the one commands go to.
-            if pressed.is_some_and(|p| r.contains(p)) {
+            // A click in a side panel or editor makes it the one commands go
+            // to (not one in a popup above it).
+            if pressed.is_some_and(|p| r.contains(p) && ui.ctx().layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background)) {
+                self.win.last_panel = panel;
                 match panel.region {
                     Region::Side => self.win.side_focus = panel.n,
                     Region::Editor => self.win.editor_focus = panel.n,
@@ -372,13 +638,11 @@ impl App {
     /// While a panel is dragged by its grip: highlight where it would go —
     /// a half of the panel under the pointer, or a window edge near the
     /// border — and move it there on release.
-    pub fn ui_dock_drop(&mut self, ctx: &egui::Context) {
-        let Some(panel) = self.win.dock_drag else { return };
+    /// Where something dragged to `p` lands (a panel by its grip, a tab
+    /// off its strip): beside the panel under it (not `skip`) on its
+    /// nearest side, or along the window edge it is near; the zone to light.
+    pub(in crate::ui_panels) fn panel_drop_at(&self, p: egui::Pos2, skip: Option<PanelId>) -> Option<(Option<PanelId>, Dock, egui::Rect)> {
         let area = self.win.layout_rect;
-        let (pos, released) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.any_released() || !i.pointer.primary_down()));
-        let Some(p) = pos else { return };
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, self.win.id("dock-drop")));
-        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         let nearest = |r: egui::Rect| {
             let fx = (p.x - r.left()) / r.width();
             let fy = (p.y - r.top()) / r.height();
@@ -392,14 +656,113 @@ impl App {
         };
         // Within this distance of the window border: the window edge.
         let border = [p.x - area.left(), area.right() - p.x, p.y - area.top(), area.bottom() - p.y].into_iter().fold(f32::MAX, f32::min);
-        let over = self.win.panel_rects.iter().find(|(r, rect)| **r != panel && rect.contains(p)).map(|(r, rect)| (*r, *rect));
-        let (target, side, zone, text) = if border < 36.0 || !area.contains(p) {
+        let over = self.win.panel_rects.iter().find(|(r, rect)| Some(**r) != skip && rect.contains(p)).map(|(r, rect)| (*r, *rect));
+        if border < 36.0 || !area.contains(p) {
             let side = nearest(area);
-            (None, side, half_of(area, side, 0.3), format!("{} \u{2192} {} edge of the window", panel.name(), side.label()))
-        } else if let Some((t, rect)) = over {
-            let side = nearest(rect);
-            (Some(t), side, half_of(rect, side, 0.5), format!("{} \u{2192} {} of {}", panel.name(), side.label(), t.name().to_lowercase()))
+            Some((None, side, half_of(area, side, 0.3)))
         } else {
+            over.map(|(t, rect)| {
+                let side = nearest(rect);
+                (Some(t), side, half_of(rect, side, 0.5))
+            })
+        }
+    }
+
+    /// Where it would land, said: "right of the editor", "left edge of the window".
+    pub(in crate::ui_panels) fn drop_words(target: Option<PanelId>, side: Dock) -> String {
+        match target {
+            Some(t) => format!("{} of {}", side.label(), t.name().to_lowercase()),
+            None => format!("{} edge of the window", side.label()),
+        }
+    }
+
+    /// The zone something dragged would land in, lit, with what it does.
+    pub(in crate::ui_panels) fn paint_drop_zone(&self, ctx: &egui::Context, zone: egui::Rect, text: &str) {
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, self.win.id("dock-drop")));
+        painter.rect(zone.shrink(4.0), CornerRadius::same(8), theme::tint(theme::accent(), 40), Stroke::new(2.0_f32, theme::accent()), egui::StrokeKind::Inside);
+        painter.text(zone.center(), Align2::CENTER_CENTER, text, FontId::proportional(15.0), theme::text());
+    }
+
+    /// A tab of side panel or editor `from` dragged off its strip: where
+    /// it would open as a panel of its own, lit. None out of the window,
+    /// or over the middle of `from` itself (let go there, nothing is done:
+    /// its own panel is split from near its edges only, as VS Code's).
+    pub(in crate::ui_panels) fn tab_drop(&self, ctx: &egui::Context, from: PanelId, bar: &crate::window::TabBar, what: &str) -> Option<(Option<PanelId>, Dock, String)> {
+        let p = bar.drag_at.filter(|_| bar.torn && bar.drag.is_some())?;
+        if !ctx.screen_rect().contains(p) {
+            return None;
+        }
+        let (target, side, zone) = self.panel_drop_at(p, None)?;
+        if let (Some(t), Some(r)) = (target, self.win.panel_rects.get(&from)) {
+            let edge = r.shrink2(vec2(r.width() * 0.25, r.height() * 0.25));
+            if t == from && edge.contains(p) {
+                return None;
+            }
+        }
+        let text = format!("{what} \u{2192} {}", App::drop_words(target, side));
+        self.paint_drop_zone(ctx, zone, &text);
+        Some((target, side, text))
+    }
+
+    /// A tab dragged off a side panel's or an editor's strip and let go:
+    /// a new panel of its kind there showing it (VS Code's editor groups).
+    /// The panel it came from goes back to the tab it showed before the
+    /// drag (`was`, its strip's index), or to the next one if that was
+    /// this one; the new one is where the commands go. (Called
+    /// while `from` is drawn: the shared state is its own, and is left
+    /// so; the new one's is in its maps, brought in at the frame's end.)
+    pub(in crate::ui_panels) fn tab_to_panel(&mut self, from: PanelId, tab: PanelTab, was: Option<usize>, target: Option<PanelId>, side: Dock) {
+        let region = from.region;
+        let new = PanelId { region, n: self.win.state.layout.free_n(region) };
+        let layout = std::mem::take(&mut self.win.state.layout);
+        self.win.state.layout = layout.added(new, target, side);
+        if !self.win.state.layout.contains(new) {
+            return;
+        }
+        match tab {
+            PanelTab::Editor(key) => {
+                let keys: Vec<(String, String)> = self.win.editor.tabs.iter().map(|t| {
+                    let f = &self.model.docs[t.doc];
+                    (f.host.clone(), f.path.clone())
+                }).collect();
+                let Some(i) = keys.iter().position(|k| *k == key) else { return };
+                match was.filter(|w| *w != i && *w < keys.len()) {
+                    Some(w) => self.win.editor.active = w,
+                    None => {
+                        if let Some(next) = (i + 1 < keys.len()).then_some(i + 1).or(i.checked_sub(1)) {
+                            self.win.editor.active = next;
+                        }
+                    }
+                }
+                self.win.editor_shows.insert(new.n, key);
+                self.win.editor_focus = new.n;
+            }
+            PanelTab::Side(t) => {
+                let mut view = self.side_view();
+                view.follow = false;
+                let at = SIDE_TABS.iter().position(|s| s.0 == t).unwrap_or(0);
+                self.win.side.tab = match was.filter(|w| *w != at).and_then(|w| SIDE_TABS.get(w)) {
+                    Some(s) => s.0,
+                    None => SIDE_TABS[(at + 1) % SIDE_TABS.len()].0,
+                };
+                self.win.state.side_tabs.insert(new.n, t);
+                self.win.side_views.insert(new.n, view);
+                self.win.side_focus = new.n;
+            }
+        }
+        self.win.last_panel = new;
+        self.save_settings();
+    }
+
+    pub fn ui_dock_drop(&mut self, ctx: &egui::Context) {
+        let Some(panel) = self.win.dock_drag else { return };
+        let (pos, released) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.any_released() || !i.pointer.primary_down()));
+        let Some(p) = pos else { return };
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        let (target, side, zone) = if let Some(t) = self.panel_drop_at(p, Some(panel)) {
+            t
+        } else {
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, self.win.id("dock-drop")));
             // Over its own panel: nothing to do.
             painter.text(p + vec2(16.0, 16.0), Align2::LEFT_TOP, "drop on another panel or near a window edge", FontId::proportional(12.0), theme::text_dim());
             if released {
@@ -407,8 +770,7 @@ impl App {
             }
             return;
         };
-        painter.rect(zone.shrink(4.0), CornerRadius::same(8), theme::tint(theme::accent(), 40), Stroke::new(2.0_f32, theme::accent()), egui::StrokeKind::Inside);
-        painter.text(zone.center(), Align2::CENTER_CENTER, text, FontId::proportional(15.0), theme::text());
+        self.paint_drop_zone(ctx, zone, &format!("{} \u{2192} {}", panel.name(), App::drop_words(target, side)));
         if released {
             self.win.dock_drag = None;
             self.move_panel(panel, target, side);

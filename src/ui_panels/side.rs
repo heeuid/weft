@@ -11,44 +11,84 @@ mod search;
 mod procs;
 mod outline;
 
+/// The side panel's views, in their order on its strip.
+pub(in crate::ui_panels) const SIDE_TABS: [(SideTab, &str); 7] =
+    [(SideTab::Files, "Files"), (SideTab::Git, "Git"), (SideTab::Blocks, "Commands"), (SideTab::History, "History"), (SideTab::Search, "Search"), (SideTab::Procs, "Procs"), (SideTab::Outline, "Outline")];
+
 impl App {
     pub fn ui_sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
+        // Its views on the shared strip: a fixed set, so those that fit
+        // are shown (the open one always) and the rest are in the list
+        // (as VS Code's panel), not scrolled.
+        const TABS: [(SideTab, &str); 7] = SIDE_TABS;
+        let tabs: Vec<StripTab> = TABS.iter().map(|(_, l)| StripTab { title: l.to_string(), tip: String::new(), mark: Mark::None, line: None, color: None, italic: false }).collect();
+        let active = TABS.iter().position(|t| t.0 == self.win.side.tab).unwrap_or(0);
+        let panel = self.win.drawing;
+        let mut bar = self.win.panel_bars.remove(&panel).unwrap_or_default();
+        let list = self.win.id(("side-tabs", panel.n));
+        let keys = self.keys_label(Cmd::TabList);
+        let mut acts = Vec::new();
+        let mut picked = None;
+        // A view dragged off the strip: a new side panel where it is let go.
+        let dragged = bar.drag.and_then(|i| TABS.get(i)).map(|t| t.1);
+        let drop = dragged.and_then(|name| self.tab_drop(ui.ctx(), panel, &bar, &format!("{name} in a new side panel")));
+        let landing = bar.torn.then(|| drop.as_ref().map(|d| d.2.clone()).unwrap_or_else(|| "let go over a panel: a new side panel there".to_string()));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             self.dock_grip(ui);
             self.panel_buttons(ui);
-            const TABS: [(SideTab, &str); 7] =
-                [(SideTab::Files, "Files"), (SideTab::Git, "Git"), (SideTab::Blocks, "Commands"), (SideTab::History, "History"), (SideTab::Search, "Search"), (SideTab::Procs, "Procs"), (SideTab::Outline, "Outline")];
-            // A narrow panel shows the tabs that fit (the open one always) and
-            // the rest under ».
-            let pad = ui.spacing().button_padding.x * 2.0 + ui.spacing().item_spacing.x;
-            let widths: Vec<f32> = TABS.iter().map(|(_, l)| ui.painter().layout_no_wrap(l.to_string(), FontId::proportional(12.5), theme::text()).size().x + pad).collect();
-            let active = TABS.iter().position(|t| t.0 == self.win.side.tab).unwrap_or(0);
-            let (shown, hidden) = fit_tabs(&widths, ui.available_width(), 28.0, active);
-            for i in shown {
-                let (tab, label) = TABS[i];
-                let sel = self.win.side.tab == tab;
-                let txt = RichText::new(label).size(12.5).color(if sel { theme::text() } else { theme::text_dim() });
-                if ui.selectable_label(sel, txt).clicked() {
-                    self.win.side.tab = tab;
-                }
-            }
-            if !hidden.is_empty() {
-                let names: Vec<&str> = hidden.iter().map(|&i| TABS[i].1).collect();
-                ui.menu_button(RichText::new("»").size(13.0).color(theme::text_dim()), |ui| {
-                    for &i in &hidden {
-                        let (tab, label) = TABS[i];
-                        if ui.selectable_label(false, RichText::new(label).size(12.5)).clicked() {
-                            self.win.side.tab = tab;
-                            ui.close_menu();
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(format!("more: {}", names.join(", ")));
+            let opts = StripOpts {
+                salt: self.win.id(("side-strip", panel.n)),
+                active,
+                closable: false,
+                movable: true,
+                tear: true,
+                reserve: 0.0,
+                least: 0.0,
+                fit: true,
+                list_w: strip::list_button_width(ui, TABS.len()),
+                has_menu: false,
+                editing: None,
+                landing,
+                incoming: None,
+                hint: "click: show \u{00b7} drag off the strip: a new side panel",
+            };
+            let out = strip::tab_strip(ui, &mut bar, &tabs, &opts, &mut |_, _, _| false, &mut |_, _, _| {});
+            acts = out.acts;
+            // (Shown when some are left out, and for its command.)
+            if !out.left_out.is_empty() || bar.open_list || ui.memory(|m| m.is_popup_open(list)) {
+                let resp = strip::list_button(ui, &mut bar, list, TABS.len(), &keys);
+                let names: Vec<&str> = out.left_out.iter().map(|&i| TABS[i].1).collect();
+                let resp = if names.is_empty() { resp } else { resp.on_hover_text(format!("not shown: {}", names.join(", "))) };
+                let rows: Vec<ListRow> = TABS.iter().enumerate().map(|(i, (_, l))| ListRow { tab: i, title: l.to_string(), find: String::new(), mark: Mark::None, right: String::new(), tip: String::new(), group: 0, closable: false }).collect();
+                let groups = [ListGroup { label: "Views", what: "", open: 0, first: None, always: false }];
+                picked = egui::popup_below_widget(ui, list, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| strip::tab_list(ui, list, &mut bar, &rows, &groups, active, TABS.len(), "click: show", &mut |_, _, _| false, None)).flatten();
             }
         });
+        self.win.panel_bars.insert(panel, bar);
+        for act in acts {
+            match act {
+                StripAct::Activate(i) => self.win.side.tab = TABS[i].0,
+                StripAct::Dropped(i, _) => {
+                    let was = self.win.panel_bars.get(&panel).and_then(|b| b.drag_was);
+                    match drop.as_ref() {
+                        Some((target, side, _)) => self.tab_to_panel(panel, super::layout::PanelTab::Side(TABS[i].0), was, *target, *side),
+                        // Let go where nothing is done: back to the view it showed.
+                        None => {
+                            if let Some(t) = was.and_then(|w| TABS.get(w)) {
+                                self.win.side.tab = t.0;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some((i, ListPick::Switch)) = picked {
+            self.win.side.tab = TABS[i].0;
+            ui.memory_mut(|m| m.close_popup());
+        }
         ui.add_space(4.0);
         ui.separator();
         match self.win.side.tab {

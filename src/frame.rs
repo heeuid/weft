@@ -4,6 +4,7 @@
 //! (`shared_tick`) comes first, then each window's own pass
 //! (`frame_window`, App holding that window's fields).
 
+use crate::tools::Tool;
 use crate::app::App;
 use crate::theme;
 use std::time::Duration;
@@ -50,8 +51,16 @@ impl App {
                 p.preedit.clear();
             }
         }
+        // The terminal minimized: nothing gives it the keyboard (a dialog
+        // closed says so; it would have stayed said, and Esc taken as the
+        // terminal's). Nor is its tab bar where a tab can be dropped.
+        if self.win.state.minimized.contains(&crate::app::PanelId::TERMS) {
+            self.win.focus_term = false;
+            self.win.strip_at = None;
+        }
         self.handle_global_keys(ctx);
         self.escape_closes_windows(ctx);
+        self.tools_docked_sync();
 
         // Focus mode: no status bar either.
         if self.win.focus_mode.is_none() {
@@ -88,13 +97,13 @@ impl App {
             self.ui_python_window(ctx);
             self.ui_shells_window(ctx);
         }
-        self.ui_help(ctx);
+        self.ui_help(ctx, None);
         self.ui_memo_picker(ctx);
-        self.ui_keys_window(ctx);
+        self.ui_keys_window(ctx, None);
         self.ui_serial_dialog(ctx);
-        self.ui_serial_log(ctx);
+        self.ui_serial_log(ctx, None);
         if here {
-            self.ui_settings_window(ctx);
+            self.ui_settings_window(ctx, None);
         }
         // (Named in the window whose Git tab asked.)
         self.ui_git_naming(ctx);
@@ -106,13 +115,18 @@ impl App {
         self.ui_display_test(ctx);
         self.ui_clip_read(ctx);
         self.ui_paste_ask(ctx);
-        if self.win.focus_mode.is_some() && crate::widgets::open_popups(ctx).iter().any(|p| p.minimized) {
+        self.tools_minimized_drawn(ctx);
+        // Focus mode (no status bar): the minimized tools wait in a corner.
+        if self.win.focus_mode.is_some() && Tool::ALL.into_iter().any(|t| self.tool_minimized(t)) {
             egui::Area::new(self.win.id("popup-corner"))
                 .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-8.0, -8.0))
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.ui_popup_bar(ui));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            self.ui_popup_bar(ui);
+                            self.ui_minimized_bar(ui, false);
+                        });
                     });
                 });
         }

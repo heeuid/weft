@@ -4,9 +4,15 @@ use super::*;
 
 impl App {
     /// Help: every command by group (click to run) with the other keys, or
-    /// what each feature does. F1, `?` in the tab bar, or the ☰ menu.
-    pub fn ui_help(&mut self, ctx: &egui::Context) {
+    /// what each feature does. F1, `?` in the status bar, or the ☰ menu.
+    pub fn ui_help(&mut self, ctx: &egui::Context, inside: Option<&mut egui::Ui>) {
+        if inside.is_none() && self.tool_in_editor(Tool::Help) {
+            return;
+        }
         let Some(mut h) = self.win.help.take() else { return };
+        let mut dock = false;
+        let can_dock = self.can_dock(Tool::Help);
+        let docked = inside.is_some();
         let key_labels: Vec<String> = COMMANDS.iter().map(|c| self.keys_label(c.0)).collect();
         let mut open = true;
         let mut run: Option<Cmd> = None;
@@ -15,7 +21,7 @@ impl App {
         let q_id = self.win.id("help-q");
         let mut keys = None;
         let mut rows = 0;
-        crate::widgets::dialog(ctx, "Help", vec2(600.0, 620.0)).open(&mut open).resizable(true).show(ctx, |ui| {
+        crate::widgets::dialog(ctx, Tool::Help.title(), vec2(600.0, 620.0)).open(&mut open).dock(can_dock, &mut dock).resizable(true).show_or_in(ctx, inside, |ui| {
             ui.horizontal(|ui| {
                 if ui.selectable_label(!h.features, "Commands and keys").clicked() {
                     h.features = false;
@@ -112,11 +118,20 @@ impl App {
             self.save_settings();
         }
         if let Some(c) = run {
-            open = false;
-            self.run_cmd(c);
+            if docked {
+                // (A tab stays, as VS Code's; the command after this
+                // frame's drawing, not in the middle of the editor's.)
+                self.win.actions.push(crate::app::Action::Command(c));
+            } else {
+                open = false;
+                self.run_cmd(c);
+            }
         }
         if open {
             self.win.help = Some(h);
+        }
+        if dock {
+            self.dock_tool(Tool::Help);
         }
     }
 }

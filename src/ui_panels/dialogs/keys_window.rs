@@ -43,8 +43,13 @@ pub(in crate::ui_panels) fn key_chip(ui: &mut Ui, label: &str, clash: bool, othe
 impl App {
     /// Keyboard shortcuts: every command with its keys; + binds the next key
     /// pressed, a key's × removes it, Reset goes back to the defaults.
-    pub fn ui_keys_window(&mut self, ctx: &egui::Context) {
+    pub fn ui_keys_window(&mut self, ctx: &egui::Context, inside: Option<&mut Ui>) {
+        if inside.is_none() && self.tool_in_editor(Tool::Keys) {
+            return;
+        }
         let Some(mut w) = self.win.keys_window.take() else { return };
+        let mut dock = false;
+        let can_dock = self.can_dock(Tool::Keys);
         let mut open = true;
         // Who uses each key, to flag a key bound twice.
         let mut uses: HashMap<String, Vec<&str>> = HashMap::new();
@@ -64,7 +69,7 @@ impl App {
         let q_id = self.win.id("keys-q");
         let mut keys = None;
         let mut rows_n = 0;
-        crate::widgets::dialog(ctx, "Keyboard shortcuts", vec2(680.0, 600.0)).open(&mut open).resizable(true).show(ctx, |ui| {
+        crate::widgets::dialog(ctx, Tool::Keys.title(), vec2(680.0, 600.0)).open(&mut open).dock(can_dock, &mut dock).resizable(true).show_or_in(ctx, inside, |ui| {
             ui.horizontal(|ui| {
                 // Opened: typing searches, Up/Down choose a command and
                 // Enter takes a key for it (as VS Code's keybindings).
@@ -232,6 +237,9 @@ impl App {
         } else {
             // A key's menu left open would come back with the window.
             ctx.memory_mut(|m| m.close_popup());
+        }
+        if dock {
+            self.dock_tool(Tool::Keys);
         }
     }
 }

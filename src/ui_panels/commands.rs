@@ -28,6 +28,7 @@ pub(crate) enum Cmd {
     RenameTab,
     NewTab,
     TabList,
+    CloseTab,
     Connect,
     SplitRight,
     SplitDown,
@@ -35,6 +36,7 @@ pub(crate) enum Cmd {
     Zoom,
     Sidebar,
     Editor,
+    TerminalPanel,
     Find,
     Composer,
     About,
@@ -121,12 +123,13 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::SplitRight, "split_right", "Split right", &["Ctrl+Shift+D"]),
     (Cmd::SplitDown, "split_down", "Split down", &["Ctrl+Shift+E"]),
     (Cmd::ClosePane, "close_pane", "Close pane", &["Ctrl+Shift+W"]),
+    (Cmd::CloseTab, "close_tab", "Close this tab (in the panel with the keyboard: the terminal, an editor)", &["Ctrl+F4"]),
     (Cmd::Zoom, "zoom", "Zoom / restore pane", &["Ctrl+Shift+Z"]),
     (Cmd::FocusMode, "focus_mode", "Focus mode: terminals only (again to leave)", &["Ctrl+Shift+Enter"]),
     (Cmd::NextTab, "next_tab", "Next tab", &["Ctrl+Tab"]),
     (Cmd::PrevTab, "prev_tab", "Previous tab", &["Ctrl+Shift+Tab"]),
-    (Cmd::MinimizeWindows, "minimize_windows", "Minimize the open windows (Help, Settings…) into the status bar", &[]),
-    (Cmd::RestoreWindows, "restore_windows", "Bring back the minimized windows (from the status bar)", &[]),
+    (Cmd::MinimizeWindows, "minimize_windows", "Minimize the open popups (Help, Settings…) into the status bar", &[]),
+    (Cmd::RestoreWindows, "restore_windows", "Bring back the minimized popups (from the status bar)", &[]),
     (Cmd::TabList, "tab_list", "Search tabs: every tab in a list, to switch to or close (the count at the tab bar's end, 3 tabs ▾)", &["Ctrl+Shift+A"]),
     (Cmd::GoTab(0), "tab_1", "Go to tab 1", &["Alt+1"]),
     (Cmd::GoTab(1), "tab_2", "Go to tab 2", &["Alt+2"]),
@@ -172,6 +175,7 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::PanelSplit(Region::Editor, false), "split_editor_down", "Editor: another one below (shows the same file)", &[]),
     (Cmd::PanelSplit(Region::Editor, true), "split_editor_right", "Editor: another one to the right (shows the same file)", &[]),
     (Cmd::Editor, "editor", "Toggle editor", &["Ctrl+Shift+J"]),
+    (Cmd::TerminalPanel, "terminal_panel", "Toggle terminal (minimized into the status bar)", &[]),
     (Cmd::NewMemo, "new_memo", "New memo (markdown, saved automatically)", &["Ctrl+Shift+M"]),
     (Cmd::OpenMemo, "open_memo", "Open memo… (list, search)", &[]),
     (Cmd::Memos, "memos", "Show memos in Files", &[]),
@@ -228,11 +232,15 @@ pub(in crate::ui_panels) fn pass_said(c: Cmd, p: KeyPass, what: &str) -> String 
 /// (Shortcut::on_mac: ⌃Tab stays); the tabs' Alt+digit is ⌘+digit, as in
 /// Terminal and iTerm2 (Option+digit types a character there); the
 /// composer's Ctrl+Space, the Mac's input source switch, is ⌘⇧. as
-/// iTerm2's composer.
+/// iTerm2's composer; closing a tab (Ctrl+F4, Windows') is ⌘W, as in
+/// Terminal, iTerm2, Safari.
 pub fn mac_default(id: &str, s: crate::keys::Shortcut) -> Option<crate::keys::Shortcut> {
     use crate::keys::Shortcut;
     if id == "composer" && s.key == Key::Space {
         return Shortcut::parse("Cmd+Shift+Period");
+    }
+    if id == "close_tab" && s.key == Key::F4 {
+        return Shortcut::parse("Cmd+W");
     }
     let digit = matches!(s.key, Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9);
     if s.alt && digit && !s.ctrl && !s.shift {
@@ -305,6 +313,7 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
         | Cmd::SplitRight
         | Cmd::SplitDown
         | Cmd::ClosePane
+        | Cmd::CloseTab
         | Cmd::Zoom
         | Cmd::FocusMode
         | Cmd::NextTab
@@ -331,7 +340,7 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
         | Cmd::Reconnect
         | Cmd::CursorStyle
         | Cmd::LocalShell(_) => "Terminal",
-        Cmd::Sidebar | Cmd::Editor | Cmd::PanelSplit(..) | Cmd::Hidden | Cmd::History | Cmd::NewMemo | Cmd::Memos | Cmd::OpenMemo | Cmd::Definition | Cmd::References | Cmd::Outline | Cmd::NextProblem | Cmd::PrevProblem | Cmd::GoBack | Cmd::GoForward => "Panels, files and memos",
+        Cmd::Sidebar | Cmd::Editor | Cmd::TerminalPanel | Cmd::PanelSplit(..) | Cmd::Hidden | Cmd::History | Cmd::NewMemo | Cmd::Memos | Cmd::OpenMemo | Cmd::Definition | Cmd::References | Cmd::Outline | Cmd::NextProblem | Cmd::PrevProblem | Cmd::GoBack | Cmd::GoForward => "Panels, files and memos",
         Cmd::GitView | Cmd::NextChange | Cmd::PrevChange | Cmd::GitCommit => "Git",
         Cmd::FontUp
         | Cmd::FontDown
@@ -349,25 +358,6 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
     }
 }
 
-
-/// The window a command opens (its title), if one.
-fn window_of(c: Cmd) -> Option<&'static str> {
-    Some(match c {
-        Cmd::Help | Cmd::Features => "Help",
-        Cmd::SettingsWindow => "Settings",
-        Cmd::Keys => "Keyboard shortcuts",
-        Cmd::Fonts => "Fonts",
-        Cmd::OpenMemo => "Memos",
-        Cmd::Records => "Privacy",
-        Cmd::Shells => "Shells",
-        Cmd::RemotePython => "Python on remote hosts",
-        Cmd::Graphics => "Graphics backend",
-        Cmd::DisplayTest => "Display test",
-        Cmd::Serial => "Serial console",
-        Cmd::SerialLog => "Serial console log",
-        _ => return None,
-    })
-}
 impl App {
     /// Run a command by its settings id ("new_tab", "palette"…), for tests.
     #[cfg(test)]
@@ -376,14 +366,52 @@ impl App {
         self.run_cmd(c);
     }
 
+    /// To a tab of the panel with the keyboard (`key_panel`): `pick` given
+    /// how many there are and the one shown says which, if any.
+    fn go_tab(&mut self, pick: impl Fn(usize, usize) -> Option<usize>) {
+        if self.key_in_popup() {
+            return;
+        }
+        let p = self.key_panel();
+        self.focus_panel(p);
+        match p.region {
+            Region::Terms => {
+                if let Some(to) = pick(self.win.tabs.len(), self.win.active_tab) {
+                    self.win.active_tab = to;
+                    self.win.focus_term = true;
+                    self.on_active_changed();
+                }
+            }
+            Region::Editor => {
+                if let Some(to) = pick(self.win.editor.tabs.len(), self.win.editor.active) {
+                    self.win.editor.active = to;
+                    self.win.editor_tab_reveal = true;
+                }
+            }
+            Region::Side => {
+                let at = SIDE_TABS.iter().position(|t| t.0 == self.win.side.tab).unwrap_or(0);
+                if let Some(to) = pick(SIDE_TABS.len(), at) {
+                    self.win.side.tab = SIDE_TABS[to].0;
+                }
+            }
+        }
+    }
+
     pub(crate) fn run_cmd(&mut self, c: Cmd) {
         let pane = self.active_pane_id();
-        // A window's command with that window minimized brings it back
-        // (to the front), as a taskbar's button does.
-        if let Some(title) = window_of(c) {
-            if crate::widgets::minimized(&self.model.ctx, title) {
-                crate::widgets::set_minimized(&self.model.ctx, title, false);
-            }
+        // A tool's command with that tool minimized brings it back (to the
+        // front), as a taskbar's button does.
+        if let Some(t) = Tool::of(c).filter(|t| self.win.tools_min.contains(t)) {
+            self.set_tool_minimized(t, false);
+        }
+        // One in the editor: its tab shown (what the command sets, in it).
+        if let Some(t) = Tool::of(c) {
+            self.reveal_tool_tab(t);
+        }
+        // One done in the active pane: a minimized terminal comes back to
+        // show it (a find bar, a composer, a paste, a name being typed).
+        if matches!(c, Cmd::RenameTab | Cmd::ClosePane | Cmd::Find | Cmd::Composer | Cmd::PrevBlock | Cmd::NextBlock | Cmd::ClearScrollback | Cmd::Paste | Cmd::CopyMode | Cmd::Resize(..)) {
+            self.show_region(Region::Terms);
         }
         match c {
             Cmd::NewTab => {
@@ -395,8 +423,27 @@ impl App {
             // (Focus mode has no tab bar: nothing, not a list that opens
             // by itself once it is left.)
             Cmd::TabList => {
-                if self.win.focus_mode.is_none() {
-                    self.win.tabbar.open_list = true;
+                if self.win.focus_mode.is_none() && !self.key_in_popup() {
+                    let p = self.key_panel();
+                    self.focus_panel(p);
+                    match p.region {
+                        Region::Terms => self.win.tabbar.open_list = true,
+                        _ => self.win.panel_bars.entry(p).or_default().open_list = true,
+                    }
+                }
+            }
+            Cmd::CloseTab => {
+                // (In a popup: no tab of a panel's; its × or Esc is its.)
+                if self.key_in_popup() {
+                    return;
+                }
+                let p = self.key_panel();
+                self.focus_panel(p);
+                match p.region {
+                    Region::Terms => self.ask_close_tabs(self.win.active_tab, CloseWhich::This),
+                    Region::Editor if !self.win.editor.tabs.is_empty() => self.ask_close_files(self.win.editor.active, CloseWhich::This),
+                    // (The side panel's views do not close.)
+                    _ => {}
                 }
             }
             // (Its name is typed on the tab: not in focus mode, no tab bar.)
@@ -426,8 +473,8 @@ impl App {
             Cmd::MinimizeWindows | Cmd::RestoreWindows => {
                 let ctx = self.model.ctx.clone();
                 let min = c == Cmd::MinimizeWindows;
-                for p in crate::widgets::open_popups(&ctx).into_iter().filter(|p| p.minimized != min) {
-                    crate::widgets::set_minimized(&ctx, &p.title, min);
+                for t in crate::widgets::open_popups(&ctx).into_iter().filter(|p| p.minimized != min).filter_map(|p| Tool::of_title(&p.title)) {
+                    self.set_tool_minimized(t, min);
                 }
                 if min {
                     self.win.focus_term = true;
@@ -475,9 +522,9 @@ impl App {
                 self.save_settings();
             }
             Cmd::Zoom => self.toggle_zoom(),
-            Cmd::Sidebar => self.win.state.sidebar = !self.win.state.sidebar,
+            Cmd::Sidebar => self.toggle_region(Region::Side),
             Cmd::GitView => {
-                self.win.state.sidebar = true;
+                self.show_region(Region::Side);
                 self.win.side.tab = SideTab::Git;
             }
             Cmd::NextChange => self.step_change(1),
@@ -495,7 +542,7 @@ impl App {
             // Its key is taken in the commit message (gitui); from a menu,
             // the message to write it in.
             Cmd::GitCommit => {
-                self.win.state.sidebar = true;
+                self.show_region(Region::Side);
                 self.win.side.tab = SideTab::Git;
                 self.win.git.section = crate::gitlog_ui::Section::Changes;
                 self.win.git.focus_message = true;
@@ -537,7 +584,8 @@ impl App {
                     self.split_panel(at, if right { Dock::Right } else { Dock::Bottom });
                 }
             }
-            Cmd::Editor => self.win.editor.visible = !self.win.editor.visible,
+            Cmd::Editor => self.toggle_region(Region::Editor),
+            Cmd::TerminalPanel => self.toggle_region(Region::Terms),
             Cmd::Find => {
                 // Opened with the text selected (one line of it), or the
                 // last looked for; open already: the field taken again (it
@@ -640,30 +688,18 @@ impl App {
             }
             Cmd::Fonts => self.open_font_menu(),
             Cmd::History => {
-                self.win.state.sidebar = true;
+                self.show_region(Region::Side);
                 self.win.side.tab = SideTab::History;
                 crate::widgets::focus_later(&self.model.ctx, self.win.side_id("records-q"));
             }
             Cmd::Records => self.open_records_window(),
             Cmd::Palette => self.win.palette = if self.win.palette.is_some() { None } else { Some(PaletteState::new()) },
             Cmd::Keys => self.win.keys_window = Some(KeysWindow::default()),
-            Cmd::GoTab(n) => {
-                // Alt+9 is the last tab, as in browsers; a number past the end does nothing.
-                let to = if n == usize::MAX { self.win.tabs.len().checked_sub(1) } else { Some(n).filter(|&n| n < self.win.tabs.len()) };
-                if let Some(to) = to {
-                    self.win.active_tab = to;
-                    self.win.focus_term = true;
-                    self.on_active_changed();
-                }
-            }
+            // Alt+9 is the last tab, as in browsers; a number past the end does nothing.
+            Cmd::GoTab(n) => self.go_tab(|len, _| if n == usize::MAX { len.checked_sub(1) } else { Some(n).filter(|&n| n < len) }),
             Cmd::NextTab | Cmd::PrevTab => {
-                if !self.win.tabs.is_empty() {
-                    let n = self.win.tabs.len() as i32;
-                    let step = if c == Cmd::NextTab { 1 } else { -1 };
-                    self.win.active_tab = (self.win.active_tab as i32 + step).rem_euclid(n) as usize;
-                    self.win.focus_term = true;
-                    self.on_active_changed();
-                }
+                let step = if c == Cmd::NextTab { 1 } else { -1 };
+                self.go_tab(|len, at| (len > 0).then(|| (at as i64 + step).rem_euclid(len as i64) as usize));
             }
             // From the palette (a key of theirs is the terminal's to
             // handle: ui_term).
@@ -700,6 +736,8 @@ impl App {
                         self.win.editor.visible = editor;
                     }
                     None => {
+                        // (Focus mode is the terminal's: a minimized one comes back.)
+                        self.show_region(Region::Terms);
                         self.win.focus_mode = Some((self.win.state.sidebar, self.win.editor.visible));
                         self.win.state.sidebar = false;
                         self.win.editor.visible = false;
@@ -716,7 +754,7 @@ impl App {
             Cmd::Memos => {
                 let dir = self.memo_dir();
                 let _ = std::fs::create_dir_all(&dir);
-                self.win.state.sidebar = true;
+                self.show_region(Region::Side);
                 self.win.side.tab = SideTab::Files;
                 self.set_root("local", &dir);
             }
@@ -734,33 +772,18 @@ impl App {
     /// shell gets no Esc for it. (A key being bound has taken its Esc by
     /// now: that cancels the binding, not the window.)
     pub fn escape_closes_windows(&mut self, ctx: &egui::Context) {
-        // Settings, Privacy and the like are drawn in one window: Esc in
-        // another is not theirs (one minimized there would not be seen
-        // minimized here).
-        let mine = self.dialogs_owner() == self.win.win_no;
-        let open = [
-            (self.win.display_test.is_some(), "Display test"),
-            (self.win.serial_dialog.is_some(), "Serial console"),
-            (self.win.font_menu.is_some(), "Fonts"),
-            (self.win.memo_picker, "Memos"),
-            (self.win.keys_window.is_some(), "Keyboard shortcuts"),
-            (mine && self.model.records_window.is_some(), "Privacy"),
-            (self.win.help.is_some(), "Help"),
-            (self.win.serial_log.is_some(), "Serial console log"),
-            (mine && self.model.python_window.is_some(), "Python on remote hosts"),
-            (mine && self.model.graphics_window.is_some(), "Graphics backend"),
-            (mine && self.model.shells_window.is_some(), "Shells"),
-            (mine && self.model.settings_window.is_some(), "Settings"),
-            // (Naming a branch or tag is a question: never minimized.)
-            (self.win.git.naming.is_some(), ""),
-        ];
+        // (Settings, Privacy and the like are drawn in one window: Esc in
+        // another is not theirs; tool_open says so.)
+        let open: Vec<Tool> = Tool::ALL.into_iter().filter(|t| self.tool_open(*t)).collect();
         // A minimized one is not there for Esc: it stays in the status bar.
-        let windows = open.map(|(o, title)| o && (title.is_empty() || !crate::widgets::minimized(ctx, title)));
-        let bits = |w: &[bool]| w.iter().enumerate().fold(0u32, |m, (i, o)| m | ((*o as u32) << i));
-        let now = bits(&windows);
+        let up: Vec<Tool> = open.iter().copied().filter(|t| !self.tool_minimized(*t)).collect();
+        // (Naming a branch or tag is a question: never minimized.)
+        let naming = self.win.git.naming.is_some();
+        let bits = |ts: &mut dyn Iterator<Item = Tool>| ts.fold(0u32, |m, t| m | (1 << t as u32));
+        let now = bits(&mut up.iter().copied()) | ((naming as u32) << 31);
         // One that was up has just been minimized: the keyboard goes back
         // to the terminal, as when it is closed.
-        let minimized_now = bits(&open.map(|(o, title)| o && !title.is_empty() && crate::widgets::minimized(ctx, title)));
+        let minimized_now = bits(&mut open.iter().copied().filter(|t| self.tool_minimized(*t)));
         if self.win.esc_windows & minimized_now != 0 {
             self.win.focus_term = true;
         }
@@ -809,45 +832,27 @@ impl App {
         if !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             return;
         }
-        // One at a time, the smaller ones (opened from the others) first.
-        let [display_test, serial_dialog, fonts, memos, keys, records, help, serial_log, python, graphics, shells, settings, naming] = windows;
-        if display_test {
-            self.win.display_test = None;
-        } else if serial_dialog {
-            self.win.serial_dialog = None;
-        } else if fonts {
-            self.win.font_menu = None;
-        } else if memos {
-            self.win.memo_picker = false;
-        } else if keys {
-            self.win.keys_window = None;
-        } else if records {
-            self.model.records_window = None;
-        } else if serial_log {
-            self.win.serial_log = None;
-        } else if python {
-            self.model.python_window = None;
-        } else if graphics {
-            self.model.graphics_window = None;
-        } else if shells {
-            self.model.shells_window = None;
-        } else if naming {
-            self.win.git.naming = None;
-        } else if settings {
-            if !editing && self.model.settings_window.take().is_some_and(|w| w.unsaved) {
-                self.save_settings();
+        // One at a time, the smaller ones (opened from the others) first
+        // (Tool::ALL's order), a branch being named before Settings and Help.
+        match up.iter().copied().find(|t| !matches!(t, Tool::Settings | Tool::Help)) {
+            Some(t) => self.close_tool(t),
+            None if naming => self.win.git.naming = None,
+            None if up.contains(&Tool::Settings) => {
+                if !editing {
+                    self.close_tool(Tool::Settings);
+                }
             }
-        } else if help {
-            self.win.help = None;
+            None => self.close_tool(Tool::Help),
         }
         self.win.focus_term = true;
     }
 
     pub fn handle_global_keys(&mut self, ctx: &egui::Context) {
         if self.win.keys_window.as_ref().map(|w| w.capture.is_some()).unwrap_or(false) {
-            // Minimized while it waited for a key: the keys are the
-            // terminal's again, not bound in a window out of sight.
-            if crate::widgets::minimized(ctx, "Keyboard shortcuts") {
+            // Minimized while it waited for a key (or its tab not shown):
+            // the keys are the terminal's again, not bound out of sight.
+            let unseen = self.win.tools_min.contains(&Tool::Keys) || (self.tool_docked(Tool::Keys) && !self.win.tools_drawn.contains(&Tool::Keys));
+            if unseen {
                 if let Some(w) = self.win.keys_window.as_mut() {
                     w.capture = None;
                 }
@@ -1062,9 +1067,15 @@ impl App {
     pub(in crate::ui_panels) fn commands_menu(&mut self, ui: &mut Ui) {
         let mut run = None;
         let key_labels: Vec<String> = COMMANDS.iter().map(|c| self.keys_label(c.0)).collect();
-        ui.menu_button(RichText::new("☰").size(14.0).color(theme::text_dim()), |ui| {
+        let button = ui.add(egui::Button::new(RichText::new("☰").size(14.0).color(theme::text_dim())).frame(false)).on_hover_text("all commands");
+        let id = self.win.id("commands-menu");
+        if button.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(id));
+        }
+        // (Above its button: the status bar is at the bottom.)
+        egui::popup_above_or_below_widget(ui, id, &button, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             ui.set_min_width(340.0);
-            let height = (ui.ctx().screen_rect().height() - 80.0).max(200.0);
+            let height = (button.rect.top() - 16.0).max(200.0);
             ScrollArea::vertical().max_height(height).show(ui, |ui| {
                 for (gi, g) in GROUPS.iter().enumerate() {
                     if gi > 0 {
@@ -1074,14 +1085,12 @@ impl App {
                     for ((cmd, _, label, _), keys) in COMMANDS.iter().zip(&key_labels).filter(|(c, _)| group(c.0) == *g) {
                         if ui.add(egui::Button::new(*label).shortcut_text(keys.as_str()).min_size(vec2(ui.available_width(), 0.0))).clicked() {
                             run = Some(*cmd);
-                            ui.close_menu();
+                            ui.memory_mut(|m| m.close_popup());
                         }
                     }
                 }
             });
-        })
-        .response
-        .on_hover_text("all commands");
+        });
         if let Some(c) = run {
             self.run_cmd(c);
         }
@@ -1111,6 +1120,7 @@ mod tests {
         assert_eq!(mac("tab_1", "Alt+1").as_deref(), Some("Cmd+1"), "Option+digit types there");
         assert_eq!(mac("composer", "Ctrl+Space").as_deref(), Some("Cmd+Shift+Period"), "Ctrl+Space switches the input source");
         assert_eq!(mac("new_tab", "Ctrl+Shift+T").as_deref(), Some("Cmd+Shift+T"));
+        assert_eq!(mac("close_tab", "Ctrl+F4").as_deref(), Some("Cmd+W"), "a Mac closes a tab with Cmd+W");
         assert_eq!(mac("next_tab", "Ctrl+Tab").as_deref(), Some("Ctrl+Tab"), "Cmd+Tab is the system's");
         assert_eq!(mac("focus_left", "Alt+Left"), None);
     }

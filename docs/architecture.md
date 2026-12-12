@@ -180,43 +180,120 @@ egui 메모리에 두지 않고 `WindowView`에 둡니다. egui id가 꼭 필요
    - 맨 `Id::new("...")`가 없음
    - UI 쪽 파일에 `json!({"op"`가 없음
 
+7. 패널과 탭 (1장의 모양으로, 브랜치 `refactor/panels-tabs`, 0.22.0):
+   1. 이 문서: 계층, 규칙, 용어, 지금과 다른 곳.
+   2. 공용 탭 바·탭 목록(`ui_panels::strip`): 터미널 탭 바에서 떼어 내고, 에디터·사이드가
+      같은 부품을 씀. 탭 명령이 포커스를 따름, 탭 닫기 명령.
+   3. 패널 배치: 패널마다 최소화(상태 바), 전역 버튼을 탭 바 밖으로.
+   4. 떠 있는 창을 도구 패널로: id로 찾기, 상태는 `WindowView`, 저장.
+   5. 오래 보는 도구 탭을 에디터에 열 수 있게.
+
 그 다음이 창 기능(탭 옮기기 등)의 마무리, 에러 처리, 성능입니다.
 
 ## 1. UI 계층
 
+화면의 모든 것은 아래 계층의 한 자리에 놓입니다. 새 기능도 이 중 하나로 붙습니다. 이름 하나에
+뜻은 하나입니다(1.2). 아직 이 모양이 아닌 곳은 1.4에, 옮기는 순서는 0.7의 7에 있습니다.
+
 ```
-창 하나 (WeftApp → App; 창마다 이 트리 하나, 0.1)
-├─ 상태바                          TopBottomPanel::bottom → App::ui_status
-└─ 나머지 전체 (CentralPanel)       → App::ui_layout
-    레이아웃 트리  settings.layout: Layout
-    ├─ Layout::Split { id, vertical, ratio, a, b }     패널끼리 나누기 (중첩)
-    └─ Layout::Panel { region }                         패널 하나
-        ├─ Region::Side    → ui_sidebar   Files / Commands / Search / Procs
-        ├─ Region::Editor  → ui_editor    파일 탭 → 편집창 (마크다운 in-place)
-        └─ Region::Terms   → ui_tabbar + ui_panes
-             App::tabs: Vec<Tab>                  탭
-              └─ Tab::root: Node                  탭의 분할 트리
-                  ├─ Node::Split { vertical, ratio, a, b }
-                  └─ Node::Leaf(pane_id)          페인
-                      └─ App::panes[pane_id]: Pane
-                          ├─ term: Term   VT 격자, 스크롤백, 명령 블록 (term.rs)
-                          ├─ pty: Pty     셸 프로세스 (pty.rs)
-                          └─ widgets      인라인 위젯 (widgets.rs)
-떠 있는 레이어 (마지막에 그려서 위에 덮임)
-    팔레트, 연결 창, 비밀번호 창, 테마 메뉴, 토스트, 패널 드래그 표시 (ui_dock_drop)
+App                         weft 프로세스 (AppModel: 설정, 호스트, 페인, 문서; 모든 창이 공유)
+└─ Window                   OS 창 하나 (WindowView). 작업 표시줄·Dock에 따로 뜨는 것
+   ├─ 상태 바               창 맨 아래 한 줄: 호스트·경로, 최소화된 패널, 크기, 글꼴
+   ├─ Panel                 탭을 담는 그릇. 종류: 터미널, 에디터, 사이드, 도구(1.3)
+   │    배치: 붙음(레이아웃 트리의 칸) │ 떠 있음 │ 최소화(상태 바)
+   │    └─ Tab              패널 안의 내용 하나. 종류마다 그리는 법만 다름
+   │         └─ Pane        (터미널 탭만) 탭 안의 분할, 터미널 하나 = 셸 하나
+   ├─ Dialog                답해야 닫히는 질문: 저장 확인, 호스트 키, 붙여넣기, 클립보드,
+   │                        파일 작업, 비밀번호. 패널이 아님(최소화·탭 없음)
+   └─ Overlay               잠깐 쓰고 닫는 것: 팔레트, 연결 상자, 메뉴, 토스트, 드래그 표시
 ```
 
-용어:
+### 1.1 규칙
 
-| 용어 | 뜻 | 코드 |
+1. **탭을 다루는 일은 한 곳에서.** 탭 바, 탭 목록, 닫기는 모든 패널이 같은 부품
+   (`ui_panels::strip`)을 씁니다. 패널 종류는 탭의 내용(이름, 표시, 닫기 전에 물을 것, 그리는
+   법)만 줍니다. 같은 입력은 어느 패널에서나 같은 결과입니다.
+
+   | 입력 | 결과 (모든 탭 바) |
+   |---|---|
+   | 클릭 | 그 탭으로 |
+   | 가운데 클릭, 탭의 × | 그 탭 닫기 |
+   | 우클릭 | 같은 메뉴: (종류의 것) · 닫기 / 다른 것 닫기 / 오른쪽 닫기 / 모두 닫기 · (종류 닫기) |
+   | 끌기 | 순서 바꾸기 (터미널 탭은 다른 창으로도) |
+   | 넘칠 때 | 문서 탭(터미널, 에디터): 가로 스크롤, 휠 한 칸에 탭 한 칸, `‹ n` / `n ›`. 고정된 보기(사이드): 들어가는 것만 보이고(연 것은 늘) 나머지는 목록에(VS Code의 패널처럼) |
+   | `N tabs ▾` | 탭 목록: 검색, ↑↓ Enter, 행의 ×, 종류별 묶음과 종류 닫기. 고정된 보기는 넘칠 때만 |
+
+2. **탭 명령은 포커스가 있는 패널에.** 다음·이전 탭, n번째 탭, 탭 닫기, 탭 목록은 키보드가
+   있는 패널(터미널, 에디터, 사이드)의 탭에 작용합니다(사이드의 보기는 닫히지 않음). 키보드가
+   팝업에 있으면 어느 패널의 것도 아닙니다.
+3. **배치는 패널의 속성.** 붙음·떠 있음·최소화는 패널 종류가 아니라 패널 하나하나의 상태입니다.
+   같은 종류가 여럿이어도 하나씩 최소화합니다. 최소화된 패널은 상태 바에 모이고, 거기서
+   다시 엽니다. `–`는 언제나 "최소화", `×`는 언제나 "닫기"입니다.
+4. **탭 종류는 끼워 넣는 것.** 새 내용은 탭 종류 하나(이름·표시·물을 것·그리기)를 더하는
+   것으로 들어옵니다. 어느 패널에 열지는 탭 종류의 기본값이고, 바꿀 수 있습니다.
+5. **이름과 id는 고정.** 탭과 패널은 순번이나 제목이 아니라 바뀌지 않는 id로 찾고 저장합니다.
+   창의 임시 상태는 `WindowView`에 둡니다(0.6).
+
+### 1.2 용어
+
+| 말 | 뜻 | 쓰지 않는 뜻 |
 |---|---|---|
-| 패널 | 레이아웃 트리의 잎. 끌어서 옮길 수 있는 큰 구역 | `Region`, `Layout::Panel` |
-| 탭 | 터미널 패널 안의 작업 화면 하나. 탭마다 자기 분할 트리 | `Tab` |
-| 분할 | 둘로 나누기. 패널 층(`Layout`)과 페인 층(`Node`) 두 곳에 있음 | `Layout::Split`, `Node::Split` |
-| 페인 | 터미널 하나 | `Pane` |
+| Window (창) | OS 창 | 떠 있는 패널, 질문 |
+| Panel (패널) | 탭을 담는 그릇 | 사이드 탭 하나("Git 패널"이 아니라 "Git 탭") |
+| Tab (탭) | 패널 안의 내용 하나 | |
+| Pane (페인) | 터미널 탭 안의 터미널 하나 | |
+| Split (분할) | 패널을 나누기(`Layout::Split`) 또는 페인을 나누기(`Node::Split`). UI 문구는 "Split panel" / "Split pane"으로 구별 | |
+| Dialog (질문) | 답해야 닫히는 것 | 도움말·설정 같은 내용 |
+| Overlay | 잠깐 쓰는 입력·알림 | |
 
-egui의 `Panel`/`Window`와 헷갈리지 않게: egui `SidePanel` 등은 상태바에만 쓰고, weft의 "패널"은
-CentralPanel 안을 `Layout` 트리로 직접 나눈 사각형입니다. egui `Window`/`Area`는 떠 있는 창(팔레트 등)입니다.
+egui의 `Panel`/`Window`와 헷갈리지 않게: egui `TopBottomPanel`은 상태 바에만 씁니다. weft의
+패널은 CentralPanel 안을 `Layout` 트리로 직접 나눈 사각형이거나, 떠 있는 패널이면 egui
+`Window`로 그린 것입니다.
+
+### 1.3 패널 종류와 탭 종류
+
+| 패널 | 탭 | 탭 목록의 주인 | 기본 배치 |
+|---|---|---|---|
+| 터미널 | 작업 화면(페인 트리) | 패널 하나(`win.tabs`) | 붙음, 늘 하나 |
+| 에디터 | 파일, 메모, diff·blame(Git), 이미지 | 에디터 패널들이 함께(`win.editor.tabs`), 보이는 탭은 패널마다 | 붙음, 여럿 가능 |
+| 사이드 | Files, Git, Commands, History, Search, Procs, Outline | 사이드 패널들이 함께(고정 7개), 보이는 탭은 패널마다 | 붙음, 여럿 가능 |
+| 도구 | Help, Settings, Keyboard shortcuts, Memos, Fonts, Privacy, Shells, Python, Graphics, Display test, Serial console, Serial log | 창마다(`win`) | 떠 있음 |
+
+도구 패널 중 오래 보는 것(Help, Settings, Keyboard shortcuts, Serial log: `Tool::dockable`)은
+에디터에 탭으로 열 수 있습니다(규칙 4, 5에서 함; VS Code와 Windows Terminal은 설정을 탭으로
+엽니다). 상태는 그대로 그 자리(`win.help` 등), 탭(`EditorTab::tool`)은 그것을 그리는 곳일 뿐:
+`win.tools_docked`가 어느 것이 에디터에 있는지 말하고, 프레임마다 `tools_docked_sync`가 탭과
+맞춥니다(탭을 닫으면 도구도 닫히고, 도구가 닫히면 탭도). 한 프레임에 한 곳에만 그립니다
+(`tool_in_editor`).
+
+### 1.4 지금 (목표와 다른 곳)
+
+0.21.0 기준. 0.7의 7의 순서로 없앱니다.
+
+- (2에서 고침) 터미널·에디터·사이드의 탭 바는 `strip` 하나. 떠 있는 팝업의 목록(`status.rs`,
+  `N popups ▴`)은 탭이 아니라 작업 표시줄이라 따로입니다.
+- (2에서 고침) 탭 명령은 `App::key_panel`(키보드가 있는 패널)에, 탭 닫기 명령 `close_tab`.
+  `rename_tab`, `tab_to_new_window`는 터미널 탭만 됩니다(이름을 붙이고 창을 옮기는 것은 터미널
+  탭뿐).
+- (3에서 고침) 사이드 패널·에디터는 하나씩 `–`로 최소화(`win.state.minimized`, 저장됨,
+  상태 바의 이름이나 `N minimized ▴` 목록), `×`는 닫기(마지막 하나는 종류째 숨김:
+  `win.state.sidebar`, `win.editor.visible`, 토글 키). 보여 줄 것이 생기면 `App::show_region`.
+  최소화한 팝업도 같은 목록에 들어갑니다(4). 터미널도 `–`로 최소화되지만(`PanelId::TERMS`,
+  `can_minimize`: 화면의 마지막 패널은 안 됨) 목록 대신 상태 바의 칩(`ui_terminal_chip`: 지금
+  세션, ▴ 세션 고르기)이 따로 있고, 새 탭·분할·실행·붙여넣기가 `show_region(Terms)`로 되살립니다.
+  화면에 아무 패널도 없게 되면 `ui_layout`이 터미널을 되살립니다.
+- 에디터 탭·사이드 패널 보기를 탭 줄 밖으로 끌어 놓으면(`strip`의 `tear`, `StripAct::Dropped`)
+  `tab_to_panel`이 그 자리에 같은 종류의 새 패널을 만듭니다. 놓을 자리와 강조는 패널 손잡이
+  끌기와 같은 `panel_drop_at` / `paint_drop_zone`. 그리는 중인 패널의 공용 상태는 그 패널 것이라
+  새 패널 것은 맵에만 넣고 프레임 끝에 들여옵니다.
+- (4에서 고침) 도구 패널(팝업)은 `tools::Tool` 표 하나로 압니다: 제목, 여는 명령, 열렸는지,
+  닫기, 앱 공용인지(`Tool::shared`, Settings·Privacy 등은 `weft_dialogs_here`의 창에만).
+  최소화 상태는 창의 상태(`win.tools_min`)에 있고, egui 쪽(`widgets::dialog`)은 그 그림입니다:
+  제목 줄의 `–`로 바뀐 것은 프레임 끝 `tools_minimized_drawn`이 되가져옵니다. 도구 패널은
+  재시작 때 다시 열리지 않으므로 최소화도 디스크에 저장하지 않습니다(다시 열면 보이는 채로).
+- (3에서 고침) 창의 버튼(☰, 사이드·에디터 토글, 팔레트, ?, Aa, 테마)은 상태 바 왼쪽 끝
+  (`window_buttons`). 터미널 탭 바에는 페인 분할 버튼만, 패널 머리의 분할 버튼은 패널을 나눕니다.
+- (4에서 고침) UI 문구에서 떠 있는 것은 "popup", "window"는 OS 창만 가리킵니다.
 
 ## 2. 한 프레임
 

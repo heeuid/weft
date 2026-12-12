@@ -46,6 +46,9 @@ pub struct TabBar {
     pub torn: bool,
     /// The pointer as last seen while dragging.
     pub drag_at: Option<egui::Pos2>,
+    /// The tab open when the drag began (a drag opens the tab dragged):
+    /// the one its panel goes back to when it goes off to a panel of its own.
+    pub drag_was: Option<usize>,
     /// A tab being renamed: a pane of it (the tab wherever it goes), the
     /// name being typed, whether its field has had the focus.
     pub rename: Option<(usize, String, bool)>,
@@ -104,6 +107,18 @@ pub struct WindowView {
     pub side_views: HashMap<u32, SideView>,
     /// The panel being drawn (its grip, split and close buttons act on it).
     pub drawing: PanelId,
+    /// The tool panels minimized into the status bar (Help, Settings…), in
+    /// the order they were (tools.rs).
+    pub tools_min: Vec<crate::tools::Tool>,
+    /// The tool panels open in the editor, as tabs, instead of popups
+    /// (tools.rs: each has its tab, `EditorTab::tool`).
+    pub tools_docked: Vec<crate::tools::Tool>,
+    /// The docked ones drawn this frame (two editor panels showing one:
+    /// the second says where it is).
+    pub tools_drawn: Vec<crate::tools::Tool>,
+    /// The panel last clicked in: the tab commands' when no field of a
+    /// panel has the keyboard (App::key_panel).
+    pub last_panel: PanelId,
     /// Where each panel was drawn this frame (drop targets).
     pub panel_rects: HashMap<PanelId, egui::Rect>,
     pub pane_rects: Vec<(usize, Rect)>,
@@ -134,9 +149,6 @@ pub struct WindowView {
     /// (with when the memos were read).
     #[allow(clippy::type_complexity)]
     pub memo_found: HashMap<String, (Option<crate::Instant>, Vec<(crate::app::MemoInfo, Option<String>)>)>,
-    /// The editor's Tabs menu's own (it was the Memos window's).
-    pub tabs_query: String,
-    pub tabs_sel: usize,
     /// The "Open memo…" window is open.
     pub memo_picker: bool,
     pub records_query: String,
@@ -175,6 +187,8 @@ pub struct WindowView {
     pub strip_at: Option<(egui::Rect, Vec<egui::Rect>)>,
     /// Its terminal tab bar between frames (crate::ui_panels::tab_strip).
     pub tabbar: TabBar,
+    /// The tab bars of the editor and side panels (the terminal's is `tabbar`).
+    pub panel_bars: HashMap<crate::app::PanelId, TabBar>,
     /// The editor's tab strip to bring its active tab into sight.
     pub editor_tab_reveal: bool,
     /// What the editor's find bar's buttons took beside the field, last
@@ -229,6 +243,10 @@ impl WindowView {
             editor_shows: HashMap::new(),
             side_views: HashMap::new(),
             drawing: PanelId::TERMS,
+            last_panel: PanelId::TERMS,
+            tools_min: Vec::new(),
+            tools_docked: Vec::new(),
+            tools_drawn: Vec::new(),
             panel_rects: HashMap::new(),
             pane_rects: Vec::new(),
             layout_rect: Rect::NOTHING,
@@ -246,8 +264,6 @@ impl WindowView {
             memo_query: String::new(),
             memo_sel: 0,
             memo_found: HashMap::new(),
-            tabs_query: String::new(),
-            tabs_sel: 0,
             memo_picker: false,
             records_query: String::new(),
             records_sel: 0,
@@ -268,6 +284,7 @@ impl WindowView {
             ui_wheel_acc: 0.0,
             strip_at: None,
             tabbar: TabBar::default(),
+            panel_bars: HashMap::new(),
             editor_tab_reveal: false,
             find_rest: None,
             window_place: None,
@@ -296,7 +313,7 @@ impl App {
         let no = self.model.next_win;
         let mut side = SideState::fresh(&self.model.settings.search);
         side.follow = self.model.settings.follow_cwd;
-        let state = WindowState { session: Vec::new(), open: SavedOpen::default(), ..self.win.state.clone() };
+        let state = WindowState { session: Vec::new(), open: SavedOpen::default(), minimized: Vec::new(), ..self.win.state.clone() };
         WindowView::new(no, ViewportId::from_hash_of(("weft-window", no)), state, side)
     }
 
@@ -385,6 +402,8 @@ impl App {
         w.tabs.push(tab);
         w.active_tab = w.tabs.len() - 1;
         w.focus_term = true;
+        // (Its terminal minimized there: back, to show the tab.)
+        w.state.minimized.retain(|p| *p != crate::app::PanelId::TERMS);
         self.model.ctx.send_viewport_cmd_to(w.viewport, egui::ViewportCommand::Focus);
         if self.win.tabs.is_empty() {
             self.last_tab_gone();
@@ -520,11 +539,7 @@ impl App {
     /// asked, transfers: one each for all windows) drawn in App's window?
     /// In the one that was focused when one opened, else the main one.
     pub fn weft_dialogs_here(&mut self, ctx: &egui::Context) -> bool {
-        let open = self.model.settings_window.is_some()
-            || self.model.records_window.is_some()
-            || self.model.graphics_window.is_some()
-            || self.model.python_window.is_some()
-            || self.model.shells_window.is_some()
+        let open = crate::tools::Tool::ALL.into_iter().any(|t| t.shared() && self.tool_exists(t))
             || self.model.auth_prompt.is_some()
             || !self.model.host_keys.is_empty()
             || !self.model.transfers.is_empty();

@@ -620,7 +620,7 @@ impl App {
     /// editor is its own ("diff:<id>"), its name the diff's (two work trees'
     /// same file, two tabs).
     pub fn open_diff(&mut self, host: &str, top: &str, spec: DiffSpec, preview: bool) {
-        self.win.editor.visible = true;
+        self.show_region(crate::app::Region::Editor);
         let seen = self.git_seen(host, top, &spec.paths());
         if let Some(i) = self.win.editor.tabs.iter().position(|t| self.model.docs[t.doc].host == host && t.diff.as_ref().is_some_and(|d| d.top == top && d.spec == spec)) {
             self.show_diff_tab(i);
@@ -706,12 +706,7 @@ impl App {
         self.win.editor.active = idx;
         let Some(f) = self.tab_doc(idx) else { return };
         let key = (f.host.clone(), f.path.clone());
-        match self.win.editor_shows.iter().find(|(_, v)| **v == key).map(|(n, _)| *n) {
-            Some(n) => self.win.editor_focus = n,
-            None => {
-                self.win.editor_shows.insert(self.win.editor_focus, key);
-            }
-        }
+        self.show_tab_in_editor(key);
     }
 
     /// Next / Previous change: in the diff the focused editor panel shows

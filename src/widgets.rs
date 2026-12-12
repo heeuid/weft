@@ -281,7 +281,7 @@ pub fn dialog<'a>(ctx: &egui::Context, title: &str, size: egui::Vec2) -> Dialog<
         .default_pos(screen.center())
         .pivot(Align2::CENTER_CENTER)
         .constrain_to(screen);
-    Dialog { window, title: title.to_owned(), open: None, resizable: true, question: false }
+    Dialog { window, title: title.to_owned(), open: None, resizable: true, question: false, dock: None }
 }
 
 /// A dialog being built (`dialog`), shown with `show`.
@@ -291,12 +291,14 @@ pub struct Dialog<'a> {
     open: Option<&'a mut bool>,
     resizable: bool,
     question: bool,
+    dock: Option<&'a mut bool>,
 }
 
 /// What a dialog's title bar was asked.
 enum TitleAct {
     Close,
     Minimize,
+    Dock,
 }
 
 impl<'a> Dialog<'a> {
@@ -320,11 +322,29 @@ impl<'a> Dialog<'a> {
         self
     }
 
+    /// A button in its title bar that sets `dock`: open it in the editor,
+    /// as a tab (tools.rs), if it `can` go there now.
+    pub fn dock(mut self, can: bool, dock: &'a mut bool) -> Self {
+        if can {
+            self.dock = Some(dock);
+        }
+        self
+    }
+
+    /// Its contents drawn in `inside` (an editor tab, tools.rs) if given,
+    /// else shown as a window (`show`).
+    pub fn show_or_in<R>(self, ctx: &egui::Context, inside: Option<&mut Ui>, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        match inside {
+            Some(ui) => Some(add(ui)),
+            None => self.show(ctx, add).and_then(|r| r.inner),
+        }
+    }
+
     /// Show it, unless it is minimized (then None, its `open` unchanged).
     /// The title bar is drawn after the contents, as wide as they are (as
     /// egui's own): it never widens the window.
     pub fn show<R>(self, ctx: &egui::Context, add: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<Option<R>>> {
-        let Dialog { window, title, mut open, resizable, question } = self;
+        let Dialog { window, title, mut open, resizable, question, dock } = self;
         // (Read before `popups`: the context is locked inside it.)
         let pass = ctx.cumulative_pass_nr();
         let asked = popups(ctx, |p| {
@@ -343,12 +363,12 @@ impl<'a> Dialog<'a> {
                 return None;
             }
             Some(TitleAct::Minimize) => return None,
-            None => {}
+            Some(TitleAct::Dock) | None => {}
         }
         let closable = open.is_some();
         let font = egui::TextStyle::Heading.resolve(&ctx.style());
         let shown = window.show(ctx, |ui| {
-            let buttons = 24.0 * (closable as u8 + !question as u8) as f32;
+            let buttons = 24.0 * (closable as u8 + !question as u8 + dock.is_some() as u8) as f32;
             let title_w = text_width(ui.painter(), &title, font.clone()) + buttons + 12.0;
             let h = ui.spacing().interact_size.y.max(font.size + 6.0);
             let (top, _) = ui.allocate_exact_size(vec2(title_w.min(ui.available_width()), h), Sense::hover());
@@ -363,6 +383,9 @@ impl<'a> Dialog<'a> {
             }
             if !question && icons::button(&mut row, Icon::Minus, "minimize: kept in the status bar, a click there brings it back").clicked() {
                 act = Some(TitleAct::Minimize);
+            }
+            if dock.is_some() && icons::button(&mut row, Icon::Editor, "open in the editor, as a tab").clicked() {
+                act = Some(TitleAct::Dock);
             }
             let left = row.min_rect().left().min(bar.right()) - bar.left() - 8.0;
             text_fit(ui.painter(), bar.left_center(), &title, font.clone(), ui.visuals().strong_text_color(), left);
@@ -380,6 +403,11 @@ impl<'a> Dialog<'a> {
                 Some(TitleAct::Minimize) => popups(ctx, |p| {
                     p.minimized.insert(title.clone());
                 }),
+                Some(TitleAct::Dock) => {
+                    if let Some(d) = dock {
+                        *d = true;
+                    }
+                }
                 None => {}
             }
             r
@@ -437,6 +465,7 @@ pub fn open_popups(ctx: &egui::Context) -> Vec<Popup> {
     popups(ctx, |p| if p.pass + 1 < now { Vec::new() } else { p.shown.iter().filter(|(_, q)| !q).map(|(t, _)| Popup { title: t.clone(), minimized: p.minimized.contains(t) }).collect() })
 }
 
+#[cfg(test)]
 /// Is this dialog minimized (Esc passes it by)?
 pub fn minimized(ctx: &egui::Context, title: &str) -> bool {
     popups(ctx, |p| p.minimized.contains(title))

@@ -1037,7 +1037,9 @@ impl App {
     fn ui_pane(&mut self, ui: &mut Ui, id: usize, rect: Rect, active: bool, multi: bool) {
         let font = theme::term_font(self.model.settings.font_size);
         let (cw, ch) = ui.fonts(|f| (theme::cell_width(f, &font), f.row_height(&font).ceil()));
-        let header_h = if multi { 24.0 } else { 0.0 };
+        // A title bar on every pane, one alone too: what runs there (its
+        // host, folder, program) said above it, as with a split.
+        let header_h = 24.0;
         let gutter = 14.0;
         let body = Rect::from_min_max(pos2(rect.left(), rect.top() + header_h), rect.max);
         let inner = Rect::from_min_max(pos2(body.left() + gutter, body.top() + 4.0), pos2(body.right() - 8.0, body.bottom() - 4.0));
@@ -1883,15 +1885,26 @@ impl App {
             painter.text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, msg, FontId::proportional(12.5), theme::warn());
         }
 
-        // Header (split layouts) and focus ring.
+        // Header and focus ring (alone: the title only, no line, nothing
+        // to move, zoom or close it from).
+        let hr = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + header_h));
+        let title = if t.title.is_empty() { p.title() } else { format!("{} — {}", p.title(), t.title) };
+        if !multi {
+            // A click on it gives the pane the keyboard, as one below it does.
+            if ui.interact(hr, Id::new(("pane-title", id)), Sense::click()).clicked() {
+                acts.push(Action::Focus(id));
+            }
+            painter.rect_filled(hr, CornerRadius::ZERO, theme::bg_base());
+            icons::paint(&painter, Rect::from_min_size(hr.min + vec2(8.0, 5.0), vec2(14.0, 14.0)), Icon::Terminal, theme::text_faint());
+            let clip = hr.shrink2(vec2(6.0, 0.0));
+            crate::widgets::text_fit(&painter.with_clip_rect(clip), pos2(hr.left() + 28.0, hr.center().y), &title, FontId::proportional(12.0), theme::text_dim(), clip.right() - hr.left() - 34.0);
+        }
         if multi {
-            let hr = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + header_h));
             painter.rect_filled(hr, CornerRadius::ZERO, theme::bg_base());
             if active {
                 painter.hline(hr.x_range(), hr.bottom() - 1.0, Stroke::new(2.0_f32, theme::accent()));
             }
             icons::paint(&painter, Rect::from_min_size(hr.min + vec2(8.0, 5.0), vec2(14.0, 14.0)), Icon::Terminal, if active { theme::accent() } else { theme::text_faint() });
-            let title = if t.title.is_empty() { p.title() } else { format!("{} — {}", p.title(), t.title) };
             // [zoom]   gap   [close]: window-style icons, and close turns red on
             // hover, so restoring a zoomed pane is never confused with closing it.
             let bx = hr.right() - 26.0;

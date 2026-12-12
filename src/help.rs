@@ -151,7 +151,7 @@ const FEATURES_KO: &[(&str, &str)] = &[
     ),
     (
         "메모 (Ctrl+Shift+M)",
-        "에디터 탭 줄의 + 로 새 메모, 그 옆 Tabs(또는 팔레트 Open memo…)로 목록에서 찾아 열기·삭제. Tabs는 열린 탭을 종류별(Files, Git)로, 그 아래 모든 메모를 보여 주고 한 칸으로 함께 찾습니다. data/memos 아래 마크다운 파일이고 따로 저장할 필요 없이 바로 저장됩니다. \
+        "에디터 탭 줄의 + 로 새 메모, 그 옆 탭 목록(N tabs ▾, 또는 팔레트 Open memo…)으로 찾아 열기·삭제. 목록은 열린 탭을 종류별(Files, Git, Tools)로, 그 아래 모든 메모를 보여 주고 한 칸으로 함께 찾습니다. data/memos 아래 마크다운 파일이고 따로 저장할 필요 없이 바로 저장됩니다. \
          탭 이름은 첫 줄, 빈 채로 닫으면 지워집니다.",
     ),
     (
@@ -177,10 +177,12 @@ const FEATURES_KO: &[(&str, &str)] = &[
         "레이아웃과 모양",
         "패널 손잡이(⋮⋮)를 끌어 어디로든 옮기고, 경계선을 끌어 크기를 바꿉니다. 사이드 패널과 에디터는 손잡이 옆 \
          분할 버튼으로 여러 개로 나눕니다(클릭 = 아래, 우클릭 = 오른쪽; 사이드 패널은 각자 다른 탭, 에디터는 각자 다른 파일). \
-         그 옆 ✕는 여럿 중 그 패널을 닫고, 마지막 하나는 —로 숨깁니다(에디터 파일은 열린 채, Ctrl+Shift+B / Ctrl+Shift+J로 다시). \
+         그 옆 —는 그 패널을 상태바로 최소화(누르면 제자리로), ✕는 닫기: 여럿 중 하나면 그 패널만, 마지막 하나면 숨김(에디터 파일은 열린 채, Ctrl+Shift+B / Ctrl+Shift+J로 다시). \
+         터미널도 탭바의 —(또는 상태바의 터미널 버튼)로 최소화: 상태바에 지금 세션이 보이고 ▴로 세션을 고르며(최소화된 채), 이름을 누르면 다시 나옴. \
+         에디터 탭이나 사이드 패널의 보기를 탭 줄 밖으로 끌어 패널 위에 놓으면 그 자리에 새 에디터(사이드 패널)로 열림. 페인은 하나여도 제목 줄이 있음. \
          터미널 페인은 헤더를 끌어 같은 탭의 다른 페인 가장자리(그쪽으로 분할)나 가운데(자리 바꾸기)에 놓습니다. \
-         탭 이동: Alt+1…8 / Alt+9(마지막; Mac은 ⌘1…9), Ctrl+Tab / Ctrl+Shift+Tab, 탭 줄 끝의 개수(3 tabs ▾, Ctrl+Shift+A)는 모든 탭 목록(전체 이름으로 찾아 전환·닫기). 탭 이름: 탭 더블클릭이나 우클릭 Rename tab…(비우면 호스트 · 폴더로). 분할된 페인 크기: Alt+Shift+←↑→↓. 탭 줄의 Aa = 터미널 폰트와 아이콘 폰트 \
-         (내장 Nerd Font, data/fonts, 설치된 폰트), 해/달 = 테마. 상태바의 A− A+ = 글자 크기, − % + = 화면 배율. \
+         탭 이동: Alt+1…8 / Alt+9(마지막; Mac은 ⌘1…9), Ctrl+Tab / Ctrl+Shift+Tab, 탭 닫기 Ctrl+F4(Mac은 ⌘W): 키보드가 있는 패널(터미널, 에디터, 사이드; 사이드의 보기는 닫히지 않음)의 탭에. 탭 줄 끝의 개수(3 tabs ▾, Ctrl+Shift+A)는 모든 탭 목록(전체 이름으로 찾아 전환·닫기). 탭 이름: 탭 더블클릭이나 우클릭 Rename tab…(비우면 호스트 · 폴더로). 분할된 페인 크기: Alt+Shift+←↑→↓. 상태바 왼쪽 끝은 창의 버튼: ☰ 모든 명령, 터미널, 사이드 패널, 에디터, 팔레트, ?, Aa = 터미널 폰트와 아이콘 폰트 \
+         (내장 Nerd Font, data/fonts, 설치된 폰트), 해/달 = 테마. 상태바의 A− A+ = 글자 크기, − % + = 화면 배율. 도움말·설정·단축키·시리얼 로그 팝업 제목 줄의 에디터 버튼 = 에디터 탭으로 열기(탭의 버튼으로 다시 팝업, 탭 ✕ = 닫기). \
          폰트에 없는 글자(다른 나라 문자 등)는 이 컴퓨터에 설치된 폰트에서 찾아 보여 줍니다.",
     ),
     (
@@ -290,7 +292,7 @@ const FEATURES_EN: &[(&str, &str)] = &[
     ),
     (
         "Memos (Ctrl+Shift+M)",
-        "The + on the editor's tab row makes a memo; Tabs beside it (or the palette's Open memo…) finds, opens and deletes them. Tabs lists every open tab by its kind (Files, Git) and every memo below, found by one search. They are \
+        "The + on the editor's tab row makes a memo; the tab list beside it (N tabs ▾, or the palette's Open memo…) finds, opens and deletes them. The list has every open tab by its kind (Files, Git, Tools) and every memo below, found by one search. They are \
          Markdown files under data/memos, saved as they are typed. A memo's tab is named by its first line; closed empty, it is deleted.",
     ),
     (
@@ -316,10 +318,13 @@ const FEATURES_EN: &[(&str, &str)] = &[
         "Layout and looks",
         "Drag a panel's handle (⋮⋮) anywhere, and its edges to size it. The side panel and the editor split with the button beside the handle \
          (click = below, right-click = to the right; each side panel its own tab, each editor its own file); the x beside it closes that one of \
-         several, the bar there hides the last (an editor's files kept open; Ctrl+Shift+B / Ctrl+Shift+J brings it back). Drag a terminal pane's header to \
-         another pane's edge (split that way) or middle (swap). Tabs: Alt+1…8 / Alt+9 (the last; ⌘1…9 on a Mac), Ctrl+Tab / Ctrl+Shift+Tab; the count at the tab row's end (3 tabs ▾, Ctrl+Shift+A) lists every tab (whole names, to find one, switch to it or close it). A tab's name: double-click it, or Rename tab… on a right click (empty: its host and folder). Split panes' size: \
-         Alt+Shift+←↑→↓. Aa on the tab row = the terminal's font and the icon font (built-in Nerd Font, data/fonts, installed fonts), sun/moon = \
-         the theme. In the status bar, A− A+ = text size, − % + = zoom. A character the fonts lack (another script) is drawn with a font \
+         several, the last is hidden (an editor's files kept open; Ctrl+Shift+B / Ctrl+Shift+J brings it back); its bar minimizes it into the status bar (a click there brings it back where it was). \
+         The terminal minimizes too, by its tab bar's – (or the status bar's terminal button): the status bar says its session, ▴ picks another (still minimized), \
+         a click on the name brings it back. An editor tab or a side panel view dragged off its strip onto a panel opens a new editor (side panel) there. \
+         A pane alone has a title bar too. Drag a terminal pane's header to \
+         another pane's edge (split that way) or middle (swap). Tabs: Alt+1…8 / Alt+9 (the last; ⌘1…9 on a Mac), Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+F4 closes one (⌘W on a Mac), in the panel the keyboard is in (the terminal, an editor, the side panel; its views do not close); the count at the tab row's end (3 tabs ▾, Ctrl+Shift+A) lists every tab (whole names, to find one, switch to it or close it). A tab's name: double-click it, or Rename tab… on a right click (empty: its host and folder). Split panes' size: \
+         Alt+Shift+←↑→↓. The window's buttons start the status bar: ☰ every command, the terminal, the side panel, the editor, the palette, ?, Aa = the terminal's font and the icon font (built-in Nerd Font, data/fonts, installed fonts), sun/moon = \
+         the theme. In the status bar, A− A+ = text size, − % + = zoom. Help, Settings, Keyboard shortcuts and the serial log open in the editor as a tab by the editor button in their title bar (the tab's button makes a popup again, its × closes them). A character the fonts lack (another script) is drawn with a font \
          installed on this computer that has it.",
     ),
     (

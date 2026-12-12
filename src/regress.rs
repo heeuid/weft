@@ -3096,14 +3096,18 @@ fn the_tab_bar_switches_moves_and_closes() {
     assert_eq!(tab_hosts(&h), ["cc"], "of {n} tabs only the clicked one is left");
 }
 
-/// The buttons at the right of the tab bar do what their tips say.
+/// The window's buttons, at the start of the status bar (they were in the
+/// terminal's tab bar, which can be anywhere), and the tab bar's split
+/// buttons do what their tips say.
 #[test]
-fn the_top_bar_buttons() {
+fn the_window_buttons() {
     let mut h = Harness::new(json!({}));
     assert!(!h.app.win.editor.visible && !h.app.win.state.sidebar);
-    // The side panel's right of the editor's, beside the theme's.
-    let (ed, side, theme) = (h.icon("editor ("), h.icon("side panel ("), h.icon("theme"));
-    assert!(ed.x < side.x && side.x < theme.x, "{ed:?} {side:?} {theme:?}");
+    // ☰, the side panel's, the editor's … the theme's, in the status bar.
+    let (menu, side, ed, theme) = (h.at_exact("\u{2630}"), h.icon("side panel ("), h.icon("editor ("), h.icon("theme"));
+    assert!(menu.x < side.x && side.x < ed.x && ed.x < theme.x, "{menu:?} {side:?} {ed:?} {theme:?}");
+    let bottom = h.size.y - 24.0;
+    assert!([menu, side, ed, theme].iter().all(|p| p.y > bottom), "in the status bar");
     h.click_icon("editor (");
     assert!(h.app.win.editor.visible);
     h.click_icon("editor (");
@@ -3132,13 +3136,26 @@ fn the_top_bar_buttons() {
     assert!(h.app.win.font_menu.is_none());
     h.click_icon("theme");
     assert!(h.app.win.theme_menu.is_some());
+    // (Above its button, on the screen.)
+    h.frames(1);
+    let catppuccin = h.find("Catppuccin Mocha").expect("the theme menu");
+    assert!(catppuccin.bottom() < bottom && catppuccin.top() > 0.0, "{catppuccin:?}");
     h.click_icon("theme");
     assert!(h.app.win.theme_menu.is_none());
     // The ☰ menu lists every command with its keys; a click runs it.
-    let menu = h.at_exact("\u{2630}");
     h.click(menu);
     assert!(h.shows("New tab (same host)") && h.shows("Ctrl+Shift+T"), "commands and their keys");
-    h.click_text("Zoom / restore pane");
+    let first = h.find("New tab (same host)").unwrap();
+    assert!(first.top() > 0.0 && first.bottom() < bottom, "above its button: {first:?}");
+    // (Further down the list, with fonts a little taller, it is scrolled to.)
+    for _ in 0..30 {
+        if h.seen_texts().iter().any(|(t, r)| t == "Zoom / restore pane" && r.bottom() < bottom) {
+            break;
+        }
+        h.wheel(first.center(), -3.0, Modifiers::NONE);
+    }
+    let zoom = h.seen_texts().into_iter().find(|(t, r)| t == "Zoom / restore pane" && r.bottom() < bottom).expect("Zoom in the menu").1;
+    h.click(zoom.center());
     h.frames(2);
     assert!(h.app.win.tabs[0].zoomed, "the menu ran the command");
     assert!(!h.shows("New tab (same host)"), "and closed");
@@ -3683,7 +3700,7 @@ fn find_in_scrollback_steps_through_the_hits() {
     h.click_icon("previous, above (Enter)");
     assert_eq!(cur(&h), Some((0, 10)), "the up arrow");
     // Aa: the case counts, and LINE-0 is nowhere.
-    let aa = h.texts.iter().filter(|(t, _)| t == "Aa").map(|(_, r)| r.center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    let aa = find_bar_aa(&h);
     h.click(aa);
     h.frames(2);
     assert_eq!(cur(&h).map(|c| c.1), Some(0));
@@ -3774,11 +3791,12 @@ fn tree_harness() -> (Harness, String) {
 }
 
 /// Go to a tab of the side panel: the ones a narrow panel has no room for
-/// are under ».
+/// are in its list ("7 tabs ▾").
 fn side_tab(h: &mut Harness, name: &str) {
     if !h.has(name) {
-        let more = h.at_exact("\u{00bb}");
+        let more = h.at_exact("7 tabs \u{25be}");
         h.click(more);
+        h.frames(2);
     }
     let tab = h.at_exact(name);
     h.click(tab);
@@ -3901,7 +3919,7 @@ fn menu_on(h: &mut Harness, on: &str, item: &str) {
 fn the_search_tab_finds_text_in_files() {
     let (mut h, dir) = tree_harness();
     side_tab(&mut h, "Search");
-    assert!(h.app.win.side.tab == crate::app::SideTab::Search, "from the » menu: the panel is too narrow for five tabs");
+    assert!(h.app.win.side.tab == crate::app::SideTab::Search, "from the list: the panel is too narrow for five tabs");
     assert!(h.shows(&format!("in local:{dir}")));
     // Every control of the tab is inside the panel, narrow as it is (the
     // Search button was cut off at its edge).
@@ -4080,7 +4098,13 @@ fn the_memo_picker_lists_finds_and_deletes() {
     assert_eq!(h.app.win.editor.tabs.len(), n + 1);
 }
 
-/// The editor's Tabs list: every open tab by its kind, and every memo,
+/// The editor's tab list's button ("N tabs ▾" in the editor's row).
+fn editor_list_button(h: &Harness) -> egui::Pos2 {
+    let editor = h.app.win.panel_rects.iter().find(|(p, _)| p.region == crate::app::Region::Editor).map(|(_, r)| *r).expect("an editor");
+    h.texts.iter().find(|(t, r)| t.ends_with(" \u{25be}") && (t.ends_with("tabs \u{25be}") || t.ends_with("tab \u{25be}")) && editor.contains(r.center())).map(|(_, r)| r.center()).expect("the editor's tab list button")
+}
+
+/// The editor's tab list: every open tab by its kind, and every memo,
 /// found by one search; a click there goes to the tab (the strip only
 /// shows so many).
 #[test]
@@ -4094,7 +4118,7 @@ fn the_tabs_list_shows_each_kind_and_goes_to_a_tab() {
     h.app.win.editor.visible = true;
     h.app.win.editor.active = 1;
     h.frames(3);
-    h.click(h.at("Tabs 2"));
+    h.click(editor_list_button(&h));
     h.frames(2);
     assert!(h.has("Files \u{00b7} 2") && h.has("Memos") && h.has("Groceries"), "{:?}", h.texts.iter().map(|t| &t.0).collect::<Vec<_>>());
     // One search for tabs and memos.
@@ -4111,18 +4135,131 @@ fn the_tabs_list_shows_each_kind_and_goes_to_a_tab() {
     h.app.win.memo_query.clear();
 }
 
-/// A window (Help, Settings…) is minimized by the – in its title bar into
-/// the status bar, as a taskbar's: there a button brings it back, Esc
-/// passes it by, and "N windows ▴" lists them all to bring one to the
-/// front, minimize or close it (one or all). The commands minimize all
-/// and bring them back; in focus mode (no status bar) they wait in a
-/// corner. A question (unsaved changes) has no –.
+/// The tools read for long (Help, Settings, Keyboard shortcuts, the
+/// serial log) open in the editor, as a tab, by a button in their title
+/// bar (rule 4; VS Code's settings tab): the popup gone, the same tool
+/// drawn in the tab, Esc not closing it, its command showing the tab. Its
+/// "pop out" button makes it a popup again (still open); the tab's ×
+/// closes it, and the tool closing itself (Help running a command) closes
+/// the tab. A short tool (Fonts) has no such button.
 #[test]
-fn windows_minimize_into_the_status_bar() {
+fn tools_open_in_the_editor() {
+    use crate::tools::Tool;
+    let mut h = Harness::new(json!({}));
+    let tab = |h: &Harness, t: Tool| h.app.win.editor.tabs.iter().position(|e| e.tool == Some(t));
+    let popup = |h: &Harness, t: Tool| crate::widgets::open_popups(&h.ctx).iter().any(|p| p.title == t.title());
+    h.command("help");
+    h.frames(2);
+    assert!(popup(&h, Tool::Help));
+    h.click_icon("open in the editor, as a tab");
+    h.frames(3);
+    let i = tab(&h, Tool::Help).expect("Help's tab");
+    assert!(h.app.win.editor.visible && h.app.win.editor.active == i && h.app.win.tools_docked == [Tool::Help]);
+    assert!(!popup(&h, Tool::Help) && !h.shows("popup \u{25b4}"), "no popup, none listed");
+    assert!(h.has("Commands and keys") && h.has("Features"), "Help drawn in its tab");
+    // Esc is not the tab's.
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
+    assert!(h.app.win.help.is_some() && tab(&h, Tool::Help).is_some(), "Esc leaves a docked tool");
+    // Its command shows its tab, a file's being shown.
+    open_text(&mut h, "a.txt", "a\n");
+    h.frames(2);
+    assert_ne!(h.app.win.editor.active, tab(&h, Tool::Help).unwrap());
+    h.command("help");
+    h.frames(2);
+    assert_eq!(Some(h.app.win.editor.active), tab(&h, Tool::Help), "F1 shows Help's tab");
+    assert!(h.has("Commands and keys"));
+    // The status bar's ? as F1: the tab shown, Help kept.
+    let file = h.app.win.editor.tabs.iter().position(|e| e.tool.is_none()).unwrap();
+    h.app.win.editor.active = file;
+    h.app.win.editor_tab_reveal = true;
+    h.frames(2);
+    let q = h.size.y - 12.0;
+    let help_button = h.texts.iter().find(|(t, r)| t == "?" && r.center().y > q - 12.0).map(|(_, r)| r.center()).expect("the status bar's ?");
+    h.click(help_button);
+    h.frames(2);
+    assert!(h.app.win.help.is_some() && Some(h.app.win.editor.active) == tab(&h, Tool::Help), "? shows the tab");
+    // Its panel minimized: F1 brings it back.
+    let editor = crate::app::PanelId::first(crate::app::Region::Editor);
+    h.app.minimize_panel(editor);
+    h.frames(2);
+    h.command("help");
+    h.frames(2);
+    assert!(h.app.win.state.minimized.is_empty() && h.has("Commands and keys"), "the editor back, Help in it");
+    // Pop out: a popup again, open as it was.
+    h.click_icon("open as a popup again");
+    h.frames(3);
+    assert!(h.app.win.help.is_some() && tab(&h, Tool::Help).is_none() && h.app.win.tools_docked.is_empty());
+    assert!(popup(&h, Tool::Help), "a popup again");
+    // The tab's × closes it.
+    h.click_icon("open in the editor, as a tab");
+    h.frames(3);
+    let i = tab(&h, Tool::Help).unwrap();
+    h.app.ask_close_files(i, crate::app::CloseWhich::This);
+    h.frames(3);
+    assert!(h.app.win.help.is_none() && tab(&h, Tool::Help).is_none() && h.app.win.tools_docked.is_empty(), "closed with its tab");
+    // Help closing itself (a command run from it) takes its tab.
+    h.command("help");
+    h.frames(2);
+    h.click_icon("open in the editor, as a tab");
+    h.frames(3);
+    assert!(tab(&h, Tool::Help).is_some());
+    h.app.win.help = None;
+    h.frames(3);
+    assert!(tab(&h, Tool::Help).is_none() && h.app.win.tools_docked.is_empty(), "its tab gone with it");
+    // Settings, the same way (weft's one, drawn in this window's editor).
+    h.command("settings");
+    h.frames(2);
+    h.click_icon("open in the editor, as a tab");
+    h.frames(3);
+    assert!(tab(&h, Tool::Settings).is_some() && h.app.model.settings_window.is_some() && !popup(&h, Tool::Settings));
+    assert!(h.has("General") && h.has("Hosts"), "Settings drawn in its tab");
+    // Its tab closed with settings.json edits not applied: kept, a popup.
+    h.app.model.settings_window.as_mut().unwrap().text.push(' ');
+    let i = tab(&h, Tool::Settings).unwrap();
+    h.app.ask_close_files(i, crate::app::CloseWhich::This);
+    h.frames(3);
+    assert!(tab(&h, Tool::Settings).is_none() && h.app.model.settings_window.as_ref().is_some_and(|w| w.text != w.shown), "the edits kept");
+    assert!(popup(&h, Tool::Settings), "in its popup");
+    h.app.close_tool(Tool::Settings);
+    h.frames(3);
+    assert!(tab(&h, Tool::Settings).is_none());
+    // The keyboard in a popup (Help's search): the tab keys are no panel's.
+    h.command("new_tab");
+    h.frames(2);
+    h.command("help");
+    h.frames(3);
+    let (tabs, files) = (h.app.win.tabs.len(), h.app.win.editor.tabs.len());
+    h.command("close_tab");
+    h.frames(2);
+    assert_eq!((h.app.win.tabs.len(), h.app.win.editor.tabs.len()), (tabs, files), "Ctrl+F4 in Help closes no tab under it");
+    h.app.close_tool(Tool::Help);
+    h.frames(2);
+    // A short one has no such button.
+    h.command("fonts");
+    h.frames(2);
+    assert!(popup(&h, Tool::Fonts) && !h.icons.iter().any(|(t, _)| t.contains("open in the editor")), "Fonts stays a popup");
+}
+
+/// A popup (a tool panel: Help, Settings…) is minimized by the – in its
+/// title bar into the status bar, as a taskbar's: there a button brings it
+/// back, Esc passes it by, and "N popups ▴" lists them all to bring one
+/// to the front, minimize or close it (one or all). Two minimized are
+/// "2 minimized ▴", with the panels minimized. The commands minimize all
+/// and bring them back; in focus mode (no status bar) they wait in a
+/// corner. A question (unsaved changes) has no –. The window's state
+/// (`tools_min`) says which are minimized.
+#[test]
+fn popups_minimize_into_the_status_bar() {
+    use crate::tools::Tool;
     let mut h = Harness::new(json!({}));
     let pane = h.app.active_pane_id().unwrap();
     let in_terminal = |h: &Harness| h.ctx.memory(|m| m.focused()) == Some(egui::Id::new(("pane", pane)));
-    let min = |h: &Harness, t: &str| crate::widgets::minimized(&h.ctx, t);
+    let min = |h: &Harness, t: &str| {
+        let t = Tool::of_title(t).unwrap();
+        assert_eq!(crate::widgets::minimized(&h.ctx, t.title()), h.app.win.tools_min.contains(&t), "the window's state and the dialog's agree");
+        h.app.tool_minimized(t)
+    };
     let bottom = |h: &Harness, t: &str| {
         let y = h.ctx.screen_rect().bottom() - 30.0;
         h.texts.iter().find(|(s, r)| s == t && r.top() > y).map(|(_, r)| r.center())
@@ -4135,7 +4272,7 @@ fn windows_minimize_into_the_status_bar() {
     assert!(h.app.win.help.is_some() && min(&h, "Help"), "minimized, still open");
     assert!(in_terminal(&h), "the keyboard back to the terminal, as when closed");
     assert!(bottom(&h, "Help").is_some(), "Help waits in the status bar");
-    assert!(h.has("1 window \u{25b4}"));
+    assert!(h.has("1 popup \u{25b4}"));
     // Esc passes it by.
     h.key(Key::Escape, Modifiers::NONE);
     h.frames(2);
@@ -4158,10 +4295,10 @@ fn windows_minimize_into_the_status_bar() {
     h.click(chip);
     h.frames(2);
     assert!(!min(&h, "Help") && bottom(&h, "Help").is_none(), "brought back");
-    // The list: two windows; close Help from it.
+    // The list: two popups; close Help from it.
     h.command("settings");
     h.frames(2);
-    let list = h.at("2 windows \u{25b4}");
+    let list = h.at("2 popups \u{25b4}");
     h.click(list);
     h.frames(2);
     assert!(h.has("Help") && h.has("Settings") && h.has("Minimize all") && h.has("Close all"));
@@ -4178,11 +4315,18 @@ fn windows_minimize_into_the_status_bar() {
     h.command("minimize_windows");
     h.frames(2);
     assert!(min(&h, "Help") && min(&h, "Settings"));
-    assert!(bottom(&h, "Help").is_some() && bottom(&h, "Settings").is_some());
+    // Two: in the list of what is minimized.
+    let mins = bottom(&h, "2 minimized \u{25b4}").expect("the minimized list's button");
+    h.click(mins);
+    h.frames(2);
+    assert!(h.has("Help") && h.has("Settings") && h.has("Restore all"), "both listed");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
+    assert!(min(&h, "Help") && min(&h, "Settings"), "Esc closed the list, not them");
     // Focus mode: in a corner.
     h.command("focus_mode");
     h.frames(3);
-    assert!(h.has("Help") && h.has("Settings"), "the minimized ones wait in a corner");
+    assert!(h.has("2 minimized \u{25b4}"), "the minimized ones wait in a corner");
     h.command("focus_mode");
     h.frames(2);
     h.command("restore_windows");
@@ -4191,14 +4335,14 @@ fn windows_minimize_into_the_status_bar() {
     h.app.win.help = None;
     h.app.model.settings_window = None;
     h.frames(2);
-    assert!(!h.texts.iter().any(|(s, _)| s.ends_with("window \u{25b4}") || s.ends_with("windows \u{25b4}")), "none open: no list");
+    assert!(!h.texts.iter().any(|(s, _)| s.ends_with("popup \u{25b4}") || s.ends_with("popups \u{25b4}")), "none open: no list");
     // A question has no –.
     open_text(&mut h, "q.txt", "q\n");
     let d = h.app.win.editor.tabs[0].doc;
     h.app.model.docs[d].dirty = true;
     h.app.ask_close_files(0, crate::app::CloseWhich::This);
     h.frames(2);
-    assert!(h.shows("Unsaved changes") && !h.icons.iter().any(|(t, _)| t.starts_with("minimize")), "a question is answered, not put aside");
+    assert!(h.shows("Unsaved changes") && !h.icons.iter().any(|(t, _)| t.starts_with("minimize:")), "a question is answered, not put aside");
     h.app.win.confirm = None;
     h.app.model.docs[d].dirty = false;
 }
@@ -4210,6 +4354,8 @@ fn windows_minimize_into_the_status_bar() {
 #[test]
 fn the_tabs_list_closes_a_kind() {
     let mut h = Harness::new(json!({}));
+    // (Room for its tabs whatever the fonts' widths.)
+    h.size.x = 1600.0;
     let dir = h.app.memo_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let memo = format!("{}/plan.md", dir.replace('\\', "/"));
@@ -4223,7 +4369,7 @@ fn the_tabs_list_closes_a_kind() {
     let b = h.app.win.editor.tabs[1].doc;
     h.app.model.docs[b].dirty = true;
     h.frames(2);
-    h.click(h.at("Tabs 3"));
+    h.click(editor_list_button(&h));
     h.frames(2);
     assert!(h.icons.iter().any(|(t, _)| t.starts_with("close the 1 memo tab")), "the open memo can be closed from its heading");
     // Narrowed to a: the × still says (and closes) both file tabs.
@@ -4237,7 +4383,7 @@ fn the_tabs_list_closes_a_kind() {
     assert_eq!(names(&h).len(), 3, "nothing closed before the answer");
     h.app.win.confirm = None;
     h.app.model.docs[b].dirty = false;
-    h.click(h.at("Tabs 3"));
+    h.click(editor_list_button(&h));
     h.frames(2);
     h.click_icon("close the 2 file tabs");
     h.frames(2);
@@ -4255,7 +4401,6 @@ fn the_tabs_list_closes_a_kind() {
     h.click_text("Close memo tabs");
     h.frames(2);
     assert_eq!(names(&h), ["plan.md"], "the only memo tab: Close memo tabs does nothing");
-    h.app.win.tabs_query.clear();
 }
 
 /// Every search field over a list takes the keys as VS Code's quick open:
@@ -4319,9 +4464,10 @@ fn list_fields_take_the_keys() {
     // The editor's Tabs menu: its own search; Down to the memo.
     h.app.win.editor.visible = true;
     h.frames(2);
-    h.click(h.at("Tabs 1"));
+    h.click(editor_list_button(&h));
     h.frames(2);
-    assert!(focused(&h, "tabs-q"), "the menu's search has the keyboard");
+    let editor = h.app.win.editor_focus;
+    assert!(h.ctx.memory(|m| m.has_focus(h.app.win.id(("editor-tabs", editor)).with("q"))), "the list's search has the keyboard");
     h.type_text("plans");
     h.frames(1);
     assert_eq!(h.app.win.memo_query, "needle", "the Memos window's search is its own");
@@ -4470,6 +4616,13 @@ fn the_privacy_window_keeps_and_deletes() {
 }
 
 /// Open a file of this PC in the editor, with this text in it.
+/// A find bar's Aa (the case button): the lowest one above the status
+/// bar (whose Aa is the fonts').
+fn find_bar_aa(h: &Harness) -> egui::Pos2 {
+    let bar = h.size.y - 24.0;
+    h.texts.iter().filter(|(t, r)| t == "Aa" && r.bottom() < bar).map(|(_, r)| r.center()).max_by(|a, b| a.y.total_cmp(&b.y)).expect("a find bar's Aa")
+}
+
 fn open_text(h: &mut Harness, name: &str, text: &str) -> (std::path::PathBuf, String) {
     let file = h.dir.join(name);
     std::fs::write(&file, text).unwrap();
@@ -4478,6 +4631,63 @@ fn open_text(h: &mut Harness, name: &str, text: &str) -> (std::path::PathBuf, St
     assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).any(|f| f.path == path && !f.loading)), "{name} is open");
     h.frames(2);
     (file, path)
+}
+
+/// The tab keys act on the panel with the keyboard (docs/architecture.md
+/// 1.1, rule 2): clicked in an editor, Ctrl+Tab, Alt+number, Ctrl+F4 and
+/// the tab list are its tabs'; in the side panel, its views; in a
+/// terminal, its tabs again. (They were always the terminal's.)
+#[test]
+fn tab_keys_follow_the_focused_panel() {
+    use crate::app::{Region, SideTab};
+    let mut h = Harness::new(json!({}));
+    h.command("new_tab");
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        open_text(&mut h, name, &format!("this is {name}\n"));
+    }
+    h.app.win.state.sidebar = true;
+    h.frames(2);
+    let rect = |h: &Harness, r: Region| h.app.win.panel_rects.iter().find(|(p, _)| p.region == r).map(|(_, r)| *r).unwrap();
+    let terms = h.app.win.active_tab;
+    // In the editor.
+    let ed = rect(&h, Region::Editor);
+    h.click(egui::pos2(ed.center().x, ed.bottom() - 40.0));
+    h.frames(1);
+    assert_eq!(h.app.win.editor.active, 2);
+    h.key(Key::Tab, CTRL);
+    assert_eq!((h.app.win.editor.active, h.app.win.active_tab), (0, terms), "Ctrl+Tab: the editor's next (round), the terminal's unchanged");
+    h.key(Key::Num2, ALT);
+    assert_eq!(h.app.win.editor.active, 1, "Alt+2: the editor's second");
+    h.key(Key::Tab, CTRL_SHIFT);
+    assert_eq!(h.app.win.editor.active, 0, "Ctrl+Shift+Tab");
+    h.key(Key::F4, CTRL);
+    h.frames(2);
+    let names: Vec<String> = h.app.win.editor.tabs.iter().map(|t| h.app.model.docs[t.doc].path.rsplit('/').next().unwrap().to_string()).collect();
+    assert_eq!(names, ["b.txt", "c.txt"], "Ctrl+F4 closed the editor's tab");
+    assert_eq!(h.app.win.tabs.len(), 2, "not a terminal tab");
+    h.key(Key::A, CTRL_SHIFT);
+    h.frames(2);
+    let editor = h.app.win.editor_focus;
+    assert!(h.ctx.memory(|m| m.is_popup_open(h.app.win.id(("editor-tabs", editor)))), "Ctrl+Shift+A: the editor's list");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(1);
+    // In the side panel: its views.
+    let side = rect(&h, Region::Side);
+    h.click(egui::pos2(side.center().x, side.bottom() - 40.0));
+    h.frames(1);
+    let was = h.app.win.side.tab;
+    h.key(Key::Tab, CTRL);
+    h.frames(1);
+    assert!(h.app.win.side.tab != was && h.app.win.editor.active == 0, "Ctrl+Tab: the next view");
+    h.key(Key::Num1, ALT);
+    h.frames(1);
+    assert_eq!(h.app.win.side.tab, SideTab::Files, "Alt+1: the first view");
+    // In the terminal again.
+    let pane = h.app.win.pane_rects.first().map(|(_, r)| *r).unwrap();
+    h.click(pane.center());
+    h.frames(1);
+    h.key(Key::Tab, CTRL);
+    assert_eq!(h.app.win.active_tab, (terms + 1) % 2, "Ctrl+Tab: the terminal's next");
 }
 
 /// Find in the editor goes from the cursor, as VS Code (it went to the
@@ -4539,7 +4749,7 @@ fn find_and_replace_in_the_editor() {
     h.frames(2);
     assert!(h.shows("1/4"), "four, in any case");
     // Aa: the case counts.
-    let aa = h.texts.iter().filter(|(t, r)| t == "Aa" && r.top() > 40.0).map(|(_, r)| r.center()).next().expect("the find bar's Aa");
+    let aa = find_bar_aa(&h);
     h.click(aa);
     h.frames(2);
     assert!(h.shows("1/3"), "three as typed");
@@ -4642,6 +4852,9 @@ fn a_file_changed_on_disk_is_not_written_over() {
 #[test]
 fn the_editor_tabs_switch_and_close() {
     let mut h = Harness::new(json!({}));
+    // Room for the four tabs whatever the fonts' widths (Linux's and
+    // macOS's are wider: the strip scrolled, b out of sight).
+    h.size.x = 1600.0;
     for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
         open_text(&mut h, name, &format!("this is {name}\n"));
     }
@@ -5076,9 +5289,10 @@ def after(line):
 
 /// In a narrow window the tab bar's parts do not cover each other: the
 /// tab, its +, the list's count (and, overflowing, the arrows),
-/// the buttons on the right each have their own room; with one tab and
-/// with many. Narrower than the window goes (200, 260: the ☰ always
-/// there), the tabs are cut short, not drawn over the ☰ and its fellows.
+/// the split buttons on the right each have their own room; with one tab
+/// and with many. Narrower than the window goes (200, 260), the tabs are
+/// cut short, not drawn over the buttons. (The ☰ and its fellows are in
+/// the status bar: always there.)
 #[test]
 fn the_tab_bar_fits_a_narrow_window() {
     let mut h = Harness::new(json!({"profiles": [crate::testkit::idle_profile("local")], "session": [{"t": "Pane", "host": "local", "cwd": null}]}));
@@ -5092,19 +5306,18 @@ fn the_tab_bar_fits_a_narrow_window() {
         let texts: Vec<(String, egui::Rect)> = h.seen_texts().into_iter().filter(|(_, r)| r.top() < 40.0).collect();
         let tab = texts.iter().find(|(t, _)| t.starts_with("local")).map(|(_, r)| *r);
         let plus = h.icons.iter().find(|(t, _)| t.starts_with("new tab on the same host")).map(|(_, r)| *r);
-        let right: Vec<(String, egui::Rect)> = h.icons.iter().filter(|(_, r)| r.top() < 40.0 && r.is_positive()).cloned().collect();
-        // The ☰ always; ? and Aa when they fit.
-        let menu = texts.iter().find(|(t, _)| t == "☰").cloned();
-        assert!(menu.is_some(), "at {width}, {tabs} tab(s): the ☰ is there");
+        // (A tab's own × is part of the strip.)
+        let right: Vec<(String, egui::Rect)> = h.icons.iter().filter(|(t, r)| r.top() < 40.0 && r.is_positive() && !t.starts_with("close (middle-click")).cloned().collect();
+        assert!(h.find("\u{2630}").is_some_and(|r| r.top() > 400.0), "at {width}, {tabs} tab(s): the ☰ is there, in the status bar");
         if width >= 330.0 {
             assert!(plus.is_some(), "at {width}, {tabs} tab(s): the tab's + is there");
         }
+        // (Where the buttons start: the tabs' room ends.)
+        let room = right.iter().filter(|(t, _)| t.starts_with("split")).map(|(_, r)| r.left()).fold(f32::INFINITY, f32::min);
         let mut boxes: Vec<(String, egui::Rect)> = right;
-        boxes.extend(texts.iter().filter(|(t, _)| t == "☰" || t == "?" || t == "Aa").cloned());
         // Overflowing, the tabs' strip (all of it: its room is theirs),
         // else the tab's text.
         let overflowing = texts.iter().any(|(t, _)| t.starts_with("‹ "));
-        let room = menu.map_or(f32::INFINITY, |(_, r)| r.left());
         match h.app.win.tabbar.strip.filter(|_| overflowing) {
             Some((strip, ..)) => boxes.push(("tab strip".into(), egui::Rect::from_min_max(strip.min, egui::pos2(strip.right().min(room - 1.0), strip.bottom())))),
             None => boxes.extend(tab.map(|t| ("tab text".to_string(), t))),
@@ -5312,7 +5525,7 @@ fn searches_open_as_they_were_last_set() {
     assert!(h.app.win.editor.find.is_none());
     // Find in the terminal: Aa off.
     h.command("find");
-    let aa = h.texts.iter().filter(|(t, _)| t == "Aa").map(|(_, r)| r.center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    let aa = find_bar_aa(&h);
     h.click(aa);
     h.key(Key::Escape, Modifiers::NONE);
     // Reopened, as left.
@@ -5638,7 +5851,9 @@ fn the_tab_count_lists_every_tab() {
     let button = |h: &Harness| h.find(" tabs ▾");
     let rows = |h: &Harness| -> Vec<egui::Rect> {
         let Some(at) = button(h) else { return Vec::new() };
-        let mut v: Vec<egui::Rect> = h.texts.iter().filter(|(t, r)| t == "local" && r.top() > at.bottom() && r.top() < h.size.y - 40.0).map(|(_, r)| *r).collect();
+        // (Not a pane's title bar: its title is "local" too.)
+        let header = |r: &egui::Rect| h.app.win.pane_rects.iter().any(|(_, p)| r.top() < p.top() + 24.0 && (r.left() - p.left() - 28.0).abs() < 1.0);
+        let mut v: Vec<egui::Rect> = h.texts.iter().filter(|(t, r)| t == "local" && r.top() > at.bottom() && r.top() < h.size.y - 40.0 && !header(r)).map(|(_, r)| *r).collect();
         v.sort_by(|a, b| a.top().total_cmp(&b.top()));
         v
     };
@@ -5688,11 +5903,11 @@ fn the_tab_count_lists_every_tab() {
     // above showed none, the list was left that short, the rows below cut
     // off.)
     open(&mut h);
-    // (The list is 340 wide, a row's title 22 into it, its × 12 from its end.)
+    // (The list is 360 wide, a row's title 22 into it, its × 12 from its end.)
     let row = *rows(&h).last().unwrap();
     h.hover(row.center());
     assert_eq!(h.ctx.layer_id_at(row.center()).map(|l| l.order), Some(egui::Order::Foreground), "the last row is in the list, not cut off");
-    h.click(egui::pos2(row.left() - 22.0 + 340.0 - 12.0, row.center().y));
+    h.click(egui::pos2(row.left() - 22.0 + 360.0 - 12.0, row.center().y));
     assert!(h.wait_for(5.0, |h| h.app.win.tabs.len() == 11), "closed one");
     h.frames(2);
     assert_eq!(rows(&h).len(), 11, "the list stays open, one less");
@@ -5714,9 +5929,10 @@ fn the_tab_count_lists_every_tab() {
     assert!(h.wait_for(5.0, |h| h.app.win.active_tab == 3 && rows(h).is_empty()), "switched to the fourth, the list closed");
     // After + and connect (two 22-wide buttons past the tabs), where the
     // count is too.
-    let strip = h.app.win.tabbar.strip.unwrap().0;
     let pick = button(&h).unwrap();
-    assert!(pick.left() > strip.right() + 44.0, "the count after + and connect: {strip:?} {pick:?}");
+    let plus = h.icons.iter().find(|(t, _)| t.starts_with("new tab on the same host")).map(|(_, r)| *r).unwrap();
+    let tabs_end = h.texts.iter().filter(|(t, r)| t == "local" && r.top() < 30.0).map(|(_, r)| r.right()).fold(0.0, f32::max);
+    assert!(plus.left() > tabs_end && pick.left() > plus.right() + 22.0, "the count after the tabs, + and connect: {tabs_end} {plus:?} {pick:?}");
     // Its keys open it; overflowing with it open: the count, the list
     // open still; Esc closes it.
     h.key(Key::A, CTRL_SHIFT);
@@ -5795,11 +6011,11 @@ fn hidden_tabs_are_counted_each_side() {
     // turned any amount: no tab cut in two at either end (one was, its dot
     // gone).
     let whole = |h: &Harness| {
-        let start = h.texts.iter().find(|(t, r)| t.starts_with("‹ ") && r.top() < 40.0).map(|(_, r)| r.right()).unwrap();
+        let (start, y) = h.texts.iter().find(|(t, r)| t.starts_with("‹ ") && r.top() < 40.0).map(|(_, r)| (r.right(), r.center().y)).unwrap();
         let end = h.texts.iter().find(|(t, r)| t.ends_with(" ›") && r.top() < 40.0).map(|(_, r)| r.left()).unwrap();
         // The titles drawn in the strip (those scrolled away are drawn
-        // too, clipped out of sight).
-        let titles: Vec<f32> = h.texts.iter().filter(|(t, r)| t == "local" && r.top() < 40.0 && r.right() > start && r.left() < end).map(|(_, r)| r.left()).collect();
+        // too, clipped out of sight; the pane's title bar below is not).
+        let titles: Vec<f32> = h.texts.iter().filter(|(t, r)| t == "local" && (r.center().y - y).abs() < 6.0 && r.right() > start && r.left() < end).map(|(_, r)| r.left()).collect();
         let first = titles.iter().cloned().fold(f32::INFINITY, f32::min);
         let last = titles.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
         // A tab's title is 22 px into it; each tab is 90 wide, 2 apart.
@@ -5815,7 +6031,7 @@ fn hidden_tabs_are_counted_each_side() {
     let mid = {
         let start = h.texts.iter().find(|(t, r)| t.starts_with("‹ ") && r.top() < 40.0).map(|(_, r)| r.right()).unwrap();
         let end = h.texts.iter().find(|(t, r)| t.ends_with(" ›") && r.top() < 40.0).map(|(_, r)| r.left()).unwrap();
-        let y = h.texts.iter().find(|(t, r)| t == "local" && r.top() < 40.0).map(|(_, r)| r.center().y).unwrap();
+        let y = h.texts.iter().find(|(t, r)| t == "local" && r.top() < 30.0).map(|(_, r)| r.center().y).unwrap();
         egui::pos2((start + end) / 2.0, y)
     };
     // The wheel: a notch moves it one tab (it moved less than half of
@@ -5837,7 +6053,7 @@ fn hidden_tabs_are_counted_each_side() {
     // At the strip's bottom, over its scroll bar (the 6 points under the
     // tabs), too: there egui scrolled it less than a tab and it went back,
     // only shaking.
-    let tab_bottom = h.texts.iter().find(|(t, r)| t == "local" && r.top() < 40.0).map(|(_, r)| r.bottom()).unwrap();
+    let tab_bottom = h.texts.iter().find(|(t, r)| t == "local" && r.top() < 30.0).map(|(_, r)| r.bottom()).unwrap();
     for dy in [2.0, 4.0, 5.5] {
         let low = egui::pos2(mid.x, tab_bottom + dy);
         let before = counts(&h);
@@ -8783,8 +8999,8 @@ fn two_side_panels_on_one_tab() {
 
 /// A side panel or an editor closes from its own header, not only from
 /// the terminal's toolbar: one of two goes by its x, the other stays; the
-/// last is hidden by its bar (or the grip's menu), the editor's files
-/// kept, its key bringing it back where it was.
+/// last is hidden by its x (or the grip's menu), the editor's files kept,
+/// its key bringing it back where it was.
 #[test]
 fn a_panel_closes_from_its_header() {
     use crate::app::{Dock, PanelId, Region};
@@ -8797,25 +9013,253 @@ fn a_panel_closes_from_its_header() {
     assert!(h.app.win.state.sidebar, "the other stays");
     let side = |h: &Harness| h.app.win.panel_rects.iter().find(|(p, _)| p.region == Region::Side).map(|(_, r)| *r);
     let was = side(&h);
-    h.click_icon("hide the side panel (");
+    h.click_icon("close the side panel (");
     h.frames(2);
     assert!(!h.app.win.state.sidebar, "the last hidden");
     h.command("side_panel");
-    assert!(h.wait_for(10.0, |h| h.app.win.state.sidebar && h.has("Files")), "its key brings it back");
+    assert!(h.wait_for(10.0, |h| h.app.win.state.sidebar && side(h).is_some()), "its key brings it back");
     assert_eq!(side(&h), was, "where it was");
     // The grip's menu: the same.
     let grip = h.app.win.panel_rects.iter().find(|(p, _)| p.region == Region::Side).map(|(_, r)| egui::pos2(r.left() + 10.0, r.top() + 16.0)).unwrap();
     h.right_click(grip);
     h.frames(2);
-    h.click(h.at_exact("Hide the side panel"));
+    h.click(h.at_exact("Close the side panel"));
     assert!(h.wait_for(5.0, |h| !h.app.win.state.sidebar), "hidden by the grip's menu");
     h.app.open_file("local", &format!("{dir}/readme.md"), 1);
     assert!(h.wait_for(10.0, |h| h.app.win.editor.visible && h.shows("read me")), "the editor shown");
-    h.click_icon("hide the editor");
+    h.click_icon("close the editor");
     assert!(h.wait_for(5.0, |h| !h.app.win.editor.visible), "the editor hidden");
     assert_eq!(h.app.win.editor.tabs.len(), 1, "its file kept open");
     h.command("editor");
     assert!(h.wait_for(10.0, |h| h.app.win.editor.visible && h.shows("read me")), "its key brings it back, with its file");
+}
+
+/// A side panel or editor minimizes by its `–` into the status bar, one of
+/// several or the last (docs/architecture.md 1.1, rule 3): the others take
+/// its room; one minimized is a button with its name, two a list; a click
+/// brings it back where it was. Its kind's toggle, or a file opened, bring
+/// back an editor all minimized; minimized is kept with the window.
+#[test]
+fn a_panel_minimizes_into_the_status_bar() {
+    use crate::app::{Dock, PanelId, Region};
+    let (mut h, dir) = tree_harness();
+    h.app.open_file("local", &format!("{dir}/readme.md"), 1);
+    assert!(h.wait_for(10.0, |h| h.app.win.editor.visible && h.shows("read me")), "the editor shown");
+    let rect = |h: &Harness, p: PanelId| h.app.win.panel_rects.get(&p).copied();
+    let side = PanelId::first(Region::Side);
+    let editor = PanelId::first(Region::Editor);
+    let (side_was, terms_was) = (rect(&h, side).unwrap(), rect(&h, PanelId::TERMS).unwrap());
+    // The side panel, the only one: its – minimizes it.
+    let minus = h.icons.iter().filter(|(t, _)| t.starts_with("minimize this")).map(|(_, r)| *r).find(|r| side_was.contains(r.center())).unwrap();
+    h.click(minus.center());
+    h.frames(2);
+    assert!(rect(&h, side).is_none() && h.app.win.state.minimized == [side], "out of the layout");
+    assert!(rect(&h, PanelId::TERMS).unwrap().width() > terms_was.width(), "the terminal took its room");
+    assert!(h.app.win.state.sidebar, "minimized, not hidden");
+    let saved = serde_json::to_value(&h.app.win.state).unwrap();
+    assert_eq!(saved["minimized"][0]["region"], "Side", "kept with the window: {}", saved["minimized"]);
+    // One minimized: a button with its name.
+    let button = h.at("Side panel \u{00b7} Files");
+    // Two: the list of them.
+    h.app.minimize_panel(editor);
+    h.frames(2);
+    assert!(rect(&h, editor).is_none() && !h.has("Side panel \u{00b7} Files"), "in the list now");
+    h.click(h.at_exact("2 minimized \u{25b4}"));
+    h.frames(2);
+    assert!(h.has("Side panel \u{00b7} Files") && h.has("Editor \u{00b7} readme.md"), "both listed");
+    h.click(h.at("Side panel \u{00b7} Files"));
+    h.frames(2);
+    assert_eq!(rect(&h, side), Some(side_was), "back where it was");
+    let _ = button;
+    // The editor, all of its kind minimized: its toggle brings it back.
+    assert!(!h.app.region_shown(Region::Editor));
+    h.command("editor");
+    h.frames(2);
+    assert!(rect(&h, editor).is_some() && h.app.win.state.minimized.is_empty(), "the toggle brought it back");
+    // One of two editors minimized: a file opened goes to the other one.
+    h.app.split_panel(editor, Dock::Bottom);
+    h.frames(2);
+    let second = h.app.panels_of(Region::Editor)[1];
+    h.app.minimize_panel(editor);
+    h.frames(2);
+    assert_eq!(h.app.win.editor_focus, second.n, "commands go to the one on screen");
+    h.app.open_file("local", &format!("{dir}/src/main.rs"), 1);
+    assert!(h.wait_for(10.0, |h| h.shows("fn main")), "opened in the one on screen");
+    assert_eq!(h.app.win.state.minimized, [editor], "the minimized one stays so");
+    // All minimized: a file opened brings them back.
+    h.app.minimize_panel(second);
+    h.frames(2);
+    h.app.open_file("local", &format!("{dir}/readme.md"), 1);
+    h.frames(2);
+    assert!(h.app.win.state.minimized.is_empty() && rect(&h, editor).is_some() && rect(&h, second).is_some(), "a file opened brought them back");
+}
+
+/// The terminal minimizes too, by the `–` of its tab bar or its toggle
+/// (never the last panel on screen): out of the layout, the keyboard to a
+/// panel on screen; the status bar says its active session, its list picks
+/// another without bringing it back, its name brings it back. A new tab
+/// or split brings it back; nothing else left on screen, it comes back.
+#[test]
+fn the_terminal_minimizes_into_the_status_bar() {
+    use crate::app::{PanelId, Region};
+    let (mut h, _dir) = tree_harness();
+    h.app.new_tab("local", None);
+    h.app.win.tabs[1].name = Some("second".into());
+    h.app.win.tabs[0].name = Some("first".into());
+    h.app.win.active_tab = 0;
+    h.frames(2);
+    let rect = |h: &Harness, p: PanelId| h.app.win.panel_rects.get(&p).copied();
+    let side = PanelId::first(Region::Side);
+    let side_was = rect(&h, side).unwrap();
+    let minus = h.icons.iter().find(|(t, _)| t.starts_with("minimize the terminal into")).map(|(_, r)| *r).expect("the tab bar's –");
+    h.click(minus.center());
+    h.frames(2);
+    assert!(rect(&h, PanelId::TERMS).is_none() && h.app.win.state.minimized == [PanelId::TERMS], "out of the layout");
+    assert!(rect(&h, side).unwrap().width() > side_was.width(), "the side panel took its room");
+    assert!(!h.app.win.focus_term && h.app.win.last_panel == side, "the keyboard went to the panel on screen");
+    // The last panel on screen is not minimized.
+    assert!(!h.app.can_minimize(side));
+    h.app.minimize_panel(side);
+    h.frames(1);
+    assert_eq!(h.app.win.state.minimized, [PanelId::TERMS]);
+    // Its session said, another picked without showing it.
+    assert!(h.has("Terminal \u{00b7} first"), "the active session said");
+    h.click(h.at_exact("\u{25b4}"));
+    h.frames(2);
+    h.click(h.at_exact("second"));
+    h.frames(2);
+    assert_eq!(h.app.win.active_tab, 1, "picked");
+    assert!(rect(&h, PanelId::TERMS).is_none() && h.has("Terminal \u{00b7} second"), "still minimized, the new one said");
+    // Its name brings it back.
+    h.click(h.at("Terminal \u{00b7} second"));
+    h.frames(2);
+    let pane = h.app.win.tabs[1].active;
+    assert!(rect(&h, PanelId::TERMS).is_some() && h.app.win.state.minimized.is_empty(), "back");
+    assert_eq!(h.app.model.ctx.memory(|m| m.focused()), Some(egui::Id::new(("pane", pane))), "with the keyboard");
+    // Its toggle; a new tab brings it back.
+    h.command("terminal_panel");
+    h.frames(2);
+    assert!(rect(&h, PanelId::TERMS).is_none(), "the toggle minimized it");
+    h.app.new_tab("local", None);
+    h.frames(2);
+    assert!(rect(&h, PanelId::TERMS).is_some(), "a new tab brought it back");
+    // Nothing else left on screen: it comes back.
+    h.command("terminal_panel");
+    h.frames(1);
+    h.command("side_panel");
+    h.frames(2);
+    assert!(rect(&h, PanelId::TERMS).is_some() && h.app.win.state.minimized.is_empty(), "never an empty window");
+    assert!(!h.app.can_minimize(PanelId::TERMS), "alone on screen: not minimized");
+    // A pane's command (from the palette), a path put at the prompt (Files'
+    // Insert path): back, each.
+    h.command("side_panel");
+    h.frames(1);
+    let back = |h: &mut Harness, what: &str, f: &dyn Fn(&mut Harness)| {
+        h.command("terminal_panel");
+        h.frames(1);
+        assert!(rect(h, PanelId::TERMS).is_none(), "minimized before {what}");
+        f(h);
+        h.frames(2);
+        assert!(rect(h, PanelId::TERMS).is_some(), "{what} brought it back");
+    };
+    back(&mut h, "find", &|h| h.command("find"));
+    let pane = h.app.active_pane_id().unwrap();
+    back(&mut h, "a path sent", &|h| h.app.win.actions.push(crate::app::Action::Send(pane, b"x".to_vec())));
+    // Minimized, a dialog closed does not leave the keyboard "the terminal's".
+    h.command("terminal_panel");
+    h.app.win.focus_term = true;
+    h.frames(1);
+    assert!(!h.app.win.focus_term, "not the terminal's while it is minimized");
+}
+
+/// An editor's tab dragged off its strip and let go over a panel opens a
+/// new editor there showing it (VS Code's editor groups); the editor it
+/// came from goes on to another tab. A side panel's view dragged off its
+/// strip opens a new side panel with it. A drag along a strip still moves
+/// an editor tab, and never reorders the side panel's fixed views.
+#[test]
+fn a_tab_dragged_off_its_strip_opens_a_panel() {
+    use crate::app::{PanelId, Region};
+    let (mut h, _dir) = tree_harness();
+    h.size.x = 2400.0;
+    open_text(&mut h, "a.txt", "this is a\n");
+    open_text(&mut h, "b.txt", "this is b\n");
+    let rect = |h: &Harness, p: PanelId| h.app.win.panel_rects.get(&p).copied().unwrap();
+    let editor = PanelId::first(Region::Editor);
+    let shows = |h: &Harness, n: u32| h.app.win.editor_shows.get(&n).map(|(_, p)| p.rsplit('/').next().unwrap().to_string());
+    assert_eq!(shows(&h, editor.n).as_deref(), Some("b.txt"));
+    // b's tab, down into the terminal near its right edge.
+    let terms = rect(&h, PanelId::TERMS);
+    let b = h.at_exact("b.txt");
+    h.drag(b, egui::pos2(terms.right() - 20.0, terms.center().y));
+    h.frames(2);
+    let editors = h.app.panels_of(Region::Editor);
+    assert_eq!(editors.len(), 2, "a new editor");
+    let new = *editors.iter().find(|p| **p != editor).unwrap();
+    assert_eq!(shows(&h, new.n).as_deref(), Some("b.txt"), "showing the tab dragged");
+    assert_eq!(shows(&h, editor.n).as_deref(), Some("a.txt"), "the old one went on to another tab");
+    let r = rect(&h, new);
+    assert!(r.left() > terms.left() && r.right() <= terms.right() + 1.0, "beside the terminal, in its room: {r:?} {terms:?}");
+    assert_eq!(h.app.win.editor_focus, new.n, "the new one is the one commands go to");
+    assert_eq!(h.app.win.editor.tabs.len(), 2, "the tabs are the same two");
+    // The side panel's Git view, down into the editor.
+    let side = PanelId::first(Region::Side);
+    let first = rect(&h, editor);
+    let git = h.texts.iter().find(|(t, r)| t == "Git" && rect(&h, side).contains(r.center())).map(|(_, r)| r.center()).expect("the Git view's tab");
+    h.drag(git, egui::pos2(first.center().x, first.bottom() - 20.0));
+    h.frames(2);
+    let sides = h.app.panels_of(Region::Side);
+    assert_eq!(sides.len(), 2, "a new side panel");
+    let new_side = *sides.iter().find(|p| **p != side).unwrap();
+    assert_eq!(h.app.win.state.side_tabs.get(&new_side.n), Some(&crate::app::SideTab::Git), "showing Git");
+    assert_eq!(h.app.win.state.side_tabs.get(&side.n), Some(&crate::app::SideTab::Files), "the old one still on Files");
+    assert!(rect(&h, new_side).top() > first.top(), "below the editor");
+    // Along its strip, a side view moves nowhere.
+    let tabs = |h: &Harness, p: PanelId| {
+        let r = rect(h, p);
+        let mut v: Vec<(String, f32)> = h.texts.iter().filter(|(t, tr)| ["Files", "Git", "Commands"].contains(&t.as_str()) && r.contains(tr.center()) && tr.top() < r.top() + 30.0).map(|(t, tr)| (t.clone(), tr.left())).collect();
+        v.sort_by(|a, b| a.1.total_cmp(&b.1));
+        v.into_iter().map(|t| t.0).collect::<Vec<_>>()
+    };
+    let before = tabs(&h, side);
+    let files = h.texts.iter().find(|(t, r)| t == "Files" && rect(&h, side).contains(r.center())).map(|(_, r)| r.center()).unwrap();
+    h.drag(files, files + egui::vec2(120.0, 0.0));
+    h.frames(2);
+    assert_eq!(tabs(&h, side), before, "the views keep their order");
+    assert_eq!(h.app.panels_of(Region::Side).len(), 2, "no panel for a drag along the strip");
+    // A tab not open (one seen whole), dragged off and let go in the middle of its own
+    // editor: nothing, and the editor back on the tab it showed.
+    open_text(&mut h, "c.txt", "this is c\n");
+    let eds = h.app.panels_of(Region::Editor).len();
+    let own = h.app.panels_of(Region::Editor).into_iter().find(|p| h.app.win.editor_shows.get(&p.n).is_some_and(|(_, f)| f.ends_with("c.txt"))).unwrap();
+    let r = rect(&h, own);
+    let b = h.seen_texts().into_iter().find(|(t, tr)| (t == "a.txt" || t == "b.txt") && tr.width() > 20.0 && r.contains(tr.center())).map(|(_, tr)| tr.center()).expect("a tab seen in that editor");
+    h.drag(b, r.center());
+    h.frames(2);
+    assert_eq!(h.app.panels_of(Region::Editor).len(), eds, "the middle of its own editor: no new one");
+    assert_eq!(shows(&h, own.n).as_deref(), Some("c.txt"), "back on the tab it showed");
+    // Near its own editor's edge: a new one beside it, the old one back on c.
+    let b = h.seen_texts().into_iter().find(|(t, tr)| (t == "a.txt" || t == "b.txt") && tr.width() > 20.0 && r.contains(tr.center())).map(|(_, tr)| tr.center()).unwrap();
+    h.drag(b, egui::pos2(r.right() - 10.0, r.center().y));
+    h.frames(2);
+    assert_eq!(h.app.panels_of(Region::Editor).len(), eds + 1, "its own edge: split");
+    assert_eq!(shows(&h, own.n).as_deref(), Some("c.txt"), "the old one shows what it showed before the drag");
+}
+
+/// A pane alone has a title bar as a split one does: its title (host,
+/// folder, program), without zoom or close buttons; split, they come.
+#[test]
+fn a_lone_pane_has_a_title_bar() {
+    let mut h = Harness::new(json!({}));
+    h.frames(3);
+    let (id, pr) = h.app.win.pane_rects[0];
+    let title = h.app.model.panes[&id].title();
+    let in_bar = |h: &Harness, pr: egui::Rect| h.texts.iter().any(|(t, r)| r.top() < pr.top() + 24.0 && (r.left() - pr.left() - 28.0).abs() < 1.0 && t.starts_with(&title));
+    assert!(in_bar(&h, pr), "its title above it: {title}");
+    assert!(!h.icons.iter().any(|(t, _)| t.starts_with("zoom this pane") || t.starts_with("close pane")), "nothing to zoom or close alone");
+    h.app.split(true);
+    h.frames(3);
+    assert!(h.icons.iter().any(|(t, _)| t.starts_with("zoom this pane")), "split: its buttons");
 }
 
 #[test]

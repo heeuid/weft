@@ -586,12 +586,16 @@ pub(crate) enum TabKind {
     Memo,
     /// A diff (Git's).
     Git,
+    /// A tool panel (Help, Settings…) opened in the editor.
+    Tool,
 }
 
 impl TabKind {
     pub(crate) fn of(t: &EditorTab, f: &Document, memo_dir: &str) -> TabKind {
         if t.diff.is_some() {
             TabKind::Git
+        } else if t.tool.is_some() {
+            TabKind::Tool
         } else if f.host == "local" && f.path.starts_with(memo_dir) {
             TabKind::Memo
         } else {
@@ -604,6 +608,7 @@ impl TabKind {
             TabKind::File => Icon::File,
             TabKind::Memo => Icon::Editor,
             TabKind::Git => Icon::Diff,
+            TabKind::Tool => Icon::Maximize,
         }
     }
 
@@ -612,6 +617,7 @@ impl TabKind {
             TabKind::File => "Files",
             TabKind::Memo => "Memos",
             TabKind::Git => "Git",
+            TabKind::Tool => "Tools",
         }
     }
 
@@ -621,47 +627,30 @@ impl TabKind {
             TabKind::File => "Close file tabs",
             TabKind::Memo => "Close memo tabs",
             TabKind::Git => "Close Git tabs",
+            TabKind::Tool => "Close tool tabs",
         }
     }
 }
 
 /// A kind's heading in the Tabs list, with a × closing every tab of that
 /// kind (`open` of them; none: no ×). True when it was clicked.
-fn kind_heading(ui: &mut Ui, text: String, kind: TabKind, open: usize) -> bool {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(text).size(11.5).color(theme::text_faint()));
-        if open == 0 {
-            return false;
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let what = match kind {
-                TabKind::File => "file",
-                TabKind::Memo => "memo",
-                TabKind::Git => "Git",
-            };
-            let s = if open == 1 { "" } else { "s" };
-            icons::button(ui, Icon::Cross, &format!("close the {open} {what} tab{s} (a search does not narrow this; unsaved changes are asked about)")).clicked()
-        })
-        .inner
-    })
-    .inner
-}
-
 /// A tab's name: a memo's first line, a diff's file (with a delta), a
 /// file's name.
 pub(in crate::ui_panels) fn tab_name(t: &EditorTab, f: &Document, memo_dir: &str) -> String {
     match TabKind::of(t, f, memo_dir) {
         TabKind::Memo => memo_title(&f.text),
         TabKind::Git => t.diff.as_ref().map(|d| d.spec.label()).unwrap_or_default(),
+        TabKind::Tool => t.tool.map(|t| t.title()).unwrap_or_default().to_string(),
         TabKind::File => f.path.rsplit('/').next().unwrap_or(&f.path).to_string(),
     }
 }
 
 /// All of where a tab's file is (its tooltip).
 pub(in crate::ui_panels) fn tab_tip(t: &EditorTab, f: &Document) -> String {
-    match &t.diff {
-        Some(d) => format!("{}:{}  {}", f.host, d.top, d.spec.title()),
-        None => format!("{}:{}", f.host, f.path),
+    match (&t.diff, t.tool) {
+        (Some(d), _) => format!("{}:{}  {}", f.host, d.top, d.spec.title()),
+        (None, Some(tool)) => format!("{}, in the editor", tool.title()),
+        (None, None) => format!("{}:{}", f.host, f.path),
     }
 }
 
@@ -693,156 +682,184 @@ impl App {
             return;
         }
         self.win.editor.active = self.win.editor.active.min(self.win.editor.tabs.len() - 1);
-        // Tabs.
+        // Tabs: the shared strip (ui_panels::strip), then + for a memo and
+        // the list (as the terminal's: tabs, +, "N tabs ▾").
         let mut close = None;
         let mut blame: Option<(String, String)> = None;
-        ui.horizontal(|ui| {
-        self.dock_grip(ui);
-        self.panel_buttons(ui);
-        if icons::button(ui, Icon::Plus, "new memo — a markdown note, saved automatically (Ctrl+Shift+M)").clicked() {
-            self.win.actions.push(Action::NewMemo);
-        }
         let memo_dir = format!("{}/", self.memo_dir());
-        // Every open tab by its kind, and every memo: the tab strip only
-        // shows so many (as VS Code's Open Editors, JetBrains' tab list).
-        let tabs: Vec<(TabKind, usize, String, String)> = self.win.editor.tabs.iter().enumerate().map(|(i, t)| (t, &self.model.docs[t.doc], i)).map(|(t, f, i)| (TabKind::of(t, f, &memo_dir), i, tab_name(t, f, &memo_dir), tab_tip(t, f))).collect();
-        let (mut pick, mut go, mut shut, mut shut_kind) = (None, None, None, None);
-        let open_of = |k: TabKind| tabs.iter().filter(|t| t.0 == k).count();
-        let first_of = |k: TabKind| tabs.iter().find(|t| t.0 == k).map(|t| t.1);
-        let q_id = self.win.id("tabs-q");
-        ui.menu_button(RichText::new(format!("Tabs {}", tabs.len())).size(12.0).color(theme::text_dim()), |ui| {
-            ui.set_width(360.0);
-            // Its own search (it was the Memos window's), given the keys on
-            // opening; Up/Down through the tabs, then the memos; Enter.
-            let keys = crate::widgets::list_field(ui, &mut self.win.tabs_query, "search tabs and memos\u{2026}", f32::INFINITY, q_id, true, &mut self.win.tabs_sel, usize::MAX);
-            let keyed = keys.response.has_focus();
-            let sel = self.win.tabs_sel;
-            let query = self.win.tabs_query.clone();
-            let tf = find::TextFilter::new(&query);
-            let active = self.win.editor.active;
-            let mut n = 0;
-            ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
-                for kind in [TabKind::File, TabKind::Git] {
-                    let rows: Vec<_> = tabs.iter().filter(|t| t.0 == kind && (tf.hit(&t.2) || tf.hit(&t.3))).collect();
-                    if rows.is_empty() {
-                        continue;
+        let n = self.win.editor.tabs.len();
+        let kinds: Vec<TabKind> = self.win.editor.tabs.iter().map(|t| TabKind::of(t, &self.model.docs[t.doc], &memo_dir)).collect();
+        let tabs: Vec<StripTab> = self
+            .win
+            .editor
+            .tabs
+            .iter()
+            .zip(&kinds)
+            .map(|(t, &kind)| {
+                let f = &self.model.docs[t.doc];
+                let memo = kind == TabKind::Memo;
+                let name = tab_name(t, f, &memo_dir);
+                // Memos save themselves, so no unsaved dot for them.
+                StripTab { title: if f.dirty && !memo { format!("\u{25cf} {name}") } else { name }, tip: tab_tip(t, f), mark: Mark::Icon(kind.icon()), line: None, color: f.outdated.is_some().then(theme::warn), italic: memo }
+            })
+            .collect();
+        // A file's tab (not a diff's, a memo's or an image's) can be blamed.
+        let blamable: Vec<Option<(String, String)>> = self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).zip(&kinds).map(|(f, &k)| (k == TabKind::File && f.bytes.is_none()).then(|| (f.host.clone(), f.path.clone()))).collect();
+        let mut kind_close: Option<usize> = None;
+        let mut menu = |ui: &mut Ui, i: usize, at: MenuAt| match at {
+            MenuAt::Before => match &blamable[i] {
+                Some(hp) => {
+                    if ui.button("Blame").on_hover_text("each line with the commit that last changed it").clicked() {
+                        blame = Some(hp.clone());
+                        ui.close_menu();
                     }
-                    if kind_heading(ui, format!("{} \u{00b7} {}", kind.label(), rows.len()), kind, open_of(kind)) {
-                        shut_kind = first_of(kind);
-                    }
-                    for (k, i, name, tip) in rows {
-                        let chosen = keyed && n == sel;
-                        ui.horizontal(|ui| {
-                            let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                            icons::paint(ui.painter(), ir, k.icon(), theme::text_dim());
-                            // Marked: the row chosen by keys, else the tab shown.
-                            let r = ui.selectable_label(if keyed { chosen } else { *i == active }, RichText::new(weft_core::shown(name)).size(12.5)).on_hover_text(tip);
-                            if chosen && keys.moved {
-                                r.scroll_to_me(None);
-                            }
-                            if r.clicked() || (chosen && keys.enter) {
-                                go = Some(*i);
-                            }
-                            if icons::button(ui, Icon::Cross, "close").clicked() {
-                                shut = Some(*i);
-                            }
-                        });
-                        n += 1;
-                    }
-                    ui.add_space(4.0);
+                    true
                 }
-                // (Every memo, open or not: the × closes the open ones.)
-                if kind_heading(ui, "Memos".into(), TabKind::Memo, open_of(TabKind::Memo)) {
-                    shut_kind = first_of(TabKind::Memo);
+                None => false,
+            },
+            MenuAt::After => {
+                // (The only one of its kind: Close is that.)
+                let kind = kinds[i];
+                if ui.add_enabled(kinds.iter().filter(|k| **k == kind).count() > 1, egui::Button::new(kind.close_label())).clicked() {
+                    kind_close = Some(i);
+                    ui.close_menu();
                 }
-                let at = sel.checked_sub(n).filter(|_| keyed);
-                let (p, m) = self.memo_rows(ui, usize::MAX, &query, at, keys.moved, keys.enter);
-                pick = p;
-                n += m;
-            });
-            self.win.tabs_sel = sel.min(n.saturating_sub(1));
-            if pick.is_some() || go.is_some() || shut_kind.is_some() {
-                ui.close_menu();
+                true
             }
-        })
-        .response
-        .on_hover_text("every open tab, by kind (files, git), and every memo");
-        if let Some(p) = pick {
-            self.apply_memo_pick(p);
+        };
+        // Every open tab by its kind, and every memo: the strip only shows
+        // so many (as VS Code's Open Editors, JetBrains' tab list).
+        let rows: Vec<ListRow> = self
+            .win
+            .editor
+            .tabs
+            .iter()
+            .zip(&kinds)
+            .enumerate()
+            .filter(|(_, (_, k))| **k != TabKind::Memo)
+            .map(|(i, (t, &k))| {
+                let f = &self.model.docs[t.doc];
+                let tip = tab_tip(t, f);
+                let group = match k {
+                    TabKind::Git => 1,
+                    TabKind::Tool => 2,
+                    _ => 0,
+                };
+                ListRow { tab: i, title: tab_name(t, f, &memo_dir), find: tip.clone(), mark: Mark::Icon(k.icon()), right: String::new(), tip, group, closable: true }
+            })
+            .collect();
+        let count = |k: TabKind| kinds.iter().filter(|x| **x == k).count();
+        let first = |k: TabKind| kinds.iter().position(|x| *x == k);
+        let groups = [
+            ListGroup { label: TabKind::File.label(), what: "file", open: count(TabKind::File), first: first(TabKind::File), always: false },
+            ListGroup { label: TabKind::Git.label(), what: "Git", open: count(TabKind::Git), first: first(TabKind::Git), always: false },
+            ListGroup { label: TabKind::Tool.label(), what: "tool", open: count(TabKind::Tool), first: first(TabKind::Tool), always: false },
+            // (Every memo, open or not: the \u{00d7} closes the open ones.)
+            ListGroup { label: TabKind::Memo.label(), what: "memo", open: count(TabKind::Memo), first: first(TabKind::Memo), always: true },
+        ];
+        let panel = self.win.drawing;
+        let mut bar = self.win.panel_bars.remove(&panel).unwrap_or_default();
+        if std::mem::take(&mut self.win.editor_tab_reveal) {
+            bar.reveal_to = Some(self.win.editor.active);
         }
-        if let Some(i) = go {
-            self.win.editor.active = i;
-            self.win.editor_tab_reveal = true;
+        let list = self.win.id(("editor-tabs", panel.n));
+        let keys = self.keys_label(Cmd::TabList);
+        let active = self.win.editor.active;
+        let mut acts = Vec::new();
+        let mut picked = None;
+        let mut memo_pick = None;
+        // A tab dragged off the strip: a new editor where it is let go.
+        let dragged = bar.drag.and_then(|i| tabs.get(i)).map(|t| t.title.clone());
+        let drop = dragged.and_then(|name| self.tab_drop(ui.ctx(), panel, &bar, &format!("{name} in a new editor")));
+        let landing = bar.torn.then(|| drop.as_ref().map(|d| d.2.clone()).unwrap_or_else(|| "let go over a panel: a new editor there".to_string()));
+        ui.horizontal(|ui| {
+            self.dock_grip(ui);
+            self.panel_buttons(ui);
+            ui.add_space(4.0);
+            let opts = StripOpts {
+                salt: self.win.id(("editor-strip", panel.n)),
+                active,
+                closable: true,
+                movable: true,
+                tear: true,
+                reserve: 4.0 + 22.0 + 2.0 + strip::list_button_width(ui, n) + 4.0,
+                least: 0.0,
+                fit: false,
+                list_w: 0.0,
+                has_menu: true,
+                editing: None,
+                landing,
+                incoming: None,
+                hint: "click: switch \u{00b7} drag: move (off the strip: a new editor) \u{00b7} middle-click: close \u{00b7} right-click: more",
+            };
+            acts = strip::tab_strip(ui, &mut bar, &tabs, &opts, &mut menu, &mut |_, _, _| {}).acts;
+            ui.add_space(4.0);
+            if icons::button(ui, Icon::Plus, "new memo \u{2014} a markdown note, saved automatically (Ctrl+Shift+M)").clicked() {
+                self.win.actions.push(Action::NewMemo);
+            }
+            let resp = strip::list_button(ui, &mut bar, list, n, &keys);
+            let hint = "click: switch \u{00b7} middle-click or \u{00d7}: close \u{00b7} right-click: more";
+            let mut extra = |ui: &mut Ui, q: &str, at: Option<usize>, moved: bool, enter: bool| {
+                let (p, m) = self.memo_rows(ui, usize::MAX, q, at, moved, enter);
+                if p.is_some() {
+                    memo_pick = p;
+                }
+                m
+            };
+            picked = egui::popup_below_widget(ui, list, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| strip::tab_list(ui, list, &mut bar, &rows, &groups, active, n, hint, &mut menu, Some(&mut extra))).flatten();
+        });
+        self.win.panel_bars.insert(panel, bar);
+        for act in acts {
+            match act {
+                StripAct::Activate(i) => self.win.editor.active = i,
+                StripAct::Close(i, w) => close = Some((i, w)),
+                StripAct::Move(from, to) => {
+                    let tab = self.win.editor.tabs.remove(from);
+                    self.win.editor.tabs.insert(to, tab);
+                    // The same tab stays active wherever it now is.
+                    let a = self.win.editor.active;
+                    self.win.editor.active = if a == from { to } else if from < a && a <= to { a - 1 } else if to <= a && a < from { a + 1 } else { a };
+                }
+                StripAct::Dropped(i, _) => {
+                    let was = self.win.panel_bars.get(&panel).and_then(|b| b.drag_was);
+                    match (drop.as_ref(), self.win.editor.tabs.get(i)) {
+                        (Some((target, side, _)), Some(t)) => {
+                            let f = &self.model.docs[t.doc];
+                            let key = (f.host.clone(), f.path.clone());
+                            self.tab_to_panel(panel, super::layout::PanelTab::Editor(key), was, *target, *side);
+                        }
+                        // Let go where nothing is done: back to the tab it showed.
+                        _ => {
+                            if let Some(w) = was.filter(|w| *w < self.win.editor.tabs.len()) {
+                                self.win.editor.active = w;
+                            }
+                        }
+                    }
+                }
+                StripAct::DoubleClick(_) => {}
+            }
         }
-        if let Some(i) = shut {
-            close = Some((i, CloseWhich::This));
+        match picked {
+            Some((i, ListPick::Switch)) => {
+                self.win.editor.active = i;
+                self.win.editor_tab_reveal = true;
+                ui.memory_mut(|m| m.close_popup());
+            }
+            Some((i, ListPick::Close(w))) => {
+                if w == CloseWhich::Kind {
+                    ui.memory_mut(|m| m.close_popup());
+                }
+                close = Some((i, w));
+            }
+            None => {}
         }
-        if let Some(i) = shut_kind {
+        if let Some(i) = kind_close {
             close = Some((i, CloseWhich::Kind));
         }
-        let reveal = std::mem::take(&mut self.win.editor_tab_reveal);
-        ui.add_space(6.0);
-        // A thin scrollbar of its own below the tabs: egui's default floats
-        // over the content and hid the tab names. The plain (vertical) wheel
-        // scrolls the strip sideways; egui only does that when asked to.
-        ui.style_mut().always_scroll_the_only_direction = true;
-        let scroll = &mut ui.style_mut().spacing.scroll;
-        scroll.floating = false;
-        scroll.bar_width = 4.0;
-        scroll.bar_inner_margin = 2.0;
-        scroll.bar_outer_margin = 0.0;
-        ScrollArea::horizontal().id_salt("editor-tabs").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let n = self.win.editor.tabs.len();
-                let kinds: Vec<TabKind> = self.win.editor.tabs.iter().map(|t| TabKind::of(t, &self.model.docs[t.doc], &memo_dir)).collect();
-                for (i, t) in self.win.editor.tabs.iter().enumerate() {
-                    let f = &self.model.docs[t.doc];
-                    let kind = kinds[i];
-                    let memo = kind == TabKind::Memo;
-                    let sel = i == self.win.editor.active;
-                    // Memos save themselves, so no unsaved dot for them.
-                    let name = weft_core::shown(&tab_name(t, f, &memo_dir)).into_owned();
-                    let label = RichText::new(if f.dirty && !memo { format!("● {name}") } else { name }).size(12.5).color(if f.outdated.is_some() { theme::warn() } else if sel { theme::text() } else { theme::text_dim() });
-                    let label = if memo { label.italics() } else { label };
-                    // Its kind at a glance: a file, a memo, a diff.
-                    let (ir, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                    icons::paint(ui.painter(), ir, kind.icon(), if sel { theme::text_dim() } else { theme::text_faint() });
-                    let r = ui.selectable_label(sel, label).on_hover_text(tab_tip(t, f));
-                    if sel && reveal {
-                        r.scroll_to_me(None);
-                    }
-                    if r.clicked() {
-                        self.win.editor.active = i;
-                    }
-                    if r.middle_clicked() {
-                        close = Some((i, CloseWhich::This));
-                    }
-                    r.context_menu(|ui| {
-                        // A file's tab (not a diff's, a memo's or an image's).
-                        if kind == TabKind::File && f.bytes.is_none() {
-                            if ui.button("Blame").on_hover_text("each line with the commit that last changed it").clicked() {
-                                blame = Some((f.host.clone(), f.path.clone()));
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                        }
-                        if let Some(w) = close_menu(ui, i, n) {
-                            close = Some((i, w));
-                        }
-                        // (The only one of its kind: Close is that.)
-                        if ui.add_enabled(kinds.iter().filter(|k| **k == kind).count() > 1, egui::Button::new(kind.close_label())).clicked() {
-                            close = Some((i, CloseWhich::Kind));
-                            ui.close_menu();
-                        }
-                    });
-                    if icons::button(ui, Icon::Cross, "close (middle-click also works; right-click the tab for more)").clicked() {
-                        close = Some((i, CloseWhich::This));
-                    }
-                }
-            });
-        });
-        });
+        if let Some(p) = memo_pick {
+            ui.memory_mut(|m| m.close_popup());
+            self.apply_memo_pick(p);
+        }
         if let Some((host, path)) = blame {
             self.open_blame(&host, &path);
         }
@@ -856,6 +873,11 @@ impl App {
         // A diff's tab: the review view (crate::diffview), not a file.
         if self.win.editor.tabs[idx].diff.is_some() {
             self.ui_diff(ui, idx);
+            return;
+        }
+        // A tool's: the tool (tools.rs).
+        if let Some(t) = self.win.editor.tabs[idx].tool {
+            self.ui_tool_tab(ui, t);
             return;
         }
         // Toolbar.

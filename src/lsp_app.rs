@@ -1391,7 +1391,7 @@ impl App {
         self.win.side.grep_job = self.next_grep_job();
         self.win.side.grep_on = None;
         self.win.side.grep_busy = false;
-        self.win.state.sidebar = true;
+        self.show_region(crate::app::Region::Side);
         self.win.side.tab = SideTab::Search;
         self.set_root(&l.host, &l.root);
         self.win.side.grep = Some(json!({"root": l.root.replace('\\', "/"), "hits": hits, "note": l.note}));
@@ -1529,7 +1529,7 @@ impl App {
 
     /// The side panel shown, on its Outline.
     pub fn show_outline(&mut self) {
-        self.win.state.sidebar = true;
+        self.show_region(crate::app::Region::Side);
         self.win.side.tab = SideTab::Outline;
     }
 

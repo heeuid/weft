@@ -38,6 +38,7 @@ mod scenes;
 mod serial_ui;
 mod settings_ui;
 mod store;
+mod tools;
 mod instances;
 #[cfg(test)]
 mod shot;

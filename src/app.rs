@@ -323,6 +323,15 @@ impl Layout {
         }
     }
 
+    /// A panel's share of the window along one of its edges.
+    fn edge_share(region: Region) -> f32 {
+        match region {
+            Region::Side => 0.2,
+            Region::Editor => 0.42,
+            Region::Terms => 0.6,
+        }
+    }
+
     /// Move panel `p` to `side` of panel `target`, or of the whole window (None).
     pub fn moved(self, p: PanelId, target: Option<PanelId>, side: Dock) -> Layout {
         if target == Some(p) || !self.contains(p) {
@@ -332,14 +341,20 @@ impl Layout {
         let Some(mut rest) = self.clone().remove(p) else { return self };
         match target {
             Some(t) if rest.insert_beside(t, p, side, 0.5, id) => rest,
-            _ => {
-                let share = match p.region {
-                    Region::Side => 0.2,
-                    Region::Editor => 0.42,
-                    Region::Terms => 0.6,
-                };
-                Layout::wrap(rest, p, side, share, id)
+            _ => Layout::wrap(rest, p, side, Layout::edge_share(p.region), id),
+        }
+    }
+
+    /// A new panel `new` beside `target` (half of its space), or along the
+    /// window's `side` (None).
+    pub fn added(self, new: PanelId, target: Option<PanelId>, side: Dock) -> Layout {
+        match target {
+            Some(t) => self.split(t, new, side),
+            None if !self.contains(new) => {
+                let id = self.max_id() + 1;
+                Layout::wrap(self, new, side, Layout::edge_share(new.region), id)
             }
+            None => self,
         }
     }
 
@@ -760,6 +775,10 @@ pub struct WindowState {
     /// what the side panel showed before there could be several).
     #[serde(default)]
     pub side_tabs: std::collections::BTreeMap<u32, SideTab>,
+    /// The panels minimized into the status bar (the terminal too), in the
+    /// order they were (their place in `layout` kept).
+    #[serde(default)]
+    pub minimized: Vec<PanelId>,
     /// What was open besides the terminals when weft closed, to open again.
     #[serde(default)]
     pub open: SavedOpen,
@@ -1833,6 +1852,8 @@ pub struct EditorTab {
     pub pdf: crate::media::PdfState,
     /// A diff's tab (crate::diffview), not a file.
     pub diff: Option<Box<crate::diffview::DiffDoc>>,
+    /// A tool panel's tab (Help, Settings…: tools.rs), not a file.
+    pub tool: Option<crate::tools::Tool>,
 }
 
 impl EditorTab {
@@ -1849,6 +1870,7 @@ impl EditorTab {
             image: Default::default(),
             pdf: Default::default(),
             diff: None,
+            tool: None,
         }
     }
 }
@@ -2303,6 +2325,8 @@ pub enum Action {
     SerialHere(String),
     /// The serial log viewer, on this serial tab's log.
     SerialLog(String),
+    /// A command run (as from the palette).
+    Command(crate::ui_panels::Cmd),
 }
 
 /// weft: what it has one of (`model`) and its windows (`win`, the one
@@ -3175,6 +3199,7 @@ impl App {
         let id = self.spawn_pane(host, cwd);
         self.win.tabs.push(Tab { root: Node::Leaf(id), active: id, zoomed: false, name: None });
         self.win.active_tab = self.win.tabs.len() - 1;
+        self.show_region(Region::Terms);
         self.win.focus_term = true;
         self.on_active_changed();
     }
@@ -3190,6 +3215,7 @@ impl App {
         tab.root.split_leaf(cur, id, vertical);
         tab.active = id;
         tab.zoomed = false;
+        self.show_region(Region::Terms);
         self.win.focus_term = true;
     }
 
@@ -3203,6 +3229,7 @@ impl App {
             return;
         }
         tab.zoomed = !tab.zoomed;
+        self.show_region(Region::Terms);
         self.win.focus_term = true;
     }
 
@@ -3463,7 +3490,7 @@ impl App {
     }
 
     pub fn open_file(&mut self, host: &str, path: &str, line: usize) {
-        self.win.editor.visible = true;
+        self.show_region(Region::Editor);
         // (On a Windows drive a file is the same whatever its case or
         // slashes; not on a share as \\wsl$, Linux's.)
         let drive = self.host_windows(host) && path.as_bytes().get(1) == Some(&b':');
@@ -3495,7 +3522,7 @@ impl App {
         d.text = text;
         d.scratch = true;
         self.push_doc_tab(d);
-        self.win.editor.visible = true;
+        self.show_region(Region::Editor);
     }
 
     /// Document `d` added to the app's, shown in a new tab of this window
@@ -3623,7 +3650,7 @@ impl App {
         }
         self.forget_memo_listing();
         self.push_doc_tab(Document::new("local", &path)).rich = true;
-        self.win.editor.visible = true;
+        self.show_region(Region::Editor);
         self.win.focus_term = false;
         let id = self.editor_id(self.win.editor.active);
         self.model.ctx.memory_mut(|m| m.request_focus(id));
@@ -3820,6 +3847,8 @@ impl App {
         if cmd.trim().is_empty() {
             return;
         }
+        // (Seen where it runs: a minimized terminal comes back.)
+        self.show_region(Region::Terms);
         let Some(p) = self.model.panes.get_mut(&id) else { return };
         // (A run's command still to go after its Esc: busy too, or the
         // second run took its place and the first was lost.)
@@ -3862,6 +3891,10 @@ impl App {
     }
 
     pub fn paste_into(&mut self, id: usize, text: &str) {
+        if !self.model.panes.contains_key(&id) {
+            return;
+        }
+        self.show_region(Region::Terms);
         let Some(p) = self.model.panes.get_mut(&id) else { return };
         let text = text.replace("\r\n", "\n").replace('\n', "\r");
         // Not bracketed on a serial console: the device may have rebooted
@@ -4612,7 +4645,7 @@ impl App {
                 if !ok || is_dir {
                     if is_dir {
                         self.close_doc(id);
-                        self.win.state.sidebar = true;
+                        self.show_region(Region::Side);
                         self.win.side.tab = SideTab::Files;
                         self.set_root(host, &path);
                     } else {
@@ -4838,6 +4871,10 @@ impl App {
         for a in actions {
             match a {
                 Action::Send(id, b) => {
+                    // (What is put at a prompt is seen there.)
+                    if self.model.panes.contains_key(&id) {
+                        self.show_region(Region::Terms);
+                    }
                     if let Some(p) = self.model.panes.get_mut(&id) {
                         p.send(&b);
                     }
@@ -4862,7 +4899,7 @@ impl App {
                 Action::OpenScratch(t, s) => self.open_scratch(&t, s),
                 Action::ListDir(h, p) => self.list_dir(&h, &p),
                 Action::SetRoot(h, p) => {
-                    self.win.state.sidebar = true;
+                    self.show_region(Region::Side);
                     self.win.side.tab = SideTab::Files;
                     self.set_root(&h, &p);
                 }
@@ -4897,6 +4934,7 @@ impl App {
                 Action::ToggleZoom => self.toggle_zoom(),
                 Action::SerialHere(host) => self.open_serial_dialog_on(Some(&host)),
                 Action::SerialLog(host) => self.open_serial_log(Some(&host)),
+                Action::Command(c) => self.run_cmd(c),
                 Action::ClosePane(id) => self.ask_close_panes(vec![id]),
                 Action::Restart(id) => {
                     if let Some(mut p) = self.model.panes.remove(&id) {

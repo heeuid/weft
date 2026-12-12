@@ -5,6 +5,73 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## 0.22.0
+
+Added
+- **A side panel or an editor minimizes on its own.** Its header has
+  split, – and ✕: – takes that one panel out of the way (the others take
+  its room, even with several of its kind) and leaves a button with its
+  name in the status bar ("Editor · main.rs"); a click brings it back
+  where it was. Two or more are "2 minimized ▴", a list where a row
+  brings one back, its ✕ closes it, and Restore all. Minimized panels
+  are kept with the window. Opening a file, a Git or History view, or
+  the panel's key brings back a kind all minimized. The panel's grip menu
+  has Minimize too.
+- **The terminal minimizes too**, by the – on its tab bar, its grip
+  menu, the terminal button among the window's buttons, or the "Toggle
+  terminal" command (no key by default; one can be set). Never the last
+  panel on screen. While it is minimized the status bar says its active
+  session ("Terminal · local ~/src"): ▴ beside it lists the sessions to
+  pick another (the terminal stays minimized), a click on the name
+  brings it back. What is typed goes to a panel on screen; a new tab, a
+  split, a tab moved here from another window, a command run from
+  Commands or History, a path put at the prompt from Files, a terminal
+  command (Find, Composer, Paste…) or focus mode bring the terminal back.
+- **An editor tab or a side panel view dragged off its strip opens a
+  new panel** (as VS Code's editor groups): let go over a panel, the
+  half of it nearest the pointer lights up and a new editor (or side
+  panel) opens there showing that tab; near a window edge, along that
+  edge. Its own panel is split from near its edges only: let go in its
+  middle, or out of the window, nothing is done. The panel it came from
+  goes back to the tab it showed before. Dragged along the strip, an
+  editor tab still moves.
+- **Help, Settings, Keyboard shortcuts and the serial log open in the
+  editor, as a tab** (as VS Code opens its settings). The editor button
+  in their title bar moves them there: the popup goes, the same contents
+  are in the tab, Esc leaves them, and their command (F1…) shows that
+  tab. The button on the tab makes a popup again, still open; the tab's ✕
+  closes them.
+- **Close tab: Ctrl+F4 (⌘W on a Mac).** It closes the tab of the panel
+  the keyboard is in: a terminal tab or an editor tab (asked about
+  first, as ever, if something would be lost).
+
+Changed
+- **A terminal pane alone has a title bar too**, as split ones do: its
+  host, folder and what runs there, above the pane (without the zoom and
+  close buttons, which come with a split).
+- **Tab keys go to the panel the keyboard is in.** Ctrl+Tab,
+  Ctrl+Shift+Tab, Alt+1…9 and the tab list move between an editor's
+  tabs or the side panel's views when one of them has the keyboard
+  (else the panel last clicked in), the terminal's tabs otherwise.
+- **The terminal, the editor and the side panel have one kind of tab
+  row and tab list.** Tabs shrink, then scroll a tab at a time with the
+  arrows or the wheel; dragged, they move; each tab's menu has the same
+  close items. "N tabs ▾" lists them all with a search and the arrow
+  keys, by kind in the editor (Files, Git, Tools, then every memo). The
+  editor's "Tabs N" menu and the side panel's » are this list now; the
+  side panel's views always show the one open and fit as many as there
+  is room for.
+- **The window's buttons are at the start of the status bar.** ☰ (every
+  command), the side panel and editor toggles, the palette, ?, Aa and
+  the theme were in the terminal's tab bar, which can be anywhere (and
+  is gone in focus mode); their menus open above them. The terminal's tab
+  bar keeps its split buttons.
+- **Floating windows are called popups.** The status bar's list is
+  "N popups ▴" and the palette's commands "Minimize the open popups" /
+  "Bring back the minimized popups" ("window" is weft's OS windows
+  only). Minimized popups join the minimized side panels and editors in
+  "N minimized ▴".
+
 ## 0.21.0
 
 Added

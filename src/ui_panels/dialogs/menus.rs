@@ -121,12 +121,15 @@ impl App {
         let Some(button) = self.win.theme_menu else { return };
         let width = 260.0;
         let screen = ctx.screen_rect();
-        let pos = pos2((button.right() - width).clamp(8.0, screen.right() - width - 8.0), button.bottom() + 4.0);
+        // (Below its button, or above it from the status bar.)
+        let up = button.top() > screen.center().y;
+        let x = (button.left()).clamp(8.0, screen.right() - width - 8.0);
+        let (pos, pivot) = if up { (pos2(x, button.top() - 4.0), egui::Align2::LEFT_BOTTOM) } else { (pos2((button.right() - width).clamp(8.0, screen.right() - width - 8.0), button.bottom() + 4.0), egui::Align2::LEFT_TOP) };
         let mut pick = None;
         let mut system = false;
         let mut keep = true;
         let current = self.model.settings.theme.clone();
-        let area = egui::Area::new(self.win.id("theme-menu")).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
+        let area = egui::Area::new(self.win.id("theme-menu")).fixed_pos(pos).pivot(pivot).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).fill(theme::bg_raised()).corner_radius(CornerRadius::same(8)).inner_margin(6.0).show(ui, |ui| {
                 ui.set_width(width - 12.0);
                 if take_key(ui, Key::Escape, |_| true) {
