@@ -1535,7 +1535,7 @@ impl App {
 
     /// The editor's tab shown (and focused) in this window.
     fn shown_tab(&self) -> Option<usize> {
-        let shown = self.win.editor.visible.then(|| self.win.editor_shows.get(&self.win.editor_focus).cloned()).flatten()?;
+        let shown = self.win.editor.visible.then(|| self.editor_file_of(self.win.editor_focus)).flatten()?;
         self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).position(|f| f.host == shown.0 && f.path == shown.1)
     }
 

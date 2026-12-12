@@ -104,14 +104,9 @@ impl App {
 
     /// Side panel `n`: the shared side state, showing its own tab.
     pub(in crate::ui_panels) fn side_panel(&mut self, ui: &mut Ui, n: u32) {
-        self.win.side.tab = self.win.state.side_tabs.get(&n).copied().unwrap_or(self.win.side.tab);
-        if let Some(v) = self.win.side_views.get(&n).cloned() {
-            self.set_side_view(v);
-        }
+        self.hold_side(n);
         self.ui_sidebar(ui);
-        self.win.state.side_tabs.insert(n, self.win.side.tab);
-        let view = self.side_view();
-        self.win.side_views.insert(n, view);
+        self.keep_side();
     }
 
     pub(in crate::ui_panels) fn side_view(&self) -> SideView {

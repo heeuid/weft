@@ -358,6 +358,104 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
     }
 }
 
+/// Whether what `c` does is seen in the terminal (in the active pane, or
+/// among the panes): run with the terminal minimized, it is brought back
+/// first, not done out of sight. Every command says which it is (no `_`
+/// arm: a new one does not compile until it is put in one of the two).
+pub(in crate::ui_panels) fn seen_in_terminal(c: Cmd) -> bool {
+    match c {
+        Cmd::NewTab
+        | Cmd::RenameTab
+        | Cmd::SplitRight
+        | Cmd::SplitDown
+        | Cmd::ClosePane
+        | Cmd::Zoom
+        | Cmd::FocusMode
+        | Cmd::FocusLeft
+        | Cmd::FocusRight
+        | Cmd::FocusUp
+        | Cmd::FocusDown
+        | Cmd::Resize(..)
+        | Cmd::Find
+        | Cmd::Composer
+        | Cmd::CopyMode
+        | Cmd::Paste
+        | Cmd::PrevBlock
+        | Cmd::NextBlock
+        | Cmd::FoldAll
+        | Cmd::UnfoldAll
+        | Cmd::ClearScrollback
+        | Cmd::Reconnect => true,
+        // The terminal's own toggle; the tab keys (the panel's with the
+        // keyboard: another one while the terminal is minimized); what
+        // opens a dialog or a window, or changes a setting.
+        Cmd::TerminalPanel
+        | Cmd::NextTab
+        | Cmd::PrevTab
+        | Cmd::GoTab(_)
+        | Cmd::TabList
+        | Cmd::CloseTab
+        | Cmd::NewWindow
+        | Cmd::TabToNewWindow
+        | Cmd::Connect
+        | Cmd::Serial
+        | Cmd::SerialLog
+        | Cmd::X11
+        | Cmd::MinimizeWindows
+        | Cmd::RestoreWindows
+        | Cmd::Copy
+        | Cmd::CursorStyle
+        | Cmd::LocalShell(_)
+        | Cmd::Sidebar
+        | Cmd::Editor
+        | Cmd::PanelSplit(..)
+        | Cmd::Hidden
+        | Cmd::History
+        | Cmd::NewMemo
+        | Cmd::Memos
+        | Cmd::OpenMemo
+        | Cmd::Definition
+        | Cmd::References
+        | Cmd::Outline
+        | Cmd::NextProblem
+        | Cmd::PrevProblem
+        | Cmd::GoBack
+        | Cmd::GoForward
+        | Cmd::GitView
+        | Cmd::NextChange
+        | Cmd::PrevChange
+        | Cmd::GitCommit
+        | Cmd::FontUp
+        | Cmd::FontDown
+        | Cmd::FontReset
+        | Cmd::UiUp
+        | Cmd::UiDown
+        | Cmd::UiReset
+        | Cmd::ThemePicker
+        | Cmd::ThemeSystem
+        | Cmd::Theme(_)
+        | Cmd::Fonts
+        | Cmd::MarkdownBreaks
+        | Cmd::Records
+        | Cmd::Settings
+        | Cmd::SettingsWindow
+        | Cmd::RemotePython
+        | Cmd::Shells
+        | Cmd::Graphics
+        | Cmd::AgentLog
+        | Cmd::Keys
+        | Cmd::Restart
+        | Cmd::ConfirmUnsaved
+        | Cmd::ConfirmRunning
+        | Cmd::Help
+        | Cmd::Features
+        | Cmd::Palette
+        | Cmd::About
+        | Cmd::DisplayTest
+        | Cmd::Trace => false,
+    }
+}
+
 impl App {
     /// Run a command by its settings id ("new_tab", "palette"…), for tests.
     #[cfg(test)]
@@ -408,9 +506,10 @@ impl App {
         if let Some(t) = Tool::of(c) {
             self.reveal_tool_tab(t);
         }
-        // One done in the active pane: a minimized terminal comes back to
-        // show it (a find bar, a composer, a paste, a name being typed).
-        if matches!(c, Cmd::RenameTab | Cmd::ClosePane | Cmd::Find | Cmd::Composer | Cmd::PrevBlock | Cmd::NextBlock | Cmd::ClearScrollback | Cmd::Paste | Cmd::CopyMode | Cmd::Resize(..)) {
+        // One seen in the terminal: a minimized terminal comes back to show
+        // it (a find bar, a composer, a paste, a name being typed, the pane
+        // the keyboard moved to).
+        if seen_in_terminal(c) {
             self.show_region(Region::Terms);
         }
         match c {

@@ -250,9 +250,9 @@ impl App {
         match p.region {
             Region::Editor => {
                 let memo_dir = format!("{}/", self.memo_dir());
-                let shown = self.win.editor_shows.get(&p.n).and_then(|(h, path)| self.win.editor.tabs.iter().find(|t| {
+                let shown = self.editor_file_of(p.n).and_then(|(h, path)| self.win.editor.tabs.iter().find(|t| {
                     let f = &self.model.docs[t.doc];
-                    &f.host == h && &f.path == path
+                    f.host == h && f.path == path
                 }));
                 match shown {
                     Some(t) => format!("Editor \u{00b7} {}", super::editor_ui::tab_name(t, &self.model.docs[t.doc], &memo_dir)),
@@ -260,8 +260,7 @@ impl App {
                 }
             }
             Region::Side => {
-                let tab = if p.n == self.win.side_focus { Some(self.win.side.tab) } else { self.win.state.side_tabs.get(&p.n).copied() };
-                match tab.and_then(|t| SIDE_TABS.iter().find(|s| s.0 == t)) {
+                match self.side_tab_of(p.n).and_then(|t| SIDE_TABS.iter().find(|s| s.0 == t)) {
                     Some(s) => format!("Side panel \u{00b7} {}", s.1),
                     None => "Side panel".into(),
                 }
@@ -289,20 +288,20 @@ impl App {
         self.win.state.layout = layout.split(panel, new, side);
         match panel.region {
             Region::Side => {
-                let tab = self.win.state.side_tabs.get(&panel.n).copied().unwrap_or(self.win.side.tab);
+                let tab = self.side_tab_of(panel.n).unwrap_or(self.win.side.tab);
                 let other = if tab == SideTab::Files { SideTab::Search } else { SideTab::Files };
-                self.win.state.side_tabs.insert(new.n, other);
+                self.set_side_tab(new.n, other);
                 // The new one starts where this one is, but stays put when the
                 // terminal moves (pick another host in its header: two hosts
                 // side by side, drag files across to copy them).
-                let mut view = self.win.side_views.get(&panel.n).cloned().unwrap_or_else(|| self.side_view());
+                let mut view = self.side_view_of(panel.n).unwrap_or_else(|| self.side_view());
                 view.follow = false;
-                self.win.side_views.insert(new.n, view);
+                self.set_side_view_of(new.n, view);
                 self.win.state.sidebar = true;
             }
             Region::Editor => {
-                if let Some(shown) = self.win.editor_shows.get(&panel.n).cloned() {
-                    self.win.editor_shows.insert(new.n, shown);
+                if let Some(shown) = self.editor_file_of(panel.n) {
+                    self.set_editor_file(new.n, shown);
                 }
                 self.win.editor.visible = true;
             }
@@ -324,6 +323,9 @@ impl App {
         match panel.region {
             Region::Side => {
                 self.win.state.side_tabs.remove(&panel.n);
+                // (Its folder too: it was still offered to copy into as
+                // "what side panel N shows", and saved.)
+                self.win.side_views.remove(&panel.n);
             }
             Region::Editor => {
                 self.win.editor_shows.remove(&panel.n);
@@ -331,11 +333,28 @@ impl App {
             Region::Terms => {}
         }
         self.win.panel_bars.remove(&panel);
+        // Commands go to the first one left, and the shared state is not
+        // left the closed one's (put away later, it came back as a panel's
+        // that is gone, or as the first one's).
         let first = self.panels_of(panel.region).first().map(|p| p.n).unwrap_or(0);
         match panel.region {
-            Region::Side if self.win.side_focus == panel.n => self.win.side_focus = first,
-            Region::Editor if self.win.editor_focus == panel.n => self.win.editor_focus = first,
-            _ => {}
+            Region::Side => {
+                if self.win.side_focus == panel.n {
+                    self.win.side_focus = first;
+                }
+                if self.win.side_held == panel.n {
+                    self.hold_side(first);
+                }
+            }
+            Region::Editor => {
+                if self.win.editor_focus == panel.n {
+                    self.win.editor_focus = first;
+                }
+                if self.win.editor_held == panel.n {
+                    self.hold_editor(first);
+                }
+            }
+            Region::Terms => {}
         }
         self.save_settings();
     }
@@ -379,34 +398,10 @@ impl App {
         ctx.memory(|m| m.focused()).and_then(|f| ctx.read_response(f)).is_some_and(|r| r.layer_id.order != egui::Order::Background)
     }
 
-    /// Make side panel or editor `p` the one commands go to: its own tab
-    /// and view brought in (between frames the shared state is the
-    /// focused one's).
-    pub(in crate::ui_panels) fn focus_panel(&mut self, p: PanelId) {
-        match p.region {
-            Region::Side if p.n != self.win.side_focus => {
-                self.win.side_focus = p.n;
-                if let Some(&tab) = self.win.state.side_tabs.get(&p.n) {
-                    self.win.side.tab = tab;
-                }
-                if let Some(v) = self.win.side_views.get(&p.n).cloned() {
-                    self.set_side_view(v);
-                }
-            }
-            Region::Editor if p.n != self.win.editor_focus => {
-                self.win.editor_focus = p.n;
-                let shows = self.win.editor_shows.get(&p.n).and_then(|(h, path)| self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).position(|f| &f.host == h && &f.path == path));
-                if let Some(i) = shows {
-                    self.win.editor.active = i;
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// What changed since the last frame for "the" side panel or editor (a
     /// command picked a tab, a file was opened) belongs to the focused one;
-    /// a focus on a panel that is gone moves to the first.
+    /// a focus on a panel that is gone moves to the first (with that one's
+    /// own tab, not the one the gone panel showed).
     pub(in crate::ui_panels) fn panels_follow_focus(&mut self) {
         let sides = self.panels_of(Region::Side);
         if !sides.iter().any(|p| p.n == self.win.side_focus) {
@@ -416,31 +411,28 @@ impl App {
         if !editors.iter().any(|p| p.n == self.win.editor_focus) {
             self.win.editor_focus = editors.first().map_or(0, |p| p.n);
         }
-        self.win.state.side_tabs.insert(self.win.side_focus, self.win.side.tab);
-        let view = self.side_view();
-        self.win.side_views.insert(self.win.side_focus, view);
-        if let Some(f) = self.tab_doc(self.win.editor.active) {
-            self.win.editor_shows.insert(self.win.editor_focus, (f.host.clone(), f.path.clone()));
+        if self.win.side_held != self.win.side_focus {
+            self.hold_side(self.win.side_focus);
         }
+        if self.win.editor_held != self.win.editor_focus {
+            self.hold_editor(self.win.editor_focus);
+        }
+        self.keep_side();
+        self.keep_editor();
     }
 
     /// Editor `n`: the open files (shared), showing its own one. The find
     /// bar and a selection waiting to be made belong to the focused editor.
     pub(in crate::ui_panels) fn editor_panel(&mut self, ui: &mut Ui, n: u32) {
         let focused = n == self.win.editor_focus;
-        let shows = self.win.editor_shows.get(&n).and_then(|(h, p)| self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).position(|f| &f.host == h && &f.path == p));
-        if let Some(i) = shows {
-            self.win.editor.active = i;
-        }
+        self.hold_editor(n);
         let held = (!focused).then(|| (self.win.editor.find.take(), self.win.editor.select.take()));
         self.ui_editor(ui);
         if let Some((find, select)) = held {
             self.win.editor.find = find;
             self.win.editor.select = select;
         }
-        if let Some(f) = self.tab_doc(self.win.editor.active) {
-            self.win.editor_shows.insert(n, (f.host.clone(), f.path.clone()));
-        }
+        self.keep_editor();
     }
 
     /// The panels where the layout tree puts them, with draggable dividers.
@@ -496,11 +488,7 @@ impl App {
             // to (not one in a popup above it).
             if pressed.is_some_and(|p| r.contains(p) && ui.ctx().layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background)) {
                 self.win.last_panel = panel;
-                match panel.region {
-                    Region::Side => self.win.side_focus = panel.n,
-                    Region::Editor => self.win.editor_focus = panel.n,
-                    Region::Terms => {}
-                }
+                self.focus_panel(panel);
             }
             ui.scope_builder(egui::UiBuilder::new().max_rect(r).id_salt(("panel", panel.region, panel.n)), |ui| {
                 ui.set_clip_rect(r.intersect(ui.clip_rect()));
@@ -554,17 +542,9 @@ impl App {
             });
         }
         // Back to the focused side panel's tab and editor's file, for commands.
-        if let Some(&tab) = self.win.state.side_tabs.get(&self.win.side_focus) {
-            self.win.side.tab = tab;
-        }
-        if let Some(v) = self.win.side_views.get(&self.win.side_focus).cloned() {
-            self.set_side_view(v);
-        }
-        let focused_file = self.win.editor_shows.get(&self.win.editor_focus).and_then(|(h, p)| self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).position(|f| &f.host == h && &f.path == p));
-        if let Some(i) = focused_file {
-            self.win.editor.active = i;
-        }
         self.win.drawing = PanelId::TERMS;
+        self.hold_side(self.win.side_focus);
+        self.hold_editor(self.win.editor_focus);
         // Where a vertical border meets a horizontal one (three panels
         // around a point): one grip moves both, laid over the borders.
         let junctions = crate::app::panel_junctions(&dividers);
@@ -708,9 +688,7 @@ impl App {
     /// a new panel of its kind there showing it (VS Code's editor groups).
     /// The panel it came from goes back to the tab it showed before the
     /// drag (`was`, its strip's index), or to the next one if that was
-    /// this one; the new one is where the commands go. (Called
-    /// while `from` is drawn: the shared state is its own, and is left
-    /// so; the new one's is in its maps, brought in at the frame's end.)
+    /// this one; the new one is where the commands go.
     pub(in crate::ui_panels) fn tab_to_panel(&mut self, from: PanelId, tab: PanelTab, was: Option<usize>, target: Option<PanelId>, side: Dock) {
         let region = from.region;
         let new = PanelId { region, n: self.win.state.layout.free_n(region) };
@@ -726,30 +704,26 @@ impl App {
                     (f.host.clone(), f.path.clone())
                 }).collect();
                 let Some(i) = keys.iter().position(|k| *k == key) else { return };
-                match was.filter(|w| *w != i && *w < keys.len()) {
-                    Some(w) => self.win.editor.active = w,
-                    None => {
-                        if let Some(next) = (i + 1 < keys.len()).then_some(i + 1).or(i.checked_sub(1)) {
-                            self.win.editor.active = next;
-                        }
-                    }
+                let back = was.filter(|w| *w != i && *w < keys.len()).or((i + 1 < keys.len()).then_some(i + 1)).or(i.checked_sub(1));
+                if let Some(b) = back {
+                    self.set_editor_file(from.n, keys[b].clone());
                 }
-                self.win.editor_shows.insert(new.n, key);
-                self.win.editor_focus = new.n;
+                self.set_editor_file(new.n, key);
             }
             PanelTab::Side(t) => {
-                let mut view = self.side_view();
+                let mut view = self.side_view_of(from.n).unwrap_or_else(|| self.side_view());
                 view.follow = false;
                 let at = SIDE_TABS.iter().position(|s| s.0 == t).unwrap_or(0);
-                self.win.side.tab = match was.filter(|w| *w != at).and_then(|w| SIDE_TABS.get(w)) {
+                let back = match was.filter(|w| *w != at).and_then(|w| SIDE_TABS.get(w)) {
                     Some(s) => s.0,
                     None => SIDE_TABS[(at + 1) % SIDE_TABS.len()].0,
                 };
-                self.win.state.side_tabs.insert(new.n, t);
-                self.win.side_views.insert(new.n, view);
-                self.win.side_focus = new.n;
+                self.set_side_tab(from.n, back);
+                self.set_side_tab(new.n, t);
+                self.set_side_view_of(new.n, view);
             }
         }
+        self.focus_panel(new);
         self.win.last_panel = new;
         self.save_settings();
     }
@@ -804,9 +778,7 @@ mod tests {
         frame(&mut app);
         // The second one clicked last: it becomes the focus, with its own view
         // (as a click in it does while the panels are drawn).
-        app.win.side_focus = 1;
-        let v = app.win.side_views[&1].clone();
-        app.set_side_view(v);
+        app.focus_panel(PanelId { region: Region::Side, n: 1 });
         frame(&mut app);
         app.follow_terminal("local", "C:/moved");
         frame(&mut app);

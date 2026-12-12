@@ -364,8 +364,8 @@ impl App {
             return Some((h.clone(), d.clone()));
         }
         for (p, r) in &self.win.panel_rects {
-            if p.region == Region::Side && r.contains(pos) && self.win.state.side_tabs.get(&p.n).copied().unwrap_or(SideTab::Files) == SideTab::Files {
-                if let Some((h, d)) = self.win.side_views.get(&p.n).and_then(|v| v.root.clone()) {
+            if p.region == Region::Side && r.contains(pos) && self.side_tab_of(p.n).unwrap_or(SideTab::Files) == SideTab::Files {
+                if let Some((h, d)) = self.side_view_of(p.n).and_then(|v| v.root) {
                     return Some((h, d));
                 }
             }

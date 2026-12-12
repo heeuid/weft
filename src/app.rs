@@ -2613,6 +2613,12 @@ impl App {
         for (n, v) in saved.side_views {
             self.win.side_views.insert(n, SideView { root: v.root, follow: v.follow, ..Default::default() });
         }
+        // The focused panels' own state is the shared one from the start
+        // (left a new window's, it was put away over what was saved: the
+        // first side panel back on Files, the first editor on the file
+        // another one showed).
+        self.hold_side(self.win.side_focus);
+        self.hold_editor(self.win.editor_focus);
     }
 
     fn restore_node(&mut self, n: &SavedNode) -> Node {
@@ -3498,12 +3504,12 @@ impl App {
         // Open already (in any window): this window shows the same document.
         if let Some(id) = self.model.docs.find(host, same) {
             match self.win.editor.tabs.iter().position(|t| t.doc == id) {
-                Some(i) => self.win.editor.active = i,
+                Some(i) => self.front_tab(i),
                 None => {
                     let mut t = EditorTab::new(id);
                     t.rich = crate::md::is_markdown(path);
                     self.win.editor.tabs.push(t);
-                    self.win.editor.active = self.win.editor.tabs.len() - 1;
+                    self.front_tab(self.win.editor.tabs.len() - 1);
                 }
             }
             self.win.editor.tabs[self.win.editor.active].goto = Some(line.max(1));
@@ -3530,7 +3536,7 @@ impl App {
     pub fn push_doc_tab(&mut self, d: Document) -> &mut EditorTab {
         let id = self.model.docs.add(d);
         self.win.editor.tabs.push(EditorTab::new(id));
-        self.win.editor.active = self.win.editor.tabs.len() - 1;
+        self.front_tab(self.win.editor.tabs.len() - 1);
         self.win.editor.tabs.last_mut().unwrap()
     }
 

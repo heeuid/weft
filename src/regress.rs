@@ -920,11 +920,28 @@ fn a_path_typed_in_files_is_gone_to() {
     assert!(h.wait_for(20.0, |h| h.shows("sub/") && h.shows("seen.txt")), "./s: both");
     h.click_text("sub/");
     assert_eq!(h.app.win.side.filter, "./sub/", "a folder: gone on into in the filter");
-    assert!(h.wait_for(20.0, |h| h.shows("inner.txt")), "what is in it");
+    // (Its tab closed first: the name is then the list's row only, waited
+    // for with the folder read to its end. It was the tab's that was seen,
+    // and the row clicked while the list under it was still being read:
+    // now and then, with the machine busy, nothing opened.)
     h.app.win.editor.tabs.clear();
     h.frames(2);
+    assert!(h.wait_for(20.0, |h| h.shows("inner.txt") && h.app.model.pending.is_empty()), "what is in it");
+    h.frames(2);
     h.click_text("inner.txt");
-    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path.ends_with("inner.txt"))), "a file: opened");
+    assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path.ends_with("inner.txt"))), "a file: opened; shown: {:?}", h.texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+    assert!(h.app.win.side.filter.is_empty());
+    // Another, with that one open: the editor goes to it (it got a tab,
+    // and the editor stayed on the file it showed).
+    fresh(&mut h);
+    h.app.win.side.filter = "./se".into();
+    assert!(h.wait_for(20.0, |h| h.shows("seen.txt") && h.app.model.pending.is_empty()), "./se: the file beside");
+    h.frames(2);
+    h.click_text("seen.txt");
+    let front = |h: &Harness| h.app.editor_file_of(h.app.win.editor_focus).map(|(_, p)| p);
+    assert!(h.wait_for(20.0, |h| front(h).is_some_and(|p| p.ends_with("seen.txt"))), "the editor shows the file opened: {:?}", front(&h));
+    h.frames(3);
+    assert!(front(&h).is_some_and(|p| p.ends_with("seen.txt")), "and stays on it: {:?}", front(&h));
     assert!(h.app.win.side.filter.is_empty());
     // A folder named with ( ) + (no pattern in text or fuzzy): its files
     // listed too (none were).
@@ -9163,6 +9180,20 @@ fn the_terminal_minimizes_into_the_status_bar() {
         assert!(rect(h, PanelId::TERMS).is_some(), "{what} brought it back");
     };
     back(&mut h, "find", &|h| h.command("find"));
+    h.key(Key::Escape, Modifiers::NONE);
+    // (Every command seen in the terminal does: folding its blocks too,
+    // done out of sight before.)
+    back(&mut h, "fold all", &|h| h.command("fold_all"));
+    // One that is not the terminal's leaves it minimized.
+    h.command("terminal_panel");
+    h.frames(1);
+    h.command("cursor_style");
+    h.frames(2);
+    assert!(rect(&h, PanelId::TERMS).is_none(), "a setting's command: left minimized");
+    h.command("cursor_style");
+    h.command("cursor_style");
+    h.command("terminal_panel");
+    h.frames(1);
     let pane = h.app.active_pane_id().unwrap();
     back(&mut h, "a path sent", &|h| h.app.win.actions.push(crate::app::Action::Send(pane, b"x".to_vec())));
     // Minimized, a dialog closed does not leave the keyboard "the terminal's".
@@ -9170,6 +9201,84 @@ fn the_terminal_minimizes_into_the_status_bar() {
     h.app.win.focus_term = true;
     h.frames(1);
     assert!(!h.app.win.focus_term, "not the terminal's while it is minimized");
+}
+
+/// A panel's own tab is its own whoever's turn it is: one set for a panel
+/// that is not the focused one, or for the focused one, stays set over the
+/// frames; the focused panel closed, the one left keeps the tab it showed
+/// (it took the closed one's).
+#[test]
+fn a_panels_tab_is_its_own() {
+    use crate::app::{Dock, PanelId, Region, SideTab};
+    let (mut h, _dir) = tree_harness();
+    h.size.x = 2000.0;
+    open_text(&mut h, "a.txt", "this is a\n");
+    open_text(&mut h, "b.txt", "this is b\n");
+    let first = PanelId::first(Region::Side);
+    h.app.split_panel(first, Dock::Bottom);
+    h.frames(2);
+    let second = *h.app.panels_of(Region::Side).iter().find(|p| **p != first).unwrap();
+    assert_eq!(h.app.win.side_focus, first.n);
+    assert_eq!((h.app.side_tab_of(first.n), h.app.side_tab_of(second.n)), (Some(SideTab::Files), Some(SideTab::Search)));
+    // Set from outside for the one that is not focused, and for the focused.
+    h.app.set_side_tab(second.n, SideTab::History);
+    h.app.set_side_tab(first.n, SideTab::Git);
+    h.frames(3);
+    assert_eq!((h.app.side_tab_of(first.n), h.app.side_tab_of(second.n)), (Some(SideTab::Git), Some(SideTab::History)), "each its own, over the frames");
+    assert_eq!(h.app.win.side.tab, SideTab::Git, "the focused one's is what commands see");
+    // The other one focused: its own tab is what commands see, at once.
+    h.app.focus_panel(second);
+    assert_eq!(h.app.win.side.tab, SideTab::History);
+    h.frames(2);
+    assert_eq!((h.app.side_tab_of(first.n), h.app.side_tab_of(second.n)), (Some(SideTab::Git), Some(SideTab::History)));
+    // The focused one closed: the one left keeps its own tab.
+    h.app.close_panel(second);
+    h.frames(3);
+    assert_eq!(h.app.panels_of(Region::Side), vec![first]);
+    assert_eq!(h.app.win.side_focus, first.n);
+    assert_eq!(h.app.side_tab_of(first.n), Some(SideTab::Git), "not the closed one's");
+    // The editors: the same for the file each shows.
+    let ed = PanelId::first(Region::Editor);
+    h.app.split_panel(ed, Dock::Right);
+    h.frames(2);
+    let ed2 = *h.app.panels_of(Region::Editor).iter().find(|p| **p != ed).unwrap();
+    let name = |h: &Harness, n: u32| h.app.editor_file_of(n).map(|(_, p)| p.rsplit('/').next().unwrap().to_string());
+    assert_eq!((name(&h, ed.n).as_deref(), name(&h, ed2.n).as_deref()), (Some("b.txt"), Some("b.txt")), "a split shows the same file");
+    let a = h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).find(|f| f.path.ends_with("a.txt")).map(|f| (f.host.clone(), f.path.clone())).unwrap();
+    h.app.set_editor_file(ed2.n, a.clone());
+    h.frames(3);
+    assert_eq!((name(&h, ed.n).as_deref(), name(&h, ed2.n).as_deref()), (Some("b.txt"), Some("a.txt")), "set for the one not focused");
+    h.app.focus_panel(ed2);
+    h.frames(1);
+    h.app.close_panel(ed2);
+    h.frames(3);
+    assert_eq!(name(&h, ed.n).as_deref(), Some("b.txt"), "the one left keeps its file");
+    // weft started again: each panel as it was (the first one's tab went
+    // back to Files, its file to the one the focused editor showed).
+    h.app.split_panel(first, Dock::Bottom);
+    h.app.split_panel(ed, Dock::Right);
+    h.frames(2);
+    let second = *h.app.panels_of(Region::Side).iter().find(|p| **p != first).unwrap();
+    let ed2 = *h.app.panels_of(Region::Editor).iter().find(|p| **p != ed).unwrap();
+    h.app.set_side_tab(first.n, SideTab::Git);
+    h.app.set_side_tab(second.n, SideTab::History);
+    h.app.set_editor_file(ed2.n, a);
+    h.app.focus_panel(ed2);
+    // (The first side panel in a folder of its own, not the terminal's.)
+    let mut view = h.app.side_view_of(first.n).unwrap();
+    let (host, dir) = view.root.clone().expect("a folder shown");
+    let up = dir.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap();
+    view.root = Some((host.clone(), up.clone()));
+    view.follow = false;
+    h.app.set_side_view_of(first.n, view);
+    h.frames(2);
+    h.app.save_settings();
+    h.restart();
+    h.frames(3);
+    assert_eq!((h.app.side_tab_of(first.n), h.app.side_tab_of(second.n)), (Some(SideTab::Git), Some(SideTab::History)), "the side panels' tabs, started again");
+    let view = h.app.side_view_of(first.n).unwrap();
+    assert_eq!((view.root, view.follow), (Some((host, up)), false), "and the first one's folder");
+    assert_eq!((name(&h, ed.n).as_deref(), name(&h, ed2.n).as_deref()), (Some("b.txt"), Some("a.txt")), "the editors' files, started again");
 }
 
 /// An editor's tab dragged off its strip and let go over a panel opens a

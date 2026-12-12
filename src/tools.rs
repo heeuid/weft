@@ -213,15 +213,13 @@ impl App {
     pub fn show_tab_in_editor(&mut self, key: (String, String)) {
         match self.win.editor_shows.iter().find(|(_, v)| **v == key).map(|(n, _)| *n) {
             Some(n) => {
-                self.win.editor_focus = n;
                 let p = crate::app::PanelId { region: Region::Editor, n };
+                self.focus_panel(p);
                 if self.win.state.minimized.contains(&p) {
                     self.restore_panel(p);
                 }
             }
-            None => {
-                self.win.editor_shows.insert(self.win.editor_focus, key);
-            }
+            None => self.set_editor_file(self.win.editor_focus, key),
         }
     }
 

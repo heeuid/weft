@@ -5,6 +5,33 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## 0.22.1
+
+Changed
+- **Every command seen in the terminal brings a minimized terminal
+  back.** Folding or unfolding all outputs, Reconnect and moving to the
+  pane on the left, right, above or below did their work out of sight;
+  now they show the terminal first, as Find or Paste do. (Each command
+  says in the code whether it is seen in the terminal, so a new one
+  cannot be left out.)
+
+Fixed
+- **A file opened from a path typed in Files' filter, or from the Git
+  tab, is shown.** With another file open the new one got a tab but the
+  editor stayed on the file it showed.
+- **weft started again, the first side panel and the first editor are
+  as they were.** The first side panel went back to Files (and, kept
+  from following the terminal, to the terminal's folder all the same),
+  the first editor to the file another editor showed; the others were
+  already kept.
+- **A side panel or an editor closed while it was the one commands go
+  to no longer hands its tab to the one left.** The first one left keeps
+  the tab or the file it showed. Inside, each panel's own tab, folder and
+  file are now read and changed in one place (`panel_state.rs`), whether
+  the panel is being drawn or not: the way a tab dragged to a new panel
+  once left the old panel on the wrong tab. A closed side panel's
+  folder is no longer offered as a place to copy files into.
+
 ## 0.22.0
 
 Added

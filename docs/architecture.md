@@ -284,8 +284,21 @@ egui의 `Panel`/`Window`와 헷갈리지 않게: egui `TopBottomPanel`은 상태
   화면에 아무 패널도 없게 되면 `ui_layout`이 터미널을 되살립니다.
 - 에디터 탭·사이드 패널 보기를 탭 줄 밖으로 끌어 놓으면(`strip`의 `tear`, `StripAct::Dropped`)
   `tab_to_panel`이 그 자리에 같은 종류의 새 패널을 만듭니다. 놓을 자리와 강조는 패널 손잡이
-  끌기와 같은 `panel_drop_at` / `paint_drop_zone`. 그리는 중인 패널의 공용 상태는 그 패널 것이라
-  새 패널 것은 맵에만 넣고 프레임 끝에 들여옵니다.
+  끌기와 같은 `panel_drop_at` / `paint_drop_zone`.
+- 패널 자신의 상태(`ui_panels/panel_state.rs`): 사이드 패널들은 `side` 하나를, 에디터들은 열린
+  파일 목록과 `editor.active` 하나를 같이 씁니다(그리는 것, 명령이 보는 것). 패널마다의 탭·폴더·
+  파일은 번호별 맵(`side_tabs`, `side_views`, `editor_shows`)에 넣어 두고, 그 패널을 그릴 때
+  공용 상태로 들여오고(`hold_side` / `hold_editor`) 그린 뒤 넣어 둡니다(`keep_*`). 프레임 사이의
+  공용 상태는 포커스된 패널 것이고, 지금 누구 것인지는 `win.side_held` / `win.editor_held`가
+  말합니다. 그래서 어떤 패널의 상태든 `side_tab_of` / `set_side_tab`, `side_view_of` /
+  `set_side_view_of`, `editor_file_of` / `set_editor_file`로 읽고 바꿉니다(공용 것인지 맵 것인지는
+  이 함수들이 압니다. 둘 중 하나에만 손으로 쓰면 다음에 넣어 두거나 들여올 때 지워집니다).
+  포커스는 `focus_panel`로 옮깁니다(패널이 없어져 첫 패널로 넘길 때만 `close_panel`과
+  `panels_follow_focus`가 번호를 직접 쓰고 바로 들여옵니다). 연 파일을 앞에 놓는 것은
+  `front_tab`(포커스된 에디터의 것으로도 적어 둠), 시작할 때는 `restore_open`이 저장된 것을
+  들여옵니다.
+- 터미널에서 보이는 명령(`commands::seen_in_terminal`, `_` 없는 match: 새 명령은 어느 쪽인지
+  정해야 컴파일됨)은 `run_cmd`가 최소화된 터미널을 먼저 되살립니다.
 - (4에서 고침) 도구 패널(팝업)은 `tools::Tool` 표 하나로 압니다: 제목, 여는 명령, 열렸는지,
   닫기, 앱 공용인지(`Tool::shared`, Settings·Privacy 등은 `weft_dialogs_here`의 창에만).
   최소화 상태는 창의 상태(`win.tools_min`)에 있고, egui 쪽(`widgets::dialog`)은 그 그림입니다:

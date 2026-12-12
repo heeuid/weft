@@ -9,6 +9,7 @@ mod strip;
 mod tabbar;
 mod status;
 mod layout;
+mod panel_state;
 mod side;
 mod editor_ui;
 mod palette;

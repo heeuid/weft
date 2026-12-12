@@ -85,7 +85,7 @@ impl App {
     /// go to (this one from now on).
     fn search_here(&mut self) {
         if self.win.drawing.region == crate::app::Region::Side {
-            self.win.side_focus = self.win.drawing.n;
+            self.focus_panel(self.win.drawing);
         }
         self.win.actions.push(Action::Grep);
     }

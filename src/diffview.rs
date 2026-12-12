@@ -715,7 +715,7 @@ impl App {
         if !self.win.editor.visible {
             return;
         }
-        let Some((host, path)) = self.win.editor_shows.get(&self.win.editor_focus).cloned() else { return };
+        let Some((host, path)) = self.editor_file_of(self.win.editor_focus) else { return };
         let docs = &self.model.docs;
         if let Some(d) = self.win.editor.tabs.iter_mut().find(|t| docs[t.doc].host == host && docs[t.doc].path == path).and_then(|t| t.diff.as_mut()) {
             d.step = by;

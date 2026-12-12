@@ -100,6 +100,11 @@ pub struct WindowView {
     /// opening a file) lands.
     pub side_focus: u32,
     pub editor_focus: u32,
+    /// The side panel and the editor whose own state `side` and
+    /// `editor.active` hold now: the one being drawn, else the focused one
+    /// (`App::hold_side`, `keep_side` and the editor's; panel_state.rs).
+    pub side_held: u32,
+    pub editor_held: u32,
     /// The file each editor panel shows (host, path), by panel number.
     pub editor_shows: HashMap<u32, (String, String)>,
     /// What each side panel's Files tab browses, by panel number: two side
@@ -240,6 +245,8 @@ impl WindowView {
             find_result: None,
             side_focus: 0,
             editor_focus: 0,
+            side_held: 0,
+            editor_held: 0,
             editor_shows: HashMap::new(),
             side_views: HashMap::new(),
             drawing: PanelId::TERMS,
