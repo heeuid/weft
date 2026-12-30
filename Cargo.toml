@@ -10,7 +10,7 @@ members = ["crates/weft-core", "crates/weft-draw"]
 
 # One version for weft and its crates: raised here, with CHANGELOG.md.
 [workspace.package]
-version = "0.22.1"
+version = "0.22.2"
 license = "MIT"
 
 [dependencies]
@@ -58,7 +58,8 @@ raw-window-handle = "0.6"
 x11rb = { version = "0.13", features = ["xtest"] }
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+winit = { version = "0.30", default-features = false }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 
 # `cargo test` and `cargo build` without --release: the dependencies fully
 # optimized (egui, fonts and the syntax tables are far too slow otherwise),

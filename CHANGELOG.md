@@ -5,6 +5,22 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## 0.22.2
+
+Fixed
+- **A weft left on for days no longer gets slow to answer (Windows).**
+  Typing and drags showed later and later behind the hand, though weft
+  drew as fast as ever: the number of finished frames Windows lets wait
+  to be shown grew from 2 to 40 in one left on for 18 days, each a frame
+  later on the screen. Now no frame waits behind another: the newest one
+  is shown.
+
+Changed
+- **Typing and drags show sooner on Windows**, also in a weft just
+  started: 20 ms from key to screen where it was 39, on a 100 Hz screen.
+  weft draws once for each time the screen changes, with the input that
+  came until then.
+
 ## 0.22.1
 
 Changed

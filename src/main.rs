@@ -9,6 +9,8 @@ mod app;
 mod blame_ui;
 mod clipread;
 mod modal;
+#[cfg(windows)]
+mod pace;
 mod paste_ask;
 mod confirm;
 mod copymode;
@@ -99,11 +101,20 @@ fn renderer_for(want: &str, wgpu_first: bool) -> eframe::Renderer {
     }
 }
 
+/// Whether wgpu draws with DirectX 12: on Windows, unless WGPU_BACKEND
+/// says another.
+fn directx() -> bool {
+    let asked = std::env::var("WGPU_BACKEND").map(|b| b.trim().to_lowercase());
+    cfg!(windows) && asked.map_or(true, |b| matches!(b.as_str(), "" | "dx12" | "d3d12"))
+}
+
 /// wgpu's backend: DirectX 12 on Windows (it could take Vulkan there),
-/// unless WGPU_BACKEND says another; the system's own elsewhere.
+/// unless WGPU_BACKEND says another; the system's own elsewhere. With
+/// DirectX 12 the newest frame is shown and none queue (see pace.rs).
 fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     let mut o = eframe::egui_wgpu::WgpuConfiguration::default();
-    if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+    if directx() {
+        o.present_mode = eframe::wgpu::PresentMode::Mailbox;
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &mut o.wgpu_setup {
             c.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
         }
@@ -375,7 +386,8 @@ fn main() -> eframe::Result<()> {
     #[cfg(all(windows, not(debug_assertions)))]
     release_console();
     let renderer = renderer_choice();
-    let options = eframe::NativeOptions {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut options = eframe::NativeOptions {
         renderer,
         wgpu_options: wgpu_options(),
         viewport: egui::ViewportBuilder::default()
@@ -385,6 +397,10 @@ fn main() -> eframe::Result<()> {
             .with_icon(app_icon()),
         ..Default::default()
     };
+    #[cfg(windows)]
+    if renderer == eframe::Renderer::Wgpu && directx() {
+        pace::keep(&mut options);
+    }
     let ran = eframe::run_native(
         "weft",
         options,
@@ -468,9 +484,11 @@ mod renderer_tests {
         assert_eq!(renderer_for("nonsense", false), Glow);
         let o = super::wgpu_options();
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = &o.wgpu_setup {
-            if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+            if super::directx() {
                 assert_eq!(c.instance_descriptor.backends, eframe::wgpu::Backends::DX12, "DirectX 12 on Windows");
             }
         }
+        let newest = o.present_mode == eframe::wgpu::PresentMode::Mailbox;
+        assert_eq!(newest, super::directx(), "frames do not queue on DirectX 12");
     }
 }
