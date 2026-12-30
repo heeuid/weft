@@ -974,9 +974,12 @@ impl App {
                     reload = true;
                 }
                 if crate::media::is_svg(&f.path) && !f.binary {
+                    // Half merged, it is no picture: its source, to settle it.
+                    let torn = f.text.contains("<<<<<<<");
+                    t.rich &= !torn;
                     // As markdown's: the view shown, a click for the other.
                     let (label, tip) = if t.rich { ("Picture \u{21c4}", "the picture \u{00b7} click: its source, to edit") } else { ("Source \u{21c4}", "the source \u{00b7} click: the picture") };
-                    if ui.button(RichText::new(label).size(12.5)).on_hover_text(tip).clicked() {
+                    if ui.add_enabled(!torn, egui::Button::new(RichText::new(label).size(12.5))).on_hover_text(tip).on_disabled_hover_text("it has conflicts: a picture again once they are settled").clicked() {
                         t.rich = !t.rich;
                         // (The keyboard is on it: Ctrl+S saves in either view.)
                         ui.memory_mut(|m| m.request_focus(edit_id));
@@ -1079,7 +1082,8 @@ impl App {
             let t = &mut self.win.editor.tabs[idx];
             let f = &mut self.model.docs[t.doc];
             let range = TextEdit::load_state(ui.ctx(), edit_id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index)));
-            let text = match range.filter(|(a, b)| a != b) {
+            // (A picture's: its whole source, not what was selected in it.)
+            let text = match range.filter(|(a, b)| a != b && !shows_picture(t, f)) {
                 Some((a, b)) => f.text.chars().skip(a).take(b - a).collect(),
                 None => f.text.clone(),
             };
@@ -1122,6 +1126,7 @@ impl App {
         }
         if !text_file {
             self.win.editor.find = None;
+            self.win.editor.tabs[idx].marks = Default::default();
         }
         let mut replaced: Option<usize> = None;
         let mut find_error: Option<String> = None;
@@ -1349,7 +1354,7 @@ impl App {
                 if ui.interact(area, edit_id, egui::Sense::click()).clicked() {
                     ui.memory_mut(|m| m.request_focus(edit_id));
                 }
-                crate::media::svg_view(ui, &mut t.svg, &f.path, source);
+                crate::svg::svg_view(ui, &mut t.svg, &f.path, source);
             }
             if save {
                 self.win.actions.push(Action::Save(idx));

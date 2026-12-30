@@ -1061,7 +1061,7 @@ impl App {
             self.open_diff(&host, &top, spec, true);
         }
         if let Some(p) = open {
-            self.open_file(&host, &format!("{}/{}", top.trim_end_matches('/'), p), 1);
+            self.open_file(&host, &format!("{}/{}", top.trim_end_matches('/'), p), 0);
         }
     }
 

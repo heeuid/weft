@@ -11,7 +11,8 @@ Changed
 - **SVG files open as pictures**, as png and jpg do (they opened as text
   only). "Picture ⇄" in the toolbar turns to the source and back; what is
   edited there shows in the picture at once, and zooming in stays sharp.
-  A file or address an SVG points at is not read, wherever it came from.
+  A file or address an SVG points at is not read, wherever it came from,
+  and one that would take all the memory is refused without weft ending.
 
 Fixed
 - **Diagrams and SVGs have their text on Linux and macOS too**, whatever

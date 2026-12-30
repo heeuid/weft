@@ -228,7 +228,7 @@ fn an_svg_is_a_picture_and_its_source() {
     let draw = |w: u32, color: &str| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"20\"><rect width=\"{w}\" height=\"20\" fill=\"{color}\"/></svg>\n");
     std::fs::write(&file, draw(40, "red")).unwrap();
     let path = file.display().to_string().replace('\\', "/");
-    h.app.open_file("local", &path, 1);
+    h.app.open_file("local", &path, 0);
     let tab = |h: &Harness| h.app.win.editor.tabs.iter().position(|t| h.app.model.docs[t.doc].path == path).unwrap();
     let wide = |h: &Harness| h.app.win.editor.tabs[tab(h)].svg.pixels_wide();
     assert!(h.wait_for(30.0, |h| wide(h) == Some(40)), "drawn: {:?}", h.texts);
@@ -268,14 +268,47 @@ fn an_svg_is_a_picture_and_its_source() {
     h.app.open_file("local", &txt.display().to_string().replace('\\', "/"), 1);
     h.frames(3);
     assert_eq!(wide(&h), None, "hidden: unloaded");
-    // A place in it: the source, there.
-    h.app.open_file("local", &path, 2);
+    // A place in it, its first line too: the source, there.
+    h.app.open_file("local", &path, 1);
     h.frames(3);
-    assert!(h.shows("Source \u{21c4}") && h.shows("<rect"), "line 2: {:?}", h.texts);
+    assert!(h.shows("Source \u{21c4}") && h.shows("<rect"), "line 1: {:?}", h.texts);
+    // Half merged: its source until settled.
+    let i = tab(&h);
+    h.app.win.editor.tabs[i].rich = true;
+    h.app.model.docs[doc].text = format!("<<<<<<< ours\n{}=======\n{}>>>>>>> theirs\n", draw(30, "red"), draw(30, "blue"));
+    h.frames(2);
+    assert!(h.shows("Source \u{21c4}") && h.shows("1 conflict"), "to settle: {:?}", h.texts);
+    h.app.model.docs[doc].text = draw(30, "red");
     // As it was shown, after a restart.
     h.app.model.docs[doc].dirty = false;
     h.restart();
     assert!(h.wait_for(30.0, |h| h.shows("Source \u{21c4}")), "the source again: {:?}", h.texts);
+}
+
+/// An SVG bigger than two editors of different sizes, fitted to both: drawn
+/// for the bigger one, once (each asked for its own again and again).
+#[test]
+fn an_svg_in_two_editors_is_drawn_once() {
+    let mut h = Harness::new(json!({"sidebar": false}));
+    let file = h.dir.join("big.svg");
+    std::fs::write(&file, "<svg xmlns='http://www.w3.org/2000/svg' width='3000' height='3000'/>").unwrap();
+    let path = file.display().to_string().replace('\\', "/");
+    h.app.open_file("local", &path, 0);
+    h.command("split_editor_down");
+    h.command("split_editor_right");
+    let state = |h: &Harness| h.app.win.editor.tabs.iter().find(|t| h.app.model.docs[t.doc].path == path).map(|t| (t.svg.pixels_wide(), t.svg.drawing())).unwrap();
+    assert!(h.wait_for(30.0, |h| matches!(state(h), (Some(_), false))), "drawn");
+    // (Drawn again for the bigger panel, if the smaller asked first.)
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    h.frames(3);
+    assert!(h.wait_for(30.0, |h| !state(h).1), "settled");
+    let sizes: std::collections::HashSet<String> = h.texts.iter().filter(|(t, _)| t.starts_with("3000 ")).map(|(t, _)| t.clone()).collect();
+    assert!(sizes.len() > 1, "panels of different sizes: {sizes:?}");
+    let wide = state(&h).0;
+    for _ in 0..10 {
+        h.frames(1);
+        assert_eq!(state(&h), (wide, false), "not drawn again");
+    }
 }
 
 /// A compressed SVG (svgz) is a picture with no source to turn to.
@@ -287,7 +320,7 @@ fn an_svgz_is_a_picture() {
     use base64::Engine;
     std::fs::write(&file, base64::engine::general_purpose::STANDARD.decode("H4sIAAAAAAACCrMpLktXqMjNySu2Vc8oKSmw0tcvLy/XKzfWyy9K1zcyMDDQB6pQVyjPTCnJsFU3V1fISM1MzyixVTdV17cDADphov0+AAAA").unwrap()).unwrap();
     let path = file.display().to_string().replace('\\', "/");
-    h.app.open_file("local", &path, 1);
+    h.app.open_file("local", &path, 0);
     assert!(h.wait_for(30.0, |h| h.app.win.editor.tabs.iter().any(|t| t.svg.pixels_wide() == Some(7))), "drawn: {:?}", h.texts);
     h.frames(2);
     assert!(!h.shows("Picture \u{21c4}") && !h.shows("Source \u{21c4}"), "no source: {:?}", h.texts);

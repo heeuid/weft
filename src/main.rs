@@ -40,6 +40,7 @@ mod scenes;
 mod serial_ui;
 mod settings_ui;
 mod store;
+mod svg;
 mod tools;
 mod instances;
 #[cfg(test)]
@@ -374,6 +375,10 @@ fn main() -> eframe::Result<()> {
     if args.iter().skip(1).any(|a| a == "--version" || a == "-V") {
         println!("{}", version::line());
         return Ok(());
+    }
+    // The weft that draws an SVG for another (svg.rs).
+    if args.get(1).is_some_and(|a| a == svg::ARG) {
+        svg::draw_and_exit();
     }
     // ssh invokes SSH_ASKPASS as `weft.exe "<prompt>"` with a ticket in the environment.
     let as_askpass = args.get(1).map(|a| a == "--askpass").unwrap_or(false)

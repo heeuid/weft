@@ -830,7 +830,7 @@ fn classify_token(tok: &str, cwd: Option<&str>, home: Option<&str>) -> Option<(b
             _ => break,
         }
     }
-    let line = nums.last().copied().unwrap_or(1);
+    let line = nums.last().copied().unwrap_or(0);
     let path = path.strip_prefix("file://").map(String::from).unwrap_or(path);
     if !path.contains('/') && !path.contains('.') {
         return None;
@@ -2677,7 +2677,7 @@ mod tests {
         assert_eq!(classify_token("src/main.rs:12:3", Some("/p"), None), Some((false, "/p/src/main.rs".into(), 12)));
         assert_eq!(classify_token("https://x.y/a", None, None).map(|t| t.0), Some(true));
         assert_eq!(classify_token("hello", Some("/p"), None), None);
-        assert_eq!(classify_token("~/a.txt", None, Some("/home/u")), Some((false, "/home/u/a.txt".into(), 1)));
+        assert_eq!(classify_token("~/a.txt", None, Some("/home/u")), Some((false, "/home/u/a.txt".into(), 0)));
     }
 
     #[test]

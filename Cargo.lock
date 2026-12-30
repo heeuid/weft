@@ -5368,6 +5368,7 @@ dependencies = [
  "eframe",
  "egui",
  "embed-resource",
+ "flate2",
  "hayro",
  "image",
  "mermaid-svg",

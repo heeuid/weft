@@ -106,6 +106,11 @@ pub fn key(source: &str, dark: bool, engine: &str) -> u64 {
     if engine != "mmdc" {
         // mmdc keys stay as before, so existing caches remain valid.
         engine.hash(&mut h);
+        if !cfg!(windows) {
+            // Drawn before 0.22.3 with fonts not there (its text missing or
+            // in another): drawn again.
+            "fonts-2".hash(&mut h);
+        }
     }
     h.finish()
 }

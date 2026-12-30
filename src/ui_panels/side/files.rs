@@ -447,7 +447,7 @@ impl App {
                             _ => self.win.actions.push(Action::SetRoot(host.clone(), r.path.clone())),
                         }
                     } else {
-                        self.win.actions.push(Action::OpenFile(host.clone(), r.path.clone(), 1));
+                        self.win.actions.push(Action::OpenFile(host.clone(), r.path.clone(), 0));
                     }
                 }
                 let (path, isdir) = (r.path.clone(), r.dir);
@@ -466,7 +466,7 @@ impl App {
                         return;
                     }
                     if !isdir && ui.button("Open in editor").clicked() {
-                        self.win.actions.push(Action::OpenFile(host.clone(), path.clone(), 1));
+                        self.win.actions.push(Action::OpenFile(host.clone(), path.clone(), 0));
                         ui.close_menu();
                     }
                     if !isdir && ui.button("Blame").on_hover_text("each line with the commit that last changed it").clicked() {
@@ -1030,13 +1030,13 @@ impl App {
             self.win.side.selected = Some(s);
         }
         match open {
-            Some((path, false)) => self.win.actions.push(Action::OpenFile(host.to_string(), path, 1)),
+            Some((path, false)) => self.win.actions.push(Action::OpenFile(host.to_string(), path, 0)),
             Some((path, true)) => self.reveal(host, root, &path),
             None => {}
         }
         if let Some((path, dir, act)) = menu {
             match act {
-                "open" => self.win.actions.push(Action::OpenFile(host.to_string(), path, 1)),
+                "open" => self.win.actions.push(Action::OpenFile(host.to_string(), path, 0)),
                 "reveal" => self.reveal(host, root, &path),
                 "insert" => {
                     if let Some(id) = self.pane_of(host) {

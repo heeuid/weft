@@ -21,7 +21,7 @@ pub(in crate::ui_panels) fn hit_menu(ui: &mut Ui, path: &str, line: Option<(usiz
     };
     let open_label = if line.is_some() { "Open at this line" } else { "Open" };
     if ui.button(open_label).clicked() {
-        pick(ui, HitAction::Open(path.to_string(), line.map(|l| l.0).unwrap_or(1)));
+        pick(ui, HitAction::Open(path.to_string(), line.map(|l| l.0).unwrap_or(0)));
     }
     let cd = ui.add_enabled(can_cd, egui::Button::new("cd terminal to its folder"));
     let cd = if can_cd { cd.on_hover_text(dir.as_str()) } else { cd.on_disabled_hover_text("needs a terminal on this host, waiting at a prompt") };
@@ -188,7 +188,7 @@ impl App {
                     let rel = path.strip_prefix(&base).unwrap_or(&path).trim_start_matches('/');
                     let r = ui.add(egui::Label::new(RichText::new(weft_core::shown(rel)).size(12.0).color(theme::ansi(12))).sense(Sense::click()));
                     if r.clicked() {
-                        chosen = Some(HitAction::Open(path.clone(), 1));
+                        chosen = Some(HitAction::Open(path.clone(), 0));
                     }
                     r.on_hover_text("click: open · right-click: cd the terminal, show in Files, copy").context_menu(|ui| {
                         hit_menu(ui, &path, None, cd_target.is_some(), &mut chosen);

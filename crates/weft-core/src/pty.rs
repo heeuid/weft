@@ -680,6 +680,70 @@ impl Drop for Tree {
     }
 }
 
+/// Limit this process' memory to `bytes`: asked for more, it ends. For one
+/// that does a single job for weft (drawing an SVG), not weft itself. (On
+/// macOS nothing keeps to such a limit: `within_memory` looks.)
+pub fn limit_memory(bytes: usize) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX};
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_PROCESS_MEMORY};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: a plain struct for a job of ours, this process put in it;
+        // the handle is kept to the end of the process.
+        unsafe {
+            // (Ended so is expected: no box, no report.)
+            SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            info.ProcessMemoryLimit = bytes;
+            let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+            if job.is_null() || SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _, size) == 0 || AssignProcessToJobObject(job, GetCurrentProcess()) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let most = bytes as libc::rlim_t;
+        // SAFETY: a plain struct, read then given back.
+        unsafe {
+            let mut l: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_AS, &mut l) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            l.rlim_max = l.rlim_max.min(most);
+            l.rlim_cur = l.rlim_max;
+            if libc::setrlimit(libc::RLIMIT_AS, &l) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+    let _ = bytes;
+    Ok(())
+}
+
+/// Whether this process has kept within `bytes` so far: asked every moment
+/// where the system does not see to it (macOS); elsewhere always so.
+pub fn within_memory(bytes: usize) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: a plain struct filled in. (The most it held, in bytes.)
+        let most = unsafe {
+            let mut u: libc::rusage = std::mem::zeroed();
+            libc::getrusage(libc::RUSAGE_SELF, &mut u);
+            u.ru_maxrss
+        };
+        usize::try_from(most).unwrap_or(0) <= bytes
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = bytes;
+        true
+    }
+}
+
 /// A job whose processes end when its last handle closes.
 #[cfg(windows)]
 fn kill_on_close(job: isize) {

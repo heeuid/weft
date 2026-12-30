@@ -745,14 +745,14 @@ pub fn ui_widget(
                             acts.push(Action::SetRoot(host.to_string(), e.path.clone()));
                         }
                     } else {
-                        acts.push(Action::OpenFile(host.to_string(), e.path.clone(), 1));
+                        acts.push(Action::OpenFile(host.to_string(), e.path.clone(), 0));
                     }
                 }
                 let resp = resp.on_hover_text(if e.dir { "double-click: cd into it" } else { "double-click: open in editor" });
                 let (path, isdir) = (e.path.clone(), e.dir);
                 resp.context_menu(|ui| {
                     if !isdir && ui.button("Open in editor").clicked() {
-                        acts.push(Action::OpenFile(host.to_string(), path.clone(), 1));
+                        acts.push(Action::OpenFile(host.to_string(), path.clone(), 0));
                         ui.close_menu();
                     }
                     if isdir && ui.add_enabled(at_prompt, egui::Button::new("cd here")).clicked() {

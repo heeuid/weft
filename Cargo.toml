@@ -37,6 +37,8 @@ serialport = { version = "4", default-features = false }
 [dev-dependencies]
 # Names as macOS writes them, in the tests.
 unicode-normalization = "0.1"
+# A compressed SVG that is a bomb.
+flate2 = "1.1"
 
 [build-dependencies]
 embed-resource = "3"

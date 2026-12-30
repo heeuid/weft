@@ -1851,7 +1851,7 @@ pub struct EditorTab {
     pub copied_at: Option<Instant>,
     pub image: crate::media::ImageState,
     pub pdf: crate::media::PdfState,
-    pub svg: crate::media::SvgState,
+    pub svg: crate::svg::SvgState,
     /// A diff's tab (crate::diffview), not a file.
     pub diff: Option<Box<crate::diffview::DiffDoc>>,
     /// A tool panel's tab (Help, Settings…: tools.rs), not a file.
@@ -2600,7 +2600,7 @@ impl App {
     fn restore_open(&mut self) {
         let saved = self.win.state.open.clone();
         for f in &saved.files {
-            self.open_file(&f.host, &f.path, 1);
+            self.open_file(&f.host, &f.path, 0);
             // (Opened, it is the tab in front.)
             if let Some(e) = self.win.editor.tabs.get_mut(self.win.editor.active) {
                 e.rich = f.rich;
@@ -3498,6 +3498,7 @@ impl App {
         }
     }
 
+    /// Open a file, at `line` (0: no place in it asked for).
     pub fn open_file(&mut self, host: &str, path: &str, line: usize) {
         self.show_region(Region::Editor);
         // (On a Windows drive a file is the same whatever its case or
@@ -4360,7 +4361,7 @@ impl App {
         let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
         match s("t").as_str() {
             "open" => {
-                let line = v.get("line").and_then(|l| l.as_u64()).unwrap_or(1) as usize;
+                let line = v.get("line").and_then(|l| l.as_u64()).unwrap_or(0) as usize;
                 self.open_file(host, &s("path"), line);
             }
             "notify" => self.toast(format!("{host}: {}", s("msg")), ToastKind::Info),
