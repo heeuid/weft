@@ -316,9 +316,10 @@ impl SvgState {
     /// What came of a drawing.
     fn take(&mut self, ctx: &egui::Context, path: &str, of: u64, result: Result<Picture, Failed>) {
         let same = self.of == Some(of);
-        if !same && self.zoom.is_some() && matches!(&result, Err(f) if f.too_much) {
-            // Changed while zoomed in, and too much at that zoom: to fit.
-            self.zoom = None;
+        if (!same || self.tex.is_none()) && self.zoom.is_some() && matches!(&result, Err(f) if f.too_much) {
+            // Changed or hidden while zoomed in, and too much at that zoom:
+            // to fit.
+            (self.zoom, self.shown) = (None, Default::default());
             return;
         }
         self.of = Some(of);
@@ -567,6 +568,10 @@ mod tests {
         assert_eq!((st.zoom, st.error.as_deref(), st.of), (None, None, Some(1)), "to fit, asked for again");
         st.take(&ctx, "a", 2, too_much());
         assert!(st.error.is_some(), "not even so: said");
+        // Hidden (its picture let go) as it was drawn too big: to fit too.
+        let mut st = SvgState { of: Some(1), size: [10.0, 10.0], zoom: Some(8.0), shown: (1, 80.0, 80.0), ..Default::default() };
+        st.take(&ctx, "a", 1, too_much());
+        assert_eq!((st.zoom, st.error.as_deref(), st.shown), (None, None, (0, 0.0, 0.0)));
     }
 
     /// Not wanted any more (its tab closed, its source changed), the drawing
