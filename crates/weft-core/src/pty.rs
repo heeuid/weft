@@ -704,6 +704,11 @@ pub fn limit_memory(bytes: usize) -> std::io::Result<()> {
             }
         }
     }
+    #[cfg(unix)]
+    {
+        // SAFETY: a plain struct. (Ended so is expected: no core left.)
+        unsafe { libc::setrlimit(libc::RLIMIT_CORE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 }) };
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let most = bytes as libc::rlim_t;

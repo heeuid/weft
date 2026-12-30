@@ -20,8 +20,11 @@ const MAX_PIXELS: f32 = 32.0 * 1024.0 * 1024.0;
 const MEMORY: usize = 2 << 30;
 const SECONDS: u64 = 15;
 
-/// Its exit code when out of time.
+/// Its exit codes: out of time, over its memory (where it sees that
+/// itself), failed some other way. (Memory not to be had aborts it.)
 const LATE: i32 = 3;
+const OVER: i32 = 4;
+const FAILED: i32 = 1;
 
 /// The argument that makes a weft the drawing one. (Another version may be
 /// asked, one installed while this one runs: keep both, and the format.)
@@ -32,6 +35,20 @@ const MAGIC: &[u8] = b"WEFT-SVG-1\n";
 
 /// Its own size, and the pixels.
 type Picture = ([f32; 2], ColorImage);
+
+/// No picture: why, and whether it was too much to draw (at that size),
+/// not wrong in itself.
+#[derive(Debug, PartialEq)]
+struct Failed {
+    why: String,
+    too_much: bool,
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Failed {
+        Failed { why, too_much: false }
+    }
+}
 
 /// How to draw it: pixels to each unit of its own size, or as big as fits.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,7 +102,7 @@ pub fn draw_and_exit() -> ! {
         while Instant::now() < end && weft_core::pty::within_memory(MEMORY) {
             std::thread::sleep(Duration::from_millis(20));
         }
-        std::process::exit(if Instant::now() < end { 1 } else { LATE });
+        std::process::exit(if Instant::now() < end { OVER } else { LATE });
     });
     let limited = weft_core::pty::limit_memory(MEMORY);
     // (Room for a deeply nested drawing.)
@@ -98,7 +115,7 @@ pub fn draw_and_exit() -> ! {
     });
     let answer = match drawn.map(|t| t.join()) {
         Ok(Ok(r)) => answer(&r),
-        _ => std::process::exit(1),
+        _ => std::process::exit(FAILED),
     };
     let mut out = std::io::stdout().lock();
     let ok = out.write_all(&answer).and_then(|()| out.flush()).is_ok();
@@ -180,7 +197,7 @@ struct Drawing {
     of: u64,
     since: Instant,
     drawer: Arc<Mutex<Drawer>>,
-    rx: Receiver<Result<Picture, String>>,
+    rx: Receiver<Result<Picture, Failed>>,
 }
 
 impl Drop for Drawing {
@@ -212,12 +229,12 @@ fn command() -> std::io::Result<std::process::Command> {
 }
 
 /// Have it drawn by a weft of its own, and wait for it.
-fn draw(source: &[u8], at: Size, drawer: &Mutex<Drawer>) -> Result<Picture, String> {
+fn draw(source: &[u8], at: Size, drawer: &Mutex<Drawer>) -> Result<Picture, Failed> {
     let lock = || drawer.lock().unwrap_or_else(|p| p.into_inner());
     let (stdin, stdout) = {
         let mut d = lock();
         if d.unwanted {
-            return Err("not wanted any more".into());
+            return Err("not wanted any more".to_string().into());
         }
         let mut child = command().and_then(|mut c| c.spawn()).map_err(|e| format!("weft could not start its drawing part: {e}"))?;
         let pipes = (child.stdin.take(), child.stdout.take());
@@ -234,11 +251,15 @@ fn draw(source: &[u8], at: Size, drawer: &Mutex<Drawer>) -> Result<Picture, Stri
     }
     // (Its output closed: it has ended, or is about to.)
     let status = lock().child.as_mut().and_then(|c| c.wait().ok());
-    parse_answer(&out).unwrap_or_else(|| {
-        Err(match status.and_then(|s| s.code()) {
-            Some(LATE) => format!("it takes more than {SECONDS} s to draw"),
-            _ => "it takes too much memory to draw".into(),
-        })
+    if let Some(answer) = parse_answer(&out) {
+        return answer.map_err(Failed::from);
+    }
+    // (An abort: what memory not to be had ends in. None: a signal's.)
+    let aborted = |code: Option<i32>| code == Some(OVER) || code == Some(0xC000_0409_u32 as i32) || (cfg!(unix) && code.is_none());
+    Err(match status.map(|s| s.code()) {
+        Some(Some(LATE)) => Failed { why: format!("it takes more than {SECONDS} s to draw"), too_much: true },
+        Some(code) if aborted(code) => Failed { why: "it takes too much memory to draw".into(), too_much: true },
+        _ => "it could not be drawn".to_string().into(),
     })
 }
 
@@ -280,17 +301,26 @@ pub struct SvgState {
 }
 
 impl SvgState {
-    /// As `ImageState::unload_hidden`; what is being drawn is ended.
-    pub fn unload_hidden(&mut self) {
+    /// Each frame, once every panel is drawn: as `ImageState::unload_hidden`
+    /// (what is being drawn is ended too).
+    pub fn frame_over(&mut self, ctx: &egui::Context) {
         if !std::mem::take(&mut self.drawn) {
             self.tex = None;
             self.drawing = None;
+        } else if self.shown.1 < self.shown.2 {
+            // Shown smaller than the frame before: the next draws it so.
+            ctx.request_repaint();
         }
     }
 
     /// What came of a drawing.
-    fn take(&mut self, ctx: &egui::Context, path: &str, of: u64, result: Result<Picture, String>) {
+    fn take(&mut self, ctx: &egui::Context, path: &str, of: u64, result: Result<Picture, Failed>) {
         let same = self.of == Some(of);
+        if !same && self.zoom.is_some() && matches!(&result, Err(f) if f.too_much) {
+            // Changed while zoomed in, and too much at that zoom: to fit.
+            self.zoom = None;
+            return;
+        }
         self.of = Some(of);
         match (result, &self.tex) {
             (Ok((size, img)), _) => {
@@ -298,8 +328,12 @@ impl SvgState {
                 self.tex = Some(load_texture(ctx, format!("svg:{path}"), img));
             }
             // Drawn before, not this big: as big as it was, stretched.
-            (Err(_), Some(t)) if same => self.most = Some(t.size()[0] as f32 / self.size[0]),
-            (Err(e), _) => (self.tex, self.error) = (None, Some(e)),
+            // (By its longer side: rounded to pixels the least.)
+            (Err(_), Some(t)) if same => {
+                let long = (self.size[1] > self.size[0]) as usize;
+                self.most = Some(t.size()[long] as f32 / self.size[long]);
+            }
+            (Err(f), _) => (self.tex, self.error) = (None, Some(f.why)),
         }
         if !same {
             self.most = None;
@@ -326,7 +360,7 @@ pub fn svg_view(ui: &mut Ui, st: &mut SvgState, path: &str, source: &[u8]) {
         let came = match d.rx.try_recv() {
             Ok(r) => Some(r),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err("it could not be drawn".into())),
+            Err(TryRecvError::Disconnected) => Some(Err("it could not be drawn".to_string().into())),
         };
         if let Some(r) = came {
             let of = d.of;
@@ -343,10 +377,6 @@ pub fn svg_view(ui: &mut Ui, st: &mut SvgState, path: &str, source: &[u8]) {
         st.shown = (pass, 0.0, st.shown.1);
     }
     st.shown.1 = st.shown.1.max(scale * ppp);
-    if st.shown.2 > st.shown.1 {
-        // (Smaller than the frame before: known for sure in the next.)
-        ui.ctx().request_repaint();
-    }
     let want = st.shown.1.max(st.shown.2).min(st.most.unwrap_or(f32::MAX));
     let changed = st.of != Some(of);
     let stale = match &st.tex {
@@ -368,7 +398,7 @@ pub fn svg_view(ui: &mut Ui, st: &mut SvgState, path: &str, source: &[u8]) {
         };
         match Drawing::start(ui.ctx(), of, source.to_vec(), at) {
             Ok(d) => st.drawing = Some(d),
-            Err(e) => st.take(ui.ctx(), path, of, Err(e.to_string())),
+            Err(e) => st.take(ui.ctx(), path, of, Err(e.to_string().into())),
         }
     }
     if let Some(d) = st.drawing.as_ref().filter(|d| d.of != of) {
@@ -502,7 +532,8 @@ mod tests {
         let one = |source: &[u8], at: Size| draw(source, at, &Mutex::default());
         let (size, img) = one(b"<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'/>", ROOM).unwrap();
         assert_eq!((size, img.size), ([30.0, 20.0], [30, 20]));
-        assert!(!one(b"<svg", ROOM).unwrap_err().contains("memory"), "only broken: its own words");
+        let e = one(b"<svg", ROOM).unwrap_err();
+        assert!(!e.too_much && !e.why.contains("memory"), "only broken, in its own words: {e:?}");
         let deep = 300;
         let layers = format!(
             "<svg xmlns='http://www.w3.org/2000/svg' width='5000' height='5000'>{}<rect width='5000' height='5000'/><rect width='9' height='9'/>{}</svg>",
@@ -510,7 +541,7 @@ mod tests {
             "</g>".repeat(deep)
         );
         let e = one(layers.as_bytes(), Size::Scale(1.0)).unwrap_err();
-        assert!(e.contains("memory"), "layers: {e}");
+        assert!(e.too_much, "layers: {e:?}");
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         let spaces = vec![b' '; 16 << 20];
         for _ in 0..200 {
@@ -518,6 +549,24 @@ mod tests {
         }
         // (Refused in either way: its text not to be had, or the weft ended.)
         assert!(one(&gz.finish().unwrap(), ROOM).is_err(), "a bomb");
+    }
+
+    /// Too much to draw as zoomed in: the picture there was stays, as big as
+    /// it could be (a long narrow one too); changed meanwhile, back to fit.
+    #[test]
+    fn too_much_at_a_zoom_keeps_a_picture() {
+        let ctx = egui::Context::default();
+        let too_much = || Err(Failed { why: "too much".into(), too_much: true });
+        let mut st = SvgState::default();
+        st.take(&ctx, "a", 1, Ok(([10.0, 5000.0], ColorImage::new([2, 800], Color32::RED))));
+        st.zoom = Some(8.0);
+        st.take(&ctx, "a", 1, too_much());
+        assert!(st.error.is_none() && st.tex.is_some());
+        assert_eq!(pixels(st.size, st.most.unwrap()), [2, 800], "what it has: not asked for again");
+        st.take(&ctx, "a", 2, too_much());
+        assert_eq!((st.zoom, st.error.as_deref(), st.of), (None, None, Some(1)), "to fit, asked for again");
+        st.take(&ctx, "a", 2, too_much());
+        assert!(st.error.is_some(), "not even so: said");
     }
 
     /// Not wanted any more (its tab closed, its source changed), the drawing

@@ -125,7 +125,7 @@ wopen() {
     local f
     [ $# -eq 0 ] && { echo "usage: wopen FILE [LINE]" >&2; return 2; }
     f=$(__weft_abs "$1")
-    __weft_ev "{\"t\":\"open\",\"path\":$(__weft_js "$f"),\"line\":${2:-1}}"
+    __weft_ev "{\"t\":\"open\",\"path\":$(__weft_js "$f"),\"line\":${2:-0}}"
 }
 alias wedit=wopen
 

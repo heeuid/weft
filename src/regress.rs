@@ -308,6 +308,8 @@ fn an_svg_in_two_editors_is_drawn_once() {
     for _ in 0..10 {
         h.frames(1);
         assert_eq!(state(&h), (wide, false), "not drawn again");
+        let asks: Vec<String> = h.app.model.ctx.repaint_causes().iter().filter(|c| c.file.ends_with("svg.rs")).map(|c| c.to_string()).collect();
+        assert!(asks.is_empty(), "nor asks for frames: {asks:?}");
     }
 }
 
