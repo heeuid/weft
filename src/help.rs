@@ -137,7 +137,7 @@ const FEATURES_KO: &[(&str, &str)] = &[
     (
         "에디터 (Ctrl+Shift+J)",
         "로컬·원격 파일을 탭으로 엽니다. 원격 파일은 에이전트가 읽고 저장할 때만 쓰며, 그사이 바뀌었으면 알려 줍니다. \
-         구문 강조(약 200개 언어), 이미지와 PDF 보기. 마크다운은 편집창이 곧 렌더링된 문서이고(Rich / Source), \
+         구문 강조(약 200개 언어), 이미지(SVG 포함)와 PDF 보기. SVG는 Picture / Source로 그림과 원문을 오갑니다. 마크다운은 편집창이 곧 렌더링된 문서이고(Rich / Source), \
          ```mermaid 블록은 그림으로 보입니다.",
     ),
     (
@@ -278,7 +278,7 @@ const FEATURES_EN: &[(&str, &str)] = &[
     (
         "Editor (Ctrl+Shift+J)",
         "Local and remote files in tabs. A remote file is read by the agent and written only when saved; changed there meanwhile, it says so. \
-         Syntax colours (about 200 languages), images and PDFs shown. Markdown is edited as the rendered document (Rich / Source), and \
+         Syntax colours (about 200 languages), images (SVG too) and PDFs shown; an SVG turns to its source and back (Picture / Source). Markdown is edited as the rendered document (Rich / Source), and \
          ```mermaid blocks show as diagrams.",
     ),
     (

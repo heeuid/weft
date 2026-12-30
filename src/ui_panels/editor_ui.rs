@@ -654,6 +654,12 @@ pub(in crate::ui_panels) fn tab_tip(t: &EditorTab, f: &Document) -> String {
     }
 }
 
+/// Whether the tab shows a picture, not text: an image, a PDF, an SVG not
+/// turned to its source (one that is not text has none to turn to).
+fn shows_picture(t: &crate::app::EditorTab, f: &crate::app::Document) -> bool {
+    crate::media::is_image(&f.path) || crate::media::is_pdf(&f.path) || (crate::media::is_svg(&f.path) && (t.rich || f.binary))
+}
+
 impl App {
     pub fn ui_editor(&mut self, ui: &mut Ui) {
         if self.win.editor.tabs.is_empty() {
@@ -888,6 +894,7 @@ impl App {
         let mut delete = false;
         let mut open_find = false;
         let mut copy = false;
+        let edit_id = self.editor_id(idx);
         let memo = self.is_memo(self.tab_doc(idx).unwrap());
         let lsp_st = self.lsp_status(idx);
         let mut lsp_do: Option<crate::lsp_app::LspDo> = None;
@@ -966,7 +973,16 @@ impl App {
                 if !f.scratch && !memo && ui.add_enabled(!f.loading, egui::Button::new(RichText::new("Reload").size(12.5))).clicked() {
                     reload = true;
                 }
-                if !f.binary && ui.selectable_label(t.read, RichText::new("Read").size(12.5)).on_hover_text("read mode: select and copy, no editing (click again to edit)").clicked() {
+                if crate::media::is_svg(&f.path) && !f.binary {
+                    // As markdown's: the view shown, a click for the other.
+                    let (label, tip) = if t.rich { ("Picture \u{21c4}", "the picture \u{00b7} click: its source, to edit") } else { ("Source \u{21c4}", "the source \u{00b7} click: the picture") };
+                    if ui.button(RichText::new(label).size(12.5)).on_hover_text(tip).clicked() {
+                        t.rich = !t.rich;
+                        // (The keyboard is on it: Ctrl+S saves in either view.)
+                        ui.memory_mut(|m| m.request_focus(edit_id));
+                    }
+                }
+                if !f.binary && !shows_picture(t, f) && ui.selectable_label(t.read, RichText::new("Read").size(12.5)).on_hover_text("read mode: select and copy, no editing (click again to edit)").clicked() {
                     t.read = !t.read;
                 }
                 if md::is_markdown(&f.path) {
@@ -1003,7 +1019,7 @@ impl App {
                         }
                     });
                 }
-                if !f.binary && !crate::media::is_image(&f.path) && !crate::media::is_pdf(&f.path)
+                if !f.binary && !shows_picture(t, f)
                     && ui.button(RichText::new("Find").size(12.5)).on_hover_text("find (Ctrl+F) and replace (Ctrl+H)").clicked() {
                         open_find = true;
                     }
@@ -1059,7 +1075,6 @@ impl App {
             return;
         }
         ui.separator();
-        let edit_id = self.editor_id(idx);
         if copy {
             let t = &mut self.win.editor.tabs[idx];
             let f = &mut self.model.docs[t.doc];
@@ -1076,8 +1091,9 @@ impl App {
         }
         // Find / replace (Ctrl+F / Ctrl+H while the editor has the keyboard).
         let text_file = {
-            let f = self.tab_doc(idx).unwrap();
-            !f.binary && !crate::media::is_image(&f.path) && !crate::media::is_pdf(&f.path)
+            let t = &self.win.editor.tabs[idx];
+            let f = &self.model.docs[t.doc];
+            !f.binary && !shows_picture(t, f)
         };
         let editing = ui.memory(|m| m.has_focus(edit_id)) || ui.memory(|m| m.has_focus(self.win.id("editor-find-q")) || m.has_focus(self.win.id("editor-find-r")));
         if text_file && editing {
@@ -1322,6 +1338,29 @@ impl App {
                 }
                 return;
             }
+        }
+        // (Not read yet, or not readable, which is said above: no picture.)
+        if crate::media::is_svg(&f.path) && shows_picture(t, f) {
+            let source = f.bytes.clone();
+            let source = source.as_ref().map_or(f.text.as_bytes(), |b| b.as_slice());
+            if !source.is_empty() || !(f.loading || f.error.is_some()) {
+                // Under it all: a click gives it the keyboard, as the text's.
+                let area = ui.available_rect_before_wrap();
+                if ui.interact(area, edit_id, egui::Sense::click()).clicked() {
+                    ui.memory_mut(|m| m.request_focus(edit_id));
+                }
+                crate::media::svg_view(ui, &mut t.svg, &f.path, source);
+            }
+            if save {
+                self.win.actions.push(Action::Save(idx));
+            }
+            if force {
+                self.save_file(idx, true);
+            }
+            if reload {
+                self.reload_file(idx);
+            }
+            return;
         }
         if t.rich && md::is_markdown(&f.path) && !f.binary {
             let readonly = f.loading;

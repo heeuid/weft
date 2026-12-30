@@ -862,7 +862,7 @@ pub struct SavedOpen {
 pub struct SavedFile {
     pub host: String,
     pub path: String,
-    /// Markdown shown rendered (else its source).
+    /// Markdown shown rendered, an SVG as a picture (else its source).
     pub rich: bool,
     pub read: bool,
 }
@@ -1841,7 +1841,8 @@ pub struct EditorTab {
     /// Find bar matches (byte ranges) to paint, and the current one.
     pub marks: std::sync::Arc<Vec<(usize, usize)>>,
     pub mark_cur: Option<(usize, usize)>,
-    /// Markdown shown rendered in place (false: plain source).
+    /// Markdown shown rendered in place, an SVG as a picture (false: plain
+    /// source).
     pub rich: bool,
     /// Read mode: selectable and copyable, not editable (markdown fully
     /// rendered, its markup never shown at the cursor).
@@ -1850,6 +1851,7 @@ pub struct EditorTab {
     pub copied_at: Option<Instant>,
     pub image: crate::media::ImageState,
     pub pdf: crate::media::PdfState,
+    pub svg: crate::media::SvgState,
     /// A diff's tab (crate::diffview), not a file.
     pub diff: Option<Box<crate::diffview::DiffDoc>>,
     /// A tool panel's tab (Help, Settings…: tools.rs), not a file.
@@ -1869,6 +1871,7 @@ impl EditorTab {
             copied_at: None,
             image: Default::default(),
             pdf: Default::default(),
+            svg: Default::default(),
             diff: None,
             tool: None,
         }
@@ -3507,19 +3510,22 @@ impl App {
                 Some(i) => self.front_tab(i),
                 None => {
                     let mut t = EditorTab::new(id);
-                    t.rich = crate::md::is_markdown(path);
+                    t.rich = crate::media::opens_rendered(path, line);
                     self.win.editor.tabs.push(t);
                     self.front_tab(self.win.editor.tabs.len() - 1);
                 }
             }
-            self.win.editor.tabs[self.win.editor.active].goto = Some(line.max(1));
+            let t = &mut self.win.editor.tabs[self.win.editor.active];
+            t.goto = Some(line.max(1));
+            // A place in an SVG's source: shown there, not as a picture.
+            t.rich &= crate::media::opens_rendered(path, line);
             return;
         }
         let mut d = Document::new(host, path);
         d.loading = true;
         let t = self.push_doc_tab(d);
         t.goto = Some(line.max(1));
-        t.rich = crate::md::is_markdown(path);
+        t.rich = crate::media::opens_rendered(path, line);
         self.request(host, Op::Read { path: path.into(), max: crate::media::read_limit(path) }, Pending::Open { path: path.into(), line });
     }
 

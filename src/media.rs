@@ -1,5 +1,6 @@
 //! Viewing non-text files in the editor: images (png, jpg, gif, webp, bmp,
-//! ico) and PDF (hayro, pure Rust). The bytes come through the agent like any
+//! ico), SVG (resvg; its source is text, edited as any) and PDF (hayro,
+//! pure Rust). The bytes come through the agent like any
 //! file (nothing is stored on the remote side) and are rendered here.
 
 use crate::theme;
@@ -17,6 +18,19 @@ pub fn is_image(path: &str) -> bool {
 
 pub fn is_pdf(path: &str) -> bool {
     ext(path) == "pdf"
+}
+
+/// An SVG: shown as a picture, its source a click away. (svgz: compressed,
+/// a picture only.)
+pub fn is_svg(path: &str) -> bool {
+    matches!(ext(path).as_str(), "svg" | "svgz")
+}
+
+/// Whether a file opened to `line` is first shown rendered: markdown, and an
+/// SVG unless a place in its source was asked for (a search's match, a
+/// path:line).
+pub fn opens_rendered(path: &str, line: usize) -> bool {
+    crate::md::is_markdown(path) || (is_svg(path) && line <= 1)
 }
 
 /// How much a read may bring back: text 8 MB, images and PDFs 64 MB.
@@ -105,22 +119,32 @@ pub fn image_view(ui: &mut Ui, st: &mut ImageState, path: &str, bytes: &[u8]) {
     let avail = ui.available_size() - vec2(0.0, 30.0);
     let fit = (avail.x / w as f32).min(avail.y / h as f32).min(1.0);
     let scale = st.zoom.unwrap_or(fit);
+    zoom_bar(ui, &mut st.zoom, scale, &format!("{w} \u{00d7} {h}"), bytes.len());
+    picture(ui, tex.id(), vec2(w as f32, h as f32) * scale, theme::is_light());
+}
+
+/// Fit, 1:1, smaller and bigger, and what is shown at what size.
+fn zoom_bar(ui: &mut Ui, zoom: &mut Option<f32>, scale: f32, size: &str, bytes: usize) {
     ui.horizontal(|ui| {
-        if ui.selectable_label(st.zoom.is_none(), "Fit").on_hover_text("fit the panel").clicked() {
-            st.zoom = None;
+        if ui.selectable_label(zoom.is_none(), "Fit").on_hover_text("fit the panel").clicked() {
+            *zoom = None;
         }
-        if ui.selectable_label(st.zoom == Some(1.0), "1:1").on_hover_text("actual pixels").clicked() {
-            st.zoom = Some(1.0);
+        if ui.selectable_label(*zoom == Some(1.0), "1:1").on_hover_text("actual pixels").clicked() {
+            *zoom = Some(1.0);
         }
         if ui.button("\u{2212}").clicked() {
-            st.zoom = Some((scale / 1.25).max(0.02));
+            *zoom = Some((scale / 1.25).max(0.02));
         }
         if ui.button("+").clicked() {
-            st.zoom = Some((scale * 1.25).min(32.0));
+            *zoom = Some((scale * 1.25).min(32.0));
         }
-        ui.label(RichText::new(format!("{w} \u{00d7} {h} \u{00b7} {:.0}% \u{00b7} {}", scale * 100.0, crate::widgets::human_size(bytes.len() as u64))).size(11.5).color(theme::text_faint()));
+        ui.label(RichText::new(format!("{size} \u{00b7} {:.0}% \u{00b7} {}", scale * 100.0, crate::widgets::human_size(bytes as u64))).size(11.5).color(theme::text_faint()));
     });
-    let shown = vec2(w as f32, h as f32) * scale;
+}
+
+/// A picture `shown` big, centered, scrollable when larger than the room,
+/// on a checkerboard (`on_light`: a light one).
+fn picture(ui: &mut Ui, tex: egui::TextureId, shown: egui::Vec2, on_light: bool) {
     ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
         let area = vec2(ui.available_width().max(shown.x), ui.available_height().max(shown.y));
         let (rect, _) = ui.allocate_exact_size(area, egui::Sense::hover());
@@ -128,7 +152,7 @@ pub fn image_view(ui: &mut Ui, st: &mut ImageState, path: &str, bytes: &[u8]) {
         // A checkerboard under transparent pixels.
         let painter = ui.painter_at(rect);
         let cell = 10.0;
-        let (light, dark) = if theme::is_light() { (Color32::from_gray(245), Color32::from_gray(225)) } else { (Color32::from_gray(58), Color32::from_gray(44)) };
+        let (light, dark) = if on_light { (Color32::from_gray(245), Color32::from_gray(225)) } else { (Color32::from_gray(58), Color32::from_gray(44)) };
         painter.rect_filled(img, CornerRadius::ZERO, light);
         let visible = img.intersect(ui.clip_rect());
         let (x0, y0) = (((visible.left() - img.left()) / cell).floor() as i32, ((visible.top() - img.top()) / cell).floor() as i32);
@@ -141,8 +165,149 @@ pub fn image_view(ui: &mut Ui, st: &mut ImageState, path: &str, bytes: &[u8]) {
                 }
             }
         }
-        painter.image(tex.id(), img, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        painter.image(tex, img, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     });
+}
+
+/// An SVG drawn: of which source, its own size, and the pixels at a width.
+struct SvgDrawn {
+    of: u64,
+    result: Result<([f32; 2], egui::ColorImage), String>,
+}
+
+/// An SVG being viewed: drawn in the background at the size it is shown,
+/// again after zooming (sharp at any) and when its source changes.
+#[derive(Default)]
+pub struct SvgState {
+    tex: Option<egui::TextureHandle>,
+    /// Its own size (its width and height, else its viewBox's).
+    size: [f32; 2],
+    error: Option<String>,
+    /// The source the picture (or the error) is of.
+    of: Option<u64>,
+    zoom: Option<f32>,
+    /// Being drawn; what came of it.
+    drawing: Option<std::sync::mpsc::Receiver<SvgDrawn>>,
+    drawn: bool,
+}
+
+impl SvgState {
+    /// As `ImageState::unload_hidden`.
+    pub fn unload_hidden(&mut self) {
+        if !std::mem::take(&mut self.drawn) {
+            self.tex = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pixels_wide(&self) -> Option<usize> {
+        self.tex.as_ref().map(|t| t.size()[0])
+    }
+}
+
+/// The most pixels an SVG is drawn at (128 MB); shown bigger, it is stretched.
+const SVG_PIXELS: f32 = 32.0 * 1024.0 * 1024.0;
+
+/// The pixels an SVG of `size` is drawn at, `want` times its size: no side
+/// over what a GPU takes, not too many in all, at least one each way.
+fn svg_pixels(size: [f32; 2], want: f32) -> [u32; 2] {
+    let [w, h] = size;
+    let scale = want.min(MAX_SIDE as f32 / w.max(h)).min((SVG_PIXELS / (w * h)).sqrt());
+    size.map(|s| ((s * scale).round() as u32).clamp(1, MAX_SIDE))
+}
+
+/// An SVG's source (or svgz's bytes) at `scale` of its own size; None: as
+/// big as fits `room` (never bigger than its own), by `ppp` pixels a point.
+fn render_svg(source: &[u8], zoom: Option<f32>, room: egui::Vec2, ppp: f32) -> Result<([f32; 2], egui::ColorImage), String> {
+    use resvg::{tiny_skia, usvg};
+    // (A mark some editors put before the text: not XML.)
+    let source = source.strip_prefix(b"\xef\xbb\xbf").unwrap_or(source);
+    let tree = usvg::Tree::from_data(source, crate::mermaid::svg_options()).map_err(|e| e.to_string())?;
+    let size = [tree.size().width(), tree.size().height()];
+    let [w, h] = svg_pixels(size, zoom.unwrap_or_else(|| fit(size, room)) * ppp);
+    let mut pix = tiny_skia::Pixmap::new(w, h).ok_or("too large to draw")?;
+    let by = tiny_skia::Transform::from_scale(pix.width() as f32 / size[0], pix.height() as f32 / size[1]);
+    resvg::render(&tree, by, &mut pix.as_mut());
+    Ok((size, egui::ColorImage::from_rgba_premultiplied([pix.width() as usize, pix.height() as usize], pix.data())))
+}
+
+/// The scale at which `size` fits `room`, never bigger than it is.
+fn fit(size: [f32; 2], room: egui::Vec2) -> f32 {
+    (room.x / size[0]).min(room.y / size[1]).clamp(0.001, 1.0)
+}
+
+/// The SVG and its toolbar, as an image's. Its paper is a light one in any
+/// theme: SVGs are drawn for a page (black where no color is said).
+pub fn svg_view(ui: &mut Ui, st: &mut SvgState, path: &str, source: &[u8]) {
+    st.drawn = true;
+    let of = egui::util::hash(source);
+    if let Some(rx) = &st.drawing {
+        match rx.try_recv() {
+            Ok(d) => {
+                st.drawing = None;
+                st.of = Some(d.of);
+                match d.result {
+                    Ok((size, img)) => {
+                        (st.size, st.error) = (size, None);
+                        st.tex = Some(load_texture(ui.ctx(), format!("svg:{path}"), img));
+                    }
+                    Err(e) => (st.tex, st.error) = (None, Some(e)),
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            // (The drawing itself failed.)
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                st.drawing = None;
+                (st.of, st.tex, st.error) = (Some(of), None, Some("it could not be drawn".into()));
+            }
+        }
+    }
+    let room = (ui.available_size() - vec2(0.0, 30.0)).max(vec2(16.0, 16.0));
+    let ppp = ui.ctx().pixels_per_point();
+    let scale = st.zoom.unwrap_or_else(|| if st.tex.is_some() { fit(st.size, room) } else { 1.0 });
+    let stale = match &st.tex {
+        _ if st.of != Some(of) => true,
+        None => st.error.is_none(),
+        Some(t) => {
+            // (As it will be drawn, its bounds too: one that could not be
+            // had would be drawn again for ever.)
+            let want = svg_pixels(st.size, scale * ppp);
+            t.size().iter().zip(want).any(|(&have, want)| (have as f32 - want as f32).abs() > (want as f32 * 0.02).max(1.0))
+        }
+    };
+    if stale && st.drawing.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (source, zoom, ctx) = (source.to_vec(), st.zoom, ui.ctx().clone());
+        // (Room for a deeply nested drawing.)
+        let started = std::thread::Builder::new().name("svg".into()).stack_size(16 << 20).spawn(move || {
+            // (Told even if drawing panics: `tx` goes, then the repaint.)
+            struct Wake(egui::Context);
+            impl Drop for Wake {
+                fn drop(&mut self) {
+                    self.0.request_repaint();
+                }
+            }
+            let _wake = Wake(ctx);
+            let tx = tx;
+            let _ = tx.send(SvgDrawn { of, result: render_svg(&source, zoom, room, ppp) });
+        });
+        match started {
+            Ok(_) => st.drawing = Some(rx),
+            Err(e) => (st.of, st.tex, st.error) = (Some(of), None, Some(e.to_string())),
+        }
+    }
+    if let Some(e) = &st.error {
+        ui.label(RichText::new(format!("can't show this image: {e}")).color(theme::error()));
+        return;
+    }
+    let Some(tex) = st.tex.clone() else {
+        ui.spinner();
+        return;
+    };
+    let [w, h] = st.size;
+    let side = |s: f32| format!("{}", (s * 10.0).round() / 10.0);
+    zoom_bar(ui, &mut st.zoom, scale, &format!("{} \u{00d7} {}", side(w), side(h)), source.len());
+    picture(ui, tex.id(), vec2(w, h) * scale, true);
 }
 
 type Rendered = (usize, u32, u32, Vec<u8>);
@@ -329,10 +494,84 @@ mod tests {
         assert!(is_image("a/b/Photo.JPG"));
         assert!(is_image("x.webp"));
         assert!(!is_image("x.rs"));
+        assert!(is_svg("Logo.SVG") && is_svg("a.svgz") && !is_svg("svg") && !is_image("a.svg"));
+        assert!(opens_rendered("a.svg", 0) && opens_rendered("a.svg", 1) && !opens_rendered("a.svg", 12));
+        assert!(opens_rendered("a.md", 12) && !opens_rendered("a.rs", 0));
         assert!(!is_image("noext"));
         assert!(is_pdf("Report.PDF"));
         assert_eq!(read_limit("a.pdf"), 64 * 1024 * 1024);
         assert_eq!(read_limit("a.rs"), 8 * 1024 * 1024);
+    }
+
+    const ROOM: egui::Vec2 = egui::Vec2::splat(1000.0);
+
+    fn svg(source: &str, zoom: Option<f32>) -> Result<([f32; 2], egui::ColorImage), String> {
+        render_svg(source.as_bytes(), zoom, ROOM, 1.0)
+    }
+
+    /// An SVG drawn at the size asked for: sharp when bigger, smaller to fit
+    /// (never bigger than its own by itself), clear where nothing is.
+    #[test]
+    fn draws_an_svg_at_any_size() {
+        let src = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="10" fill="#f00"/></svg>"##;
+        let (size, img) = svg(src, None).unwrap();
+        assert_eq!((size, img.size), ([20.0, 10.0], [20, 10]));
+        assert_eq!((img[(2, 5)], img[(15, 5)]), (Color32::from_rgb(255, 0, 0), Color32::TRANSPARENT));
+        let (_, big) = svg(src, Some(8.0)).unwrap();
+        assert_eq!(big.size, [160, 80]);
+        assert_eq!((big[(79, 40)], big[(80, 40)]), (Color32::from_rgb(255, 0, 0), Color32::TRANSPARENT), "drawn again, not stretched");
+        assert_eq!(render_svg(src.as_bytes(), None, vec2(10.0, 10.0), 2.0).unwrap().1.size, [20, 10], "to fit, by the screen's scale");
+        // No width and height: the viewBox's. A mark before the text.
+        let (size, _) = svg("\u{feff}<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 200'/>", None).unwrap();
+        assert_eq!(size, [300.0, 200.0]);
+        for bad in ["", "not an svg", "<svg", "<html/>"] {
+            assert!(svg(bad, None).is_err(), "{bad:?}");
+        }
+    }
+
+    /// However big an SVG says it is or is zoomed, what is drawn stays
+    /// within what the GPU and memory take.
+    #[test]
+    fn a_huge_svg_is_drawn_within_bounds() {
+        for (size, want) in [([1e6, 1e6], 1.0), ([20.0, 10.0], 1e6), ([1e7, 1.0], 1.0), ([0.001, 0.001], 1.0)] {
+            let [w, h] = svg_pixels(size, want);
+            assert!((1..=MAX_SIDE).contains(&w) && (1..=MAX_SIDE).contains(&h), "{size:?}: {w} x {h}");
+            assert!(w as f32 * h as f32 <= SVG_PIXELS * 1.01, "{size:?}: {w} x {h}");
+        }
+        let (_, img) = svg("<svg xmlns='http://www.w3.org/2000/svg' width='10000000' height='1'/>", Some(1.0)).unwrap();
+        assert_eq!(img.size, svg_pixels([1e7, 1.0], 1.0).map(|n| n as usize), "drawn as reckoned: not drawn again for ever");
+    }
+
+    /// Text in an SVG is drawn, Hangul too, whatever font it names.
+    #[test]
+    fn an_svg_draws_its_text() {
+        for text in ["Hello", "\u{d55c}\u{ae00}"] {
+            let src = format!("<svg xmlns='http://www.w3.org/2000/svg' width='100' height='40'><text x='5' y='30' font-size='24' font-family='No Such Font'>{text}</text></svg>");
+            let (_, img) = svg(&src, None).unwrap();
+            let inked = img.pixels.iter().filter(|p| p.a() > 128).count();
+            // (A bare CI machine may have no Hangul font.)
+            assert!(inked > 20 || (text != "Hello" && !cfg!(windows)), "{text}: {inked} pixels");
+        }
+    }
+
+    /// An SVG that points at a file is drawn without it: one from another
+    /// host must not read this PC's files or reach for a share. A picture
+    /// inside it is drawn.
+    #[test]
+    fn an_svg_reads_no_files() {
+        use base64::Engine;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 255, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let file = std::env::temp_dir().join(format!("weft-svg-{}.png", std::process::id()));
+        std::fs::write(&file, png.get_ref()).unwrap();
+        let with = |href: &str| {
+            let src = format!("<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><image href='{href}' width='4' height='4'/></svg>");
+            svg(&src, None).unwrap().1[(2, 2)]
+        };
+        assert_eq!(with(&file.display().to_string()), Color32::TRANSPARENT, "a file of this PC");
+        let inside = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.get_ref()));
+        assert_eq!(with(&inside), Color32::from_rgb(0, 0, 255), "a picture inside it");
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

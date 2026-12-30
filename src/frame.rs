@@ -136,6 +136,7 @@ impl App {
         for f in &mut self.win.editor.tabs {
             f.image.unload_hidden();
             f.pdf.unload_hidden();
+            f.svg.unload_hidden();
         }
 
         // A running command's time badge counts seconds: once a second is

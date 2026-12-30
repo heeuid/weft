@@ -218,6 +218,81 @@ fn hidden_images_leave_the_gpu() {
     assert!(!img.image.has_texture(), "behind another tab: unloaded");
 }
 
+/// An SVG opens as a picture, as a png does; one button turns to its source
+/// and back, what is typed there shows in the picture, zooming draws it
+/// again, Ctrl+S saves from either. A place in it opens the source.
+#[test]
+fn an_svg_is_a_picture_and_its_source() {
+    let mut h = Harness::new(json!({"sidebar": false}));
+    let file = h.dir.join("logo.svg");
+    let draw = |w: u32, color: &str| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"20\"><rect width=\"{w}\" height=\"20\" fill=\"{color}\"/></svg>\n");
+    std::fs::write(&file, draw(40, "red")).unwrap();
+    let path = file.display().to_string().replace('\\', "/");
+    h.app.open_file("local", &path, 1);
+    let tab = |h: &Harness| h.app.win.editor.tabs.iter().position(|t| h.app.model.docs[t.doc].path == path).unwrap();
+    let wide = |h: &Harness| h.app.win.editor.tabs[tab(h)].svg.pixels_wide();
+    assert!(h.wait_for(30.0, |h| wide(h) == Some(40)), "drawn: {:?}", h.texts);
+    h.frames(2);
+    assert!(h.shows("Picture \u{21c4}") && h.shows("40 \u{00d7} 20") && !h.shows("<rect"), "a picture: {:?}", h.texts);
+    assert!(!h.has("Find") && !h.has("Read"), "nothing to find or read in a picture");
+    // Bigger: drawn again at that size. (The + beside 1:1: there are others.)
+    let row = h.at_exact("1:1");
+    let plus = h.texts.iter().filter(|(t, r)| t == "+" && (r.center().y - row.y).abs() < 6.0 && r.center().x > row.x).map(|(_, r)| r.center()).min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    h.click(plus);
+    assert!(h.wait_for(30.0, |h| wide(h) == Some(50)), "zoomed: {:?}", wide(&h));
+    h.click_text("1:1");
+    // Its source, and what is typed there.
+    h.click_text("Picture \u{21c4}");
+    h.frames(2);
+    assert!(h.shows("Source \u{21c4}") && h.shows("<rect") && h.has("Find"), "the source: {:?}", h.texts);
+    let i = tab(&h);
+    let doc = h.app.win.editor.tabs[i].doc;
+    h.app.model.docs[doc].text = draw(60, "blue");
+    h.app.model.docs[doc].dirty = true;
+    h.click_text("Source \u{21c4}");
+    assert!(h.wait_for(30.0, |h| wide(h) == Some(60)), "as edited, not saved yet: {:?}", wide(&h));
+    h.frames(2);
+    assert!(h.shows("\u{25cf} unsaved"));
+    h.key(Key::S, CTRL);
+    assert!(h.wait_for(20.0, |h| !h.app.model.docs[doc].dirty), "saved from the picture");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), draw(60, "blue"));
+    // Broken: said, and mended in the source.
+    h.app.model.docs[doc].text = "<svg".into();
+    assert!(h.wait_for(30.0, |h| h.shows("can't show this image")), "said: {:?}", h.texts);
+    assert!(h.shows("Picture \u{21c4}"), "the way to its source stays");
+    h.app.model.docs[doc].text = draw(30, "red");
+    assert!(h.wait_for(30.0, |h| wide(h) == Some(30)), "mended");
+    // Behind another tab: off the GPU, and back.
+    let txt = h.dir.join("a.txt");
+    std::fs::write(&txt, "hello").unwrap();
+    h.app.open_file("local", &txt.display().to_string().replace('\\', "/"), 1);
+    h.frames(3);
+    assert_eq!(wide(&h), None, "hidden: unloaded");
+    // A place in it: the source, there.
+    h.app.open_file("local", &path, 2);
+    h.frames(3);
+    assert!(h.shows("Source \u{21c4}") && h.shows("<rect"), "line 2: {:?}", h.texts);
+    // As it was shown, after a restart.
+    h.app.model.docs[doc].dirty = false;
+    h.restart();
+    assert!(h.wait_for(30.0, |h| h.shows("Source \u{21c4}")), "the source again: {:?}", h.texts);
+}
+
+/// A compressed SVG (svgz) is a picture with no source to turn to.
+#[test]
+fn an_svgz_is_a_picture() {
+    let mut h = Harness::new(json!({"sidebar": false}));
+    let file = h.dir.join("dot.svgz");
+    // `<svg xmlns='http://www.w3.org/2000/svg' width='7' height='5'/>` in gzip.
+    use base64::Engine;
+    std::fs::write(&file, base64::engine::general_purpose::STANDARD.decode("H4sIAAAAAAACCrMpLktXqMjNySu2Vc8oKSmw0tcvLy/XKzfWyy9K1zcyMDDQB6pQVyjPTCnJsFU3V1fISM1MzyixVTdV17cDADphov0+AAAA").unwrap()).unwrap();
+    let path = file.display().to_string().replace('\\', "/");
+    h.app.open_file("local", &path, 1);
+    assert!(h.wait_for(30.0, |h| h.app.win.editor.tabs.iter().any(|t| t.svg.pixels_wide() == Some(7))), "drawn: {:?}", h.texts);
+    h.frames(2);
+    assert!(!h.shows("Picture \u{21c4}") && !h.shows("Source \u{21c4}"), "no source: {:?}", h.texts);
+}
+
 /// Esc closes the composer, the scrollback search and the editor's find bar.
 /// (egui takes the focus away on Esc before the frame; they waited for a
 /// focus they no longer had, and stayed open.)

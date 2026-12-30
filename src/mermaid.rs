@@ -327,23 +327,39 @@ fn read_all<R: std::io::Read + Send + 'static>(r: Option<R>) -> std::thread::Joi
 }
 
 /// SVG options with the system fonts, built once (loading them takes ~30 ms,
-/// over a second on a cold first run, so never on the UI thread).
-fn svg_options() -> &'static resvg::usvg::Options<'static> {
+/// over a second on a cold first run, so never on the UI thread). For
+/// diagrams and SVG files (media.rs): neither reads a file it points at.
+pub(crate) fn svg_options() -> &'static resvg::usvg::Options<'static> {
     use resvg::usvg;
     static OPT: OnceLock<usvg::Options<'static>> = OnceLock::new();
     OPT.get_or_init(|| {
         let mut opt = usvg::Options::default();
         let db = opt.fontdb_mut();
         db.load_system_fonts();
-        // mermaid-svg asks for "sans-serif".
-        db.set_sans_serif_family("Segoe UI");
-        db.set_monospace_family("Cascadia Mono");
-        opt.font_family = "Segoe UI".into();
+        // The families by kind, the first of each installed (mermaid-svg asks
+        // for "sans-serif"; a name not installed becomes the serif one, and
+        // text with neither is not drawn at all).
+        let first = |db: &usvg::fontdb::Database, names: &[&str]| {
+            let has = |n: &str| db.faces().any(|f| f.families.iter().any(|(name, _)| name == n));
+            let any = || db.faces().next().and_then(|f| f.families.first()).map(|(n, _)| n.clone());
+            names.iter().find(|n| has(n)).map(|n| n.to_string()).or_else(any).unwrap_or_else(|| names[0].into())
+        };
+        let sans = first(db, &["Segoe UI", "Helvetica Neue", "Noto Sans", "DejaVu Sans", "Liberation Sans", "Ubuntu", "Cantarell", "Arial"]);
+        let serif = first(db, &["Times New Roman", "Noto Serif", "DejaVu Serif", "Liberation Serif", &sans]);
+        let mono = first(db, &["Cascadia Mono", "Consolas", "Menlo", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", "Ubuntu Mono", &sans]);
+        db.set_sans_serif_family(&sans);
+        db.set_serif_family(&serif);
+        db.set_monospace_family(&mono);
+        opt.font_family = sans;
+        // A file or address it points at is not read: an SVG from another
+        // host must not reach this PC's files, or a share by its name.
+        opt.image_href_resolver.resolve_string = Box::new(|_, _| None);
         // Hangul: Malgun Gothic, not the first face that has the glyph (Batang, serif).
         let default_fallback = usvg::FontResolver::default_fallback_selector();
         opt.font_resolver.select_fallback = Box::new(move |c, exclude, db| {
             let weight = exclude.first().and_then(|id| db.face(*id)).map(|f| f.weight).unwrap_or_default();
-            let q = usvg::fontdb::Query { families: &[usvg::fontdb::Family::Name("Malgun Gothic")], weight, ..Default::default() };
+            let hangul = ["Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "NanumGothic"].map(usvg::fontdb::Family::Name);
+            let q = usvg::fontdb::Query { families: &hangul, weight, ..Default::default() };
             if let Some(id) = db.query(&q) {
                 if !exclude.contains(&id) {
                     return Some(id);

@@ -5,6 +5,18 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## 0.22.3
+
+Changed
+- **SVG files open as pictures**, as png and jpg do (they opened as text
+  only). "Picture ⇄" in the toolbar turns to the source and back; what is
+  edited there shows in the picture at once, and zooming in stays sharp.
+  A file or address an SVG points at is not read, wherever it came from.
+
+Fixed
+- **Diagrams and SVGs have their text on Linux and macOS too**, whatever
+  fonts are installed: weft asked for Windows' by name.
+
 ## 0.22.2
 
 Fixed

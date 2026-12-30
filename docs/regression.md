@@ -447,6 +447,9 @@ What the numbers don't show:
 | A file is laid out when it changes, not once a frame; again with new fonts | `regress::the_editor_lays_a_file_out_once` |
 | Tables far down a document are drawn when scrolled to | `regress::tables_far_down_a_document_are_drawn_when_reached` |
 | Images, PDF pages | `media::tests::*` |
+| An SVG is drawn at the size it is shown (sharp when bigger, within what the GPU takes), its text too, and reads no file it points at | `media::tests::draws_an_svg_at_any_size`, `media::tests::a_huge_svg_is_drawn_within_bounds`, `media::tests::an_svg_draws_its_text`, `media::tests::an_svg_reads_no_files` |
+| An SVG opens as a picture; one button turns to its source and back, edits show in the picture, zooming draws it again, Ctrl+S from either, a broken one said and mended, hidden it leaves the GPU, a place in it opens the source, shown again as it was after a restart | `regress::an_svg_is_a_picture_and_its_source` |
+| A compressed SVG (svgz): a picture, no source button | `regress::an_svgz_is_a_picture` |
 | Mermaid; where mermaid-cli is found on Windows | `mermaid::tests::*`, `mermaid::win::*` |
 | A table selection stays with its table when another scrolls out of view | `regress::a_table_selection_stays_with_its_table` |
 | A selection dragged over a table while editing: the table stays rendered until the button is let go (it opened as source under the pointer, moved the lines and closed again, at every frame) | `regress::a_drag_over_a_table_does_not_flicker` |
