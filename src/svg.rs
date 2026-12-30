@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 const MAX_PIXELS: f32 = 32.0 * 1024.0 * 1024.0;
 
 /// What the drawing weft may take.
-const MEMORY: usize = 2 << 30;
+const MEMORY: usize = 1 << 30;
 const SECONDS: u64 = 15;
 
 /// Its exit codes: out of time, over its memory (where it sees that

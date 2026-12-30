@@ -706,8 +706,10 @@ pub fn limit_memory(bytes: usize) -> std::io::Result<()> {
     }
     #[cfg(unix)]
     {
-        // SAFETY: a plain struct. (Ended so is expected: no core left.)
-        unsafe { libc::setrlimit(libc::RLIMIT_CORE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 }) };
+        // (Ended so is expected: no dump. On Linux a limit of 0 to its size
+        // does not stop one handed to a program, as Ubuntu's and WSL's: all
+        // of the memory was written out, for minutes.)
+        crate::secret::harden_process();
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
