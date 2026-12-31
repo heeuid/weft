@@ -185,6 +185,8 @@ egui 메모리에 두지 않고 `WindowView`에 둡니다. egui id가 꼭 필요
    `WindowView`로 옮깁니다.
 5. 파일 나누기: (완료) ui_panels.rs → tabbar, status, side/*, editor_ui, palette, dialogs/*,
    commands. (완료) host.rs → conn, local_ops, profile, boot(셸·에이전트 시작 명령).
+   (완료) app.rs → app/*(settings, layout, session, pane, terminals, hosts, events, replies, docs,
+   side, memos, completion). 긴 그리기 함수(패널, 에디터, diff, Files, Git, 로그)는 단계마다 함수 하나로.
 6. (완료, `src/structure.rs`) 구조 테스트(`doccheck`처럼 CI에서 깨지게):
    - weft-core에 egui가 없음
    - model 쪽 파일이 그리기 API를 쓰지 않음

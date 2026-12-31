@@ -29,7 +29,7 @@ fn sources(dir: &str) -> Vec<(PathBuf, String)> {
 
 /// The app's own code, its test-only files left out.
 fn app_sources() -> Vec<(PathBuf, String)> {
-    sources("src").into_iter().filter(|(p, _)| !["regress.rs", "testkit.rs", "doccheck.rs", "structure.rs"].iter().any(|f| p.ends_with(f))).collect()
+    sources("src").into_iter().filter(|(p, _)| !["regress.rs", "testkit.rs", "doccheck.rs", "structure.rs", "tests.rs"].iter().any(|f| p.ends_with(f))).collect()
 }
 
 fn rel(p: &Path) -> String {

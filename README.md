@@ -440,10 +440,15 @@ crates/weft-core/ 화면 없이 도는 부분 (GUI 의존성 없음)
   find.rs editfind.rs records.rs secret.rs   찾기, 기록, 메모리 속 비밀번호
 crates/weft-draw/ 그리기 공통 (egui): theme.rs fontfix.rs icons.rs highlight.rs md.rs keys.rs
 src/              앱: 상태와 화면 (아래)
-src/app.rs        상태/로직, 레이아웃, 요청/응답, 액션
-src/ui_term.rs    그리드 렌더링 + 블록 크롬 + 입력 + 컴포저/검색
+src/app.rs        앱 시작, 액션, 알림. 나머지는 src/app/ 아래:
+  settings layout session     설정, 패널·창 나눔의 배치, 다시 켤 때 이어지는 것
+  pane terminals hosts        터미널 하나, 열고 닫고 나누기, 호스트와 셸
+  events replies              매 프레임 들어온 것, 에이전트 요청과 답
+  docs side memos completion  열린 파일, 사이드 패널 상태, 메모, 경로 완성
+src/ui_term.rs    그리드 렌더링 + 블록 크롬 + 컴포저/검색; src/ui_term/pane/* 패널 하나의 입력·그리기·메뉴
 src/widgets.rs    인라인 위젯
 src/ui_panels/    commands(명령·키) tabbar status layout side/* editor_ui palette dialogs/*(창·메뉴·토스트)
+src/gitui/ gitlog_ui/ diffview/   Git 탭, 로그, diff 탭
 src/mermaid.rs    다이어그램 렌더링(내장/mmdc)/캐시   src/media.rs  이미지·PDF 보기
 src/fileops.rs confirm.rs transfer.rs   파일 작업, 닫기 전에 묻기, 파일 전송
 src/frame.rs      한 프레임 (창과 테스트가 같은 것을 돌림)   src/testkit.rs regress.rs  화면 테스트

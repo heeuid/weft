@@ -120,7 +120,7 @@ What the numbers don't show:
 | Korean IME (composition, Enter, Backspace) | `ui_term::tests::text_during_composition_follows_the_commit`, `enter_during_composition_is_sent_once_after_the_syllable`, `hangul_backspace_edits_the_syllable_not_the_app`, `ime_position_is_never_missing_and_frozen_while_composing` |
 | Folds | `ui_term::tests::folds_collapse_rows` |
 | Pane split junctions; zoom | `ui_term::tests::junction_where_three_panes_meet`, `zoom_shows_only_active_pane_full_size` |
-| Drag a pane header to move it | `ui_term::tests::dragging_a_pane_header_moves_the_pane`, `app::node_tests::*` |
+| Drag a pane header to move it | `ui_term::tests::dragging_a_pane_header_moves_the_pane`, `app::layout::node_tests::*` |
 | Windows: terminals run on Windows' own console host, or a conpty.dll the setting names or that is beside weft.exe; never one found on PATH; About and Display test say which | `pty::tests::the_console_host_is_the_settings_or_the_one_beside_or_windows_own`, `terminals_run_on_windows_own_console_host_by_default`, `regress::the_version_is_shown` |
 | A closed terminal's console host goes too (it stayed for good, using a core) | `pty::tests::a_dropped_terminal_is_closed_before_the_end`, `cursor_reports_are_told_from_other_input`, `the_first_cursor_report_fits_the_screen_it_was_opened_with` |
 | A restart's new weft, started while the terminals are open, holds none of them: they close and their console hosts go while it runs on | `pty::tests::a_process_started_meanwhile_keeps_no_terminal_open` |
@@ -244,7 +244,7 @@ What the numbers don't show:
 | The serial log writer keeps a character cut in two by a read whole; its file name and title | `serial_log::tests::the_writer_keeps_characters_whole` |
 | A serial log view as text, with times and > before what was sent; which way each choice shows | `serial_log::tests::a_view_as_text` |
 | Ctrl+Shift+Z is redo in a text field | `ui_panels::commands::tests::redo_key_stays_with_a_text_field` |
-| Tab drag reorder; narrow tab rows; tabs too wide share the room (the widest give up first); which tabs a tab's menu closes | `ui_panels::strip::tests::dragged_tab_lands_between_tabs`, `narrow_tab_rows_keep_the_open_tab`, `wide_tabs_give_up_room_first`, `app::close_tests::*` |
+| Tab drag reorder; narrow tab rows; tabs too wide share the room (the widest give up first); which tabs a tab's menu closes | `ui_panels::strip::tests::dragged_tab_lands_between_tabs`, `narrow_tab_rows_keep_the_open_tab`, `wide_tabs_give_up_room_first`, `app::terminals::close_tests::*` |
 | Palette reopens full height, at the top | `regress::palette_reopens_full_height_at_the_top` |
 | Palette: fuzzy by default; text, glob, regex; mode kept | `ui_panels::palette::tests::the_palette_matches_fuzzy_text_glob_or_regex`, `regress::the_palette_is_fuzzy_and_its_mode_is_kept` |
 | Version in Help and About; the version line; CHANGELOG has it | `regress::the_version_is_shown`, `version::tests::the_version_line` |
@@ -376,7 +376,7 @@ What the numbers don't show:
 
 | What | Test |
 |---|---|
-| Panels move anywhere; junctions; hidden keep place | `app::layout_tests::*`, `app::tests::layout_split_and_remove` |
+| Panels move anywhere; junctions; hidden keep place | `app::layout::layout_tests::*`, `app::tests::layout_split_and_remove` |
 | The Git tab's Branches: branches, a remote's, tags and stashes listed; check out, rename in place, stash with a message and pop, a tag deleted at a second press, a branch shown in the Log | `regress::the_branches_section_checks_out_renames_stashes_and_deletes` |
 | Refs and stashes read (a remote's HEAD left out, the one checked out); each act's git arguments, never an option | `gitrefs::tests::refs_and_stashes_are_read`, `gitrefs::tests::each_act_asks_git` |
 | The editor's Tabs list shows every open tab by kind (files, git) and every memo, one search, a click goes to the tab | `regress::the_tabs_list_shows_each_kind_and_goes_to_a_tab` |
@@ -384,8 +384,8 @@ What the numbers don't show:
 | Each tool panel has its own title (its id), found again by it | `tools::tests::every_tool_has_its_own_title` |
 | Help, Settings, Keyboard shortcuts, the serial log open in the editor as a tab (title-bar button): popup gone, drawn in the tab, Esc leaves it, its command shows the tab; "open as a popup again" pops it out still open; the tab's × closes it, the tool closing itself closes its tab; the status bar's ? shows the tab; its editor minimized, F1 brings it back; Settings' tab closed with settings.json edits not applied stays a popup; the keyboard in a popup, Ctrl+F4 closes no tab under it; Fonts has no such button | `regress::tools_open_in_the_editor` |
 | The Tabs list closes every tab of a kind: a × by each heading (files, Git, open memos) and "Close file tabs" etc. in a tab's menu (dimmed for the only one of its kind); unsaved changes asked first; a search does not narrow it | `regress::the_tabs_list_closes_a_kind` |
-| A border dragged changes only the two panels beside it (terminal | side dragged, the editor left of the terminal changed too) | `app::layout_tests::a_border_moves_its_two_panels_only` |
-| Split side panels / editors; old settings load | `app::layout_tests::a_second_editor_beside_the_first`, `settings_from_before_split_panels_still_load`, `ui_term::tests::dragging_a_pane_header_moves_the_pane` (second editor by its grip) |
+| A border dragged changes only the two panels beside it (terminal | side dragged, the editor left of the terminal changed too) | `app::layout::layout_tests::a_border_moves_its_two_panels_only` |
+| Split side panels / editors; old settings load | `app::layout::layout_tests::a_second_editor_beside_the_first`, `settings_from_before_split_panels_still_load`, `ui_term::tests::dragging_a_pane_header_moves_the_pane` (second editor by its grip) |
 | Side panels following the terminal | `ui_panels::layout::tests::side_panels_that_follow_the_terminal_follow_it` |
 | Files follows the terminal that has the keyboard: a click on a tab, Alt+number, Ctrl+Shift+Tab, the tab left after one is closed, a click in a pane of a split; switched on it goes there at once, switched off it stays (a tab click left it in the folder of the tab before) | `regress::files_follow_the_terminal_that_has_the_keyboard` |
 | Side panels and editors split, without overlapping | `regress::panels_split` |
