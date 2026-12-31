@@ -1,5 +1,10 @@
 //! The editor: its tabs, text (laid out once and kept), markdown in place with its tables, find and replace, a conflict's bar.
 
+mod code;
+mod find_bar;
+mod tabs;
+mod toolbar;
+
 use super::*;
 
 #[derive(Clone, Default)]
@@ -661,219 +666,16 @@ fn shows_picture(t: &crate::app::EditorTab, f: &crate::app::Document) -> bool {
 }
 
 impl App {
+    /// The editor panel: its tabs, and the one shown.
     pub fn ui_editor(&mut self, ui: &mut Ui) {
         if self.win.editor.tabs.is_empty() {
-            ui.horizontal(|ui| {
-                self.dock_grip(ui);
-                self.panel_buttons(ui);
-            });
-            ui.add_space(20.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No files open").color(theme::text_dim()));
-                ui.label(RichText::new("Click a file in the side panel, Ctrl+click a path in the terminal,\nor run `wopen FILE` on a remote shell.").size(12.0).color(theme::text_faint()));
-                ui.add_space(10.0);
-                if ui.button(RichText::new("New memo").size(12.5)).on_hover_text("a markdown note, saved automatically (Ctrl+Shift+M)").clicked() {
-                    self.new_memo();
-                }
-            });
-            if !self.memos().is_empty() {
-                ui.add_space(14.0);
-                ui.label(RichText::new("Recent memos").size(12.0).color(theme::text_dim()));
-                // (Not narrowed by a search typed elsewhere: this cleared
-                // the Memos window's at every frame.)
-                if let (Some(p), _) = self.memo_rows(ui, 6, "", None, false, false) {
-                    self.apply_memo_pick(p);
-                }
-            }
+            self.editor_empty(ui);
             return;
         }
         self.win.editor.active = self.win.editor.active.min(self.win.editor.tabs.len() - 1);
-        // Tabs: the shared strip (ui_panels::strip), then + for a memo and
-        // the list (as the terminal's: tabs, +, "N tabs ▾").
-        let mut close = None;
-        let mut blame: Option<(String, String)> = None;
-        let memo_dir = format!("{}/", self.memo_dir());
-        let n = self.win.editor.tabs.len();
-        let kinds: Vec<TabKind> = self.win.editor.tabs.iter().map(|t| TabKind::of(t, &self.model.docs[t.doc], &memo_dir)).collect();
-        let tabs: Vec<StripTab> = self
-            .win
-            .editor
-            .tabs
-            .iter()
-            .zip(&kinds)
-            .map(|(t, &kind)| {
-                let f = &self.model.docs[t.doc];
-                let memo = kind == TabKind::Memo;
-                let name = tab_name(t, f, &memo_dir);
-                // Memos save themselves, so no unsaved dot for them.
-                StripTab { title: if f.dirty && !memo { format!("\u{25cf} {name}") } else { name }, tip: tab_tip(t, f), mark: Mark::Icon(kind.icon()), line: None, color: f.outdated.is_some().then(theme::warn), italic: memo }
-            })
-            .collect();
-        // A file's tab (not a diff's, a memo's or an image's) can be blamed.
-        let blamable: Vec<Option<(String, String)>> = self.win.editor.tabs.iter().map(|t| &self.model.docs[t.doc]).zip(&kinds).map(|(f, &k)| (k == TabKind::File && f.bytes.is_none()).then(|| (f.host.clone(), f.path.clone()))).collect();
-        let mut kind_close: Option<usize> = None;
-        let mut menu = |ui: &mut Ui, i: usize, at: MenuAt| match at {
-            MenuAt::Before => match &blamable[i] {
-                Some(hp) => {
-                    if ui.button("Blame").on_hover_text("each line with the commit that last changed it").clicked() {
-                        blame = Some(hp.clone());
-                        ui.close_menu();
-                    }
-                    true
-                }
-                None => false,
-            },
-            MenuAt::After => {
-                // (The only one of its kind: Close is that.)
-                let kind = kinds[i];
-                if ui.add_enabled(kinds.iter().filter(|k| **k == kind).count() > 1, egui::Button::new(kind.close_label())).clicked() {
-                    kind_close = Some(i);
-                    ui.close_menu();
-                }
-                true
-            }
-        };
-        // Every open tab by its kind, and every memo: the strip only shows
-        // so many (as VS Code's Open Editors, JetBrains' tab list).
-        let rows: Vec<ListRow> = self
-            .win
-            .editor
-            .tabs
-            .iter()
-            .zip(&kinds)
-            .enumerate()
-            .filter(|(_, (_, k))| **k != TabKind::Memo)
-            .map(|(i, (t, &k))| {
-                let f = &self.model.docs[t.doc];
-                let tip = tab_tip(t, f);
-                let group = match k {
-                    TabKind::Git => 1,
-                    TabKind::Tool => 2,
-                    _ => 0,
-                };
-                ListRow { tab: i, title: tab_name(t, f, &memo_dir), find: tip.clone(), mark: Mark::Icon(k.icon()), right: String::new(), tip, group, closable: true }
-            })
-            .collect();
-        let count = |k: TabKind| kinds.iter().filter(|x| **x == k).count();
-        let first = |k: TabKind| kinds.iter().position(|x| *x == k);
-        let groups = [
-            ListGroup { label: TabKind::File.label(), what: "file", open: count(TabKind::File), first: first(TabKind::File), always: false },
-            ListGroup { label: TabKind::Git.label(), what: "Git", open: count(TabKind::Git), first: first(TabKind::Git), always: false },
-            ListGroup { label: TabKind::Tool.label(), what: "tool", open: count(TabKind::Tool), first: first(TabKind::Tool), always: false },
-            // (Every memo, open or not: the \u{00d7} closes the open ones.)
-            ListGroup { label: TabKind::Memo.label(), what: "memo", open: count(TabKind::Memo), first: first(TabKind::Memo), always: true },
-        ];
-        let panel = self.win.drawing;
-        let mut bar = self.win.panel_bars.remove(&panel).unwrap_or_default();
-        if std::mem::take(&mut self.win.editor_tab_reveal) {
-            bar.reveal_to = Some(self.win.editor.active);
-        }
-        let list = self.win.id(("editor-tabs", panel.n));
-        let keys = self.keys_label(Cmd::TabList);
-        let active = self.win.editor.active;
-        let mut acts = Vec::new();
-        let mut picked = None;
-        let mut memo_pick = None;
-        // A tab dragged off the strip: a new editor where it is let go.
-        let dragged = bar.drag.and_then(|i| tabs.get(i)).map(|t| t.title.clone());
-        let drop = dragged.and_then(|name| self.tab_drop(ui.ctx(), panel, &bar, &format!("{name} in a new editor")));
-        let landing = bar.torn.then(|| drop.as_ref().map(|d| d.2.clone()).unwrap_or_else(|| "let go over a panel: a new editor there".to_string()));
-        ui.horizontal(|ui| {
-            self.dock_grip(ui);
-            self.panel_buttons(ui);
-            ui.add_space(4.0);
-            let opts = StripOpts {
-                salt: self.win.id(("editor-strip", panel.n)),
-                active,
-                closable: true,
-                movable: true,
-                tear: true,
-                reserve: 4.0 + 22.0 + 2.0 + strip::list_button_width(ui, n) + 4.0,
-                least: 0.0,
-                fit: false,
-                list_w: 0.0,
-                has_menu: true,
-                editing: None,
-                landing,
-                incoming: None,
-                hint: "click: switch \u{00b7} drag: move (off the strip: a new editor) \u{00b7} middle-click: close \u{00b7} right-click: more",
-            };
-            acts = strip::tab_strip(ui, &mut bar, &tabs, &opts, &mut menu, &mut |_, _, _| {}).acts;
-            ui.add_space(4.0);
-            if icons::button(ui, Icon::Plus, "new memo \u{2014} a markdown note, saved automatically (Ctrl+Shift+M)").clicked() {
-                self.win.actions.push(Action::NewMemo);
-            }
-            let resp = strip::list_button(ui, &mut bar, list, n, &keys);
-            let hint = "click: switch \u{00b7} middle-click or \u{00d7}: close \u{00b7} right-click: more";
-            let mut extra = |ui: &mut Ui, q: &str, at: Option<usize>, moved: bool, enter: bool| {
-                let (p, m) = self.memo_rows(ui, usize::MAX, q, at, moved, enter);
-                if p.is_some() {
-                    memo_pick = p;
-                }
-                m
-            };
-            picked = egui::popup_below_widget(ui, list, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| strip::tab_list(ui, list, &mut bar, &rows, &groups, active, n, hint, &mut menu, Some(&mut extra))).flatten();
-        });
-        self.win.panel_bars.insert(panel, bar);
-        for act in acts {
-            match act {
-                StripAct::Activate(i) => self.win.editor.active = i,
-                StripAct::Close(i, w) => close = Some((i, w)),
-                StripAct::Move(from, to) => {
-                    let tab = self.win.editor.tabs.remove(from);
-                    self.win.editor.tabs.insert(to, tab);
-                    // The same tab stays active wherever it now is.
-                    let a = self.win.editor.active;
-                    self.win.editor.active = if a == from { to } else if from < a && a <= to { a - 1 } else if to <= a && a < from { a + 1 } else { a };
-                }
-                StripAct::Dropped(i, _) => {
-                    let was = self.win.panel_bars.get(&panel).and_then(|b| b.drag_was);
-                    match (drop.as_ref(), self.win.editor.tabs.get(i)) {
-                        (Some((target, side, _)), Some(t)) => {
-                            let f = &self.model.docs[t.doc];
-                            let key = (f.host.clone(), f.path.clone());
-                            self.tab_to_panel(panel, super::layout::PanelTab::Editor(key), was, *target, *side);
-                        }
-                        // Let go where nothing is done: back to the tab it showed.
-                        _ => {
-                            if let Some(w) = was.filter(|w| *w < self.win.editor.tabs.len()) {
-                                self.win.editor.active = w;
-                            }
-                        }
-                    }
-                }
-                StripAct::DoubleClick(_) => {}
-            }
-        }
-        match picked {
-            Some((i, ListPick::Switch)) => {
-                self.win.editor.active = i;
-                self.win.editor_tab_reveal = true;
-                ui.memory_mut(|m| m.close_popup());
-            }
-            Some((i, ListPick::Close(w))) => {
-                if w == CloseWhich::Kind {
-                    ui.memory_mut(|m| m.close_popup());
-                }
-                close = Some((i, w));
-            }
-            None => {}
-        }
-        if let Some(i) = kind_close {
-            close = Some((i, CloseWhich::Kind));
-        }
-        if let Some(p) = memo_pick {
-            ui.memory_mut(|m| m.close_popup());
-            self.apply_memo_pick(p);
-        }
-        if let Some((host, path)) = blame {
-            self.open_blame(&host, &path);
-        }
-        if let Some((i, which)) = close {
-            self.ask_close_files(i, which);
-            if self.win.editor.tabs.is_empty() {
-                return;
-            }
+        self.editor_tabs(ui);
+        if self.win.editor.tabs.is_empty() {
+            return;
         }
         let idx = self.win.editor.active;
         // A diff's tab: the review view (crate::diffview), not a file.
@@ -886,449 +688,56 @@ impl App {
             self.ui_tool_tab(ui, t);
             return;
         }
-        // Toolbar.
-        let mut save = false;
-        let mut reload = false;
-        let mut force = false;
-        let mut settings_changed = false;
-        let mut delete = false;
-        let mut open_find = false;
-        let mut copy = false;
+        self.editor_file(ui, idx);
+    }
+
+    /// A file, under its toolbar: as a picture, a document or code.
+    fn editor_file(&mut self, ui: &mut Ui, idx: usize) {
         let edit_id = self.editor_id(idx);
-        let memo = self.is_memo(self.tab_doc(idx).unwrap());
         let lsp_st = self.lsp_status(idx);
-        let mut lsp_do: Option<crate::lsp_app::LspDo> = None;
-        {
-            let t = &mut self.win.editor.tabs[idx];
-            let f = &mut self.model.docs[t.doc];
-            ui.horizontal(|ui| {
-                ui.painter().circle_filled(ui.cursor().min + vec2(5.0, 11.0), 3.5, host_color(&f.host));
-                ui.add_space(12.0);
-                let path = format!("{}  {}", f.host, weft_core::shown(&f.path));
-                ui.add(egui::Label::new(RichText::new(&path).size(11.5).color(theme::text_faint())).truncate()).on_hover_text(path);
-            });
-            // Wraps onto a second line in a narrow editor instead of losing its end.
-            ui.horizontal_wrapped(|ui| {
-                let can_save = f.dirty && !f.scratch && !f.binary && !f.loading;
-                // A just-saved file says so for a moment, quietly (no toast).
-                let just_saved = f.saved_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1600));
-                if just_saved {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-                }
-                if memo {
-                    // Saved by itself; the button saves right now, for peace of mind.
-                    if ui.button(RichText::new("Save").size(12.5)).on_hover_text("memos save themselves within a second; this saves now (Ctrl+S)").clicked() {
-                        save = true;
-                    }
-                    let (state, color) = if f.dirty {
-                        ("memo · editing…", theme::text_faint())
-                    } else if just_saved {
-                        ("memo · \u{2713} saved", theme::success())
-                    } else {
-                        ("memo · saved automatically", theme::text_faint())
-                    };
-                    // As wide as its widest: the buttons after it stay put.
-                    crate::widgets::steady_label(ui, state, color, 11.5, &["memo · editing…", "memo · \u{2713} saved", "memo · saved automatically"]);
-                    ui.menu_button(RichText::new("Delete…").size(12.5), |ui| {
-                        if ui.button(RichText::new("Delete this memo").color(theme::error())).clicked() {
-                            delete = true;
-                            ui.close_menu();
-                        }
-                    });
-                } else {
-                    // Unsaved changes: Save stands out, with a word next to it.
-                    let save_btn = if can_save {
-                        egui::Button::new(RichText::new("Save").size(12.5).color(theme::bg_base())).fill(theme::accent())
-                    } else {
-                        egui::Button::new(RichText::new("Save").size(12.5))
-                    };
-                    if ui.add_enabled(can_save, save_btn).on_hover_text("Ctrl+S — writes through the agent").clicked() {
-                        save = true;
-                    }
-                    // The word beside it, in room as wide as the widest (the
-                    // buttons after it stay put).
-                    let (word, color) = if f.saving {
-                        ("saving…", theme::text_faint())
-                    } else if f.dirty && !f.scratch {
-                        ("\u{25cf} unsaved", theme::warn())
-                    } else if just_saved {
-                        ("\u{2713} saved", theme::success())
-                    } else {
-                        ("", theme::text_faint())
-                    };
-                    let r = crate::widgets::steady_label(ui, word, color, 11.5, &["saving…", "\u{25cf} unsaved", "\u{2713} saved"]);
-                    if f.dirty && !f.scratch && !f.saving {
-                        r.on_hover_text("changed since it was opened or saved");
-                    }
-                }
-                // Copy: the selection, or the whole file; says so for a moment.
-                let just_copied = t.copied_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1200));
-                if just_copied {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-                }
-                let copy_label = if just_copied { RichText::new("\u{2713} copied").size(12.5).color(theme::success()) } else { RichText::new("Copy").size(12.5) };
-                if !f.binary && crate::widgets::steady_button(ui, copy_label, 12.5, &["Copy", "\u{2713} copied"]).on_hover_text("copy the selection, or the whole file when nothing is selected").clicked() {
-                    copy = true;
-                }
-                if !f.scratch && !memo && ui.add_enabled(!f.loading, egui::Button::new(RichText::new("Reload").size(12.5))).clicked() {
-                    reload = true;
-                }
-                if crate::media::is_svg(&f.path) && !f.binary {
-                    // Half merged, it is no picture: its source, to settle it.
-                    let torn = f.text.contains("<<<<<<<");
-                    t.rich &= !torn;
-                    // As markdown's: the view shown, a click for the other.
-                    let (label, tip) = if t.rich { ("Picture \u{21c4}", "the picture \u{00b7} click: its source, to edit") } else { ("Source \u{21c4}", "the source \u{00b7} click: the picture") };
-                    if ui.add_enabled(!torn, egui::Button::new(RichText::new(label).size(12.5))).on_hover_text(tip).on_disabled_hover_text("it has conflicts: a picture again once they are settled").clicked() {
-                        t.rich = !t.rich;
-                        // (The keyboard is on it: Ctrl+S saves in either view.)
-                        ui.memory_mut(|m| m.request_focus(edit_id));
-                    }
-                }
-                if !f.binary && !shows_picture(t, f) && ui.selectable_label(t.read, RichText::new("Read").size(12.5)).on_hover_text("read mode: select and copy, no editing (click again to edit)").clicked() {
-                    t.read = !t.read;
-                }
-                if md::is_markdown(&f.path) {
-                    // One button: the view shown, a click for the other.
-                    let (label, tip) = if t.rich { ("Rich \u{21c4}", "rendered document · click: plain markdown source") } else { ("Source \u{21c4}", "plain markdown source · click: rendered document") };
-                    if ui.button(RichText::new(label).size(12.5)).on_hover_text(tip).clicked() {
-                        t.rich = !t.rich;
-                    }
-                    // Who draws ```mermaid blocks. The menu stays open while choosing.
-                    let m = &mut self.model.settings.mermaid;
-                    ui.menu_button(RichText::new(format!("Diagrams: {}", m.label())).size(12.5), |ui| {
-                        use crate::mermaid::Renderer;
-                        let before = m.clone();
-                        if ui.radio(*m == Renderer::Builtin, "built-in (nothing to install)").clicked() {
-                            *m = Renderer::Builtin;
-                        }
-                        if ui.radio(*m == Renderer::System, "mermaid-cli from PATH").clicked() {
-                            *m = Renderer::System;
-                        }
-                        let is_path = matches!(m, Renderer::Path(_));
-                        if ui.radio(is_path, "mermaid-cli at a path").clicked() && !is_path {
-                            *m = Renderer::Path(String::new());
-                        }
-                        if let Renderer::Path(p) = m {
-                            crate::widgets::field(ui, TextEdit::singleline(p).hint_text("C:\\…\\npm\\mmdc.cmd").desired_width(280.0));
-                            let ok = std::path::Path::new(p.trim()).is_file();
-                            let (t, c) = if p.trim().is_empty() { ("", theme::text_faint()) } else if ok { ("found", theme::success()) } else { ("not found", theme::error()) };
-                            if !t.is_empty() {
-                                ui.label(RichText::new(t).size(11.5).color(c));
-                            }
-                        }
-                        if *m != before {
-                            settings_changed = true;
-                        }
-                    });
-                }
-                if !f.binary && !shows_picture(t, f)
-                    && ui.button(RichText::new("Find").size(12.5)).on_hover_text("find (Ctrl+F) and replace (Ctrl+H)").clicked() {
-                        open_find = true;
-                    }
-                if let Some(st) = &lsp_st {
-                    crate::lsp_app::toolbar(ui, st, !self.win.lsp.back.is_empty(), &mut lsp_do);
-                }
-                if f.loading {
-                    ui.spinner();
-                    ui.label(RichText::new("reading…").size(11.5).color(theme::text_faint()));
-                } else if f.saving {
-                    ui.spinner();
-                } else if f.scratch {
-                    ui.label(RichText::new("scratch (local only)").size(11.5).color(theme::text_faint()));
-                }
-            });
-            if f.conflict {
-                egui::Frame::new().fill(theme::tint(theme::warn(), 28)).corner_radius(CornerRadius::same(5)).inner_margin(6.0).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("The file changed on the host since it was opened.").color(theme::warn()));
-                        if ui.button("Overwrite").clicked() {
-                            force = true;
-                        }
-                        if ui.button("Reload").clicked() {
-                            reload = true;
-                        }
-                    });
-                });
-            }
-            // Changed or deleted on disk by another program since it was
-            // opened or saved (the save's own check says "changed on the
-            // host" above when it comes to that).
-            if let (false, Some(o)) = (f.conflict, f.outdated) {
-                egui::Frame::new().fill(theme::tint(theme::warn(), 28)).corner_radius(CornerRadius::same(5)).inner_margin(6.0).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let text = match (o, f.dirty && !f.scratch) {
-                            (crate::app::Outdated::Gone, _) => "Deleted on disk (or moved) since it was opened. Save writes it again.",
-                            (crate::app::Outdated::Changed, false) => "Changed on disk since it was opened.",
-                            (crate::app::Outdated::Changed, true) => "Changed on disk since it was opened, and your edits here are not saved: Reload drops them, Save asks first.",
-                        };
-                        ui.label(RichText::new(text).color(theme::warn()));
-                        if o == crate::app::Outdated::Changed && ui.button("Reload").on_hover_text("read it again from disk").clicked() {
-                            reload = true;
-                        }
-                    });
-                });
-            }
-            if let Some(e) = &f.error {
-                ui.colored_label(theme::error(), e);
-            }
-        }
-        if delete {
+        let mut ask = toolbar::Asked::default();
+        self.editor_toolbar(ui, idx, edit_id, lsp_st.as_ref(), &mut ask);
+        if ask.delete {
             self.delete_memo(idx);
             return;
         }
         ui.separator();
-        if copy {
-            let t = &mut self.win.editor.tabs[idx];
-            let f = &mut self.model.docs[t.doc];
-            let range = TextEdit::load_state(ui.ctx(), edit_id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index)));
-            // (A picture's: its whole source, not what was selected in it.)
-            let text = match range.filter(|(a, b)| a != b && !shows_picture(t, f)) {
-                Some((a, b)) => f.text.chars().skip(a).take(b - a).collect(),
-                None => f.text.clone(),
-            };
-            t.copied_at = Some(std::time::Instant::now());
-            self.win.actions.push(Action::Copy(text));
+        if ask.copy {
+            self.editor_copy(ui, idx, edit_id);
         }
         if ui.memory(|m| m.has_focus(edit_id)) && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::S)) {
-            save = true;
+            ask.save = true;
         }
-        // Find / replace (Ctrl+F / Ctrl+H while the editor has the keyboard).
-        let text_file = {
-            let t = &self.win.editor.tabs[idx];
-            let f = &self.model.docs[t.doc];
-            !f.binary && !shows_picture(t, f)
-        };
-        let editing = ui.memory(|m| m.has_focus(edit_id)) || ui.memory(|m| m.has_focus(self.win.id("editor-find-q")) || m.has_focus(self.win.id("editor-find-r")));
-        if text_file && editing {
-            let (ctrl_f, ctrl_h) = ui.input_mut(|i| (i.consume_key(Modifiers::CTRL, Key::F), i.consume_key(Modifiers::CTRL, Key::H)));
-            if ctrl_f || ctrl_h || open_find {
-                let f = self.tab_doc(idx).unwrap();
-                // Start from the selected text when it is one line.
-                let picked = TextEdit::load_state(ui.ctx(), edit_id).and_then(|s| s.cursor.char_range()).and_then(|r| {
-                    let (a, b) = (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index));
-                    let s: String = f.text.chars().skip(a).take(b - a).collect();
-                    (!s.is_empty() && !s.contains('\n')).then_some(s)
-                });
-                let last = self.model.settings.search;
-                let bar = self.win.editor.find.get_or_insert_with(|| crate::editfind::FindBar { mode: last.editor_mode, case: last.editor_case, ..Default::default() });
-                if let Some(s) = picked {
-                    bar.query = s;
-                    bar.seek = true;
-                }
-                bar.replacing |= ctrl_h;
-                bar.focus = true;
-            }
-        } else if open_find && text_file {
-            let last = self.model.settings.search;
-            let bar = self.win.editor.find.get_or_insert_with(|| crate::editfind::FindBar { mode: last.editor_mode, case: last.editor_case, ..Default::default() });
-            bar.focus = true;
-        }
-        if !text_file {
-            self.win.editor.find = None;
-            self.win.editor.tabs[idx].marks = Default::default();
-        }
-        let mut replaced: Option<usize> = None;
-        let mut find_error: Option<String> = None;
-        if let Some(mut bar) = self.win.editor.find.take() {
-            let (q_id, r_id) = (self.win.id("editor-find-q"), self.win.id("editor-find-r"));
-            let t = &mut self.win.editor.tabs[idx];
-            let f = &mut self.model.docs[t.doc];
-            let ms = bar.matches_cached(&f.text);
-            let count = ms.as_ref().map(|m| m.len()).unwrap_or(0);
-            bar.cur = if count == 0 { 0 } else { bar.cur.min(count - 1) };
-            let mut nav: i32 = 0;
-            let mut close = false;
-            let mut rep_one = false;
-            let mut rep_all = false;
-            let shift = ui.input(|i| i.modifiers.shift);
-            // Shift+F3 first: a key with Shift held also counts as the key
-            // alone for egui, and F3 took it (Shift+F3 went forward).
-            if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F3)) {
-                nav = -1;
-            } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F3)) {
-                nav = 1;
-            }
-            // In a narrow editor the bar ran on past the edge, and its ×
-            // with it: the field gives way first, to what the rest took in
-            // the last frame (measured: a wider font, Linux's DejaVu, or a
-            // long error took more than the 300 once set aside, and the ×
-            // went to the next line), and what still has no room goes on
-            // the next line.
-            let rest_was = self.win.find_rest.unwrap_or(300.0);
-            let mut rest_now = None;
-            ui.horizontal_wrapped(|ui| {
-                let gap = ui.spacing().item_spacing.x;
-                let mut rest = 0.0;
-                let mut took = |r: &egui::Response| rest += r.rect.width() + gap;
-                let q = crate::widgets::field(ui, TextEdit::singleline(&mut bar.query).id(q_id).hint_text("find…").desired_width((ui.available_width() - rest_was).clamp(60.0, 220.0)));
-                if bar.focus {
-                    crate::widgets::focus_all(ui, &q, bar.query.chars().count());
-                    bar.focus = false;
-                }
-                if q.changed() {
-                    bar.seek = true;
-                    nav = 2;
-                }
-                if q.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    nav = if shift { -1 } else { 1 };
-                    q.request_focus();
-                }
-                // Esc takes the focus first (egui, before the frame).
-                if (q.has_focus() || q.lost_focus()) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-                    close = true;
-                }
-                let r = ui.selectable_label(bar.case, RichText::new("Aa").size(12.0)).on_hover_text("match case");
-                took(&r);
-                if r.clicked() {
-                    bar.case = !bar.case;
-                    bar.seek = true;
-                    nav = 2;
-                }
-                let before = bar.mode;
-                let r = egui::ComboBox::from_id_salt("editor-find-mode").width(62.0).selected_text(RichText::new(bar.mode.label()).size(12.0)).show_ui(ui, |ui| {
-                    for m in editfind::MatchMode::ALL {
-                        ui.selectable_value(&mut bar.mode, m, m.label()).on_hover_text(m.about());
-                    }
-                });
-                took(&r.response);
-                if bar.mode != before {
-                    bar.seek = true;
-                    nav = 2;
-                }
-                let r = match &ms {
-                    Ok(_) if count > 0 => ui.label(RichText::new(format!("{}/{count}", bar.cur + 1)).size(11.5).color(theme::text_dim())),
-                    Ok(_) if !bar.query.is_empty() => ui.label(RichText::new("no match").size(11.5).color(theme::warn())),
-                    Ok(_) => ui.label(""),
-                    Err(e) => ui.label(RichText::new(e).size(11.5).color(theme::error())),
-                };
-                took(&r);
-                let r = ui.add_enabled(count > 0, egui::Button::new("↑").small()).on_hover_text("previous (Shift+Enter, Shift+F3)");
-                took(&r);
-                if r.clicked() {
-                    nav = -1;
-                }
-                let r = ui.add_enabled(count > 0, egui::Button::new("↓").small()).on_hover_text("next (Enter, F3)");
-                took(&r);
-                if r.clicked() {
-                    nav = 1;
-                }
-                let r = ui.selectable_label(bar.replacing, RichText::new("replace").size(12.0)).on_hover_text("Ctrl+H");
-                took(&r);
-                if r.clicked() {
-                    bar.replacing = !bar.replacing;
-                }
-                let r = icons::button(ui, Icon::Cross, "close (Esc)");
-                took(&r);
-                if r.clicked() {
-                    close = true;
-                }
-                // Measured with room to spare; the × on another line than the
-                // field all the same: more room asked of the field next time.
-                let wrapped = r.rect.top() > q.rect.bottom();
-                let room = if wrapped { rest_was.max(rest) + 4.0 * gap } else { rest + 2.0 * gap };
-                rest_now = Some(room);
-            });
-            if rest_now.is_some() {
-                self.win.find_rest = rest_now;
-            }
-            if bar.replacing {
-                ui.horizontal_wrapped(|ui| {
-                    let can = bar.can_replace();
-                    let hint = if !can { "replacing works in text and regex modes" } else if bar.mode == editfind::MatchMode::Regex { "replace with… ($1, $2: groups)" } else { "replace with…" };
-                    crate::widgets::field(ui, TextEdit::singleline(&mut bar.replace).id(r_id).hint_text(hint).desired_width((ui.available_width() - 300.0).clamp(100.0, 220.0)));
-                    if ui.add_enabled(can && count > 0 && !f.loading, egui::Button::new("Replace")).on_hover_text("this match, then on to the next").on_disabled_hover_text(hint).clicked() {
-                        rep_one = true;
-                    }
-                    if ui.add_enabled(can && count > 0 && !f.loading, egui::Button::new("All")).on_hover_text("every match").on_disabled_hover_text(hint).clicked() {
-                        rep_all = true;
-                    }
-                });
-            }
-            let ms = ms.unwrap_or_default();
-            if (rep_one || rep_all) && count > 0 {
-                // Ctrl+Z in the file brings back the text from before the replace.
-                let mut st = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
-                let mut undoer = st.undoer();
-                let range = st.cursor.char_range().unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(0)));
-                undoer.add_undo(&(range, f.text.clone()));
-                st.set_undoer(undoer);
-                st.store(ui.ctx(), edit_id);
-            }
-            if rep_one && count > 0 {
-                match bar.replace_at(&mut f.text, ms[bar.cur]) {
-                    Ok(_) => {
-                        replaced = Some(1);
-                        nav = 2;
-                    }
-                    Err(e) => find_error = Some(e),
-                }
-            } else if rep_all {
-                match bar.replace_all(&mut f.text) {
-                    Ok(n) => replaced = Some(n),
-                    Err(e) => find_error = Some(e),
-                }
-            }
-            // Go to a match: select it (shown once the editor has the keyboard) and scroll to it.
-            // As the bar is now when a replace, or the query, mode or Aa
-            // changed this frame (the text hashed again only then).
-            let ms = if replaced.is_some() || nav == 2 || bar.seek { bar.matches_cached(&f.text).unwrap_or_default() } else { ms };
-            // From the cursor: the match gone to (its selection, maybe not
-            // in the editor yet), else where the editor's cursor is.
-            if std::mem::take(&mut bar.seek) && !ms.is_empty() {
-                let at = self.win.editor.select.map(|s| s.0).or_else(|| TextEdit::load_state(ui.ctx(), edit_id).and_then(|s| s.cursor.char_range()).map(|r| r.primary.index.min(r.secondary.index)));
-                let byte = at.map_or(0, |c| f.text.char_indices().nth(c).map_or(f.text.len(), |(b, _)| b));
-                bar.cur = editfind::first_from(ms.iter().map(|m| m.0), byte);
-                nav = 2;
-            }
-            if nav != 0 && !ms.is_empty() {
-                let n = ms.len();
-                bar.cur = match nav {
-                    1 => (bar.cur + 1) % n,
-                    -1 => (bar.cur + n - 1) % n,
-                    _ => bar.cur.min(n - 1),
-                };
-                let (a, b) = ms[bar.cur];
-                self.win.editor.select = Some((editfind::char_index(&f.text, a), editfind::char_index(&f.text, b)));
-                t.goto = Some(editfind::line_of(&f.text, a));
-            }
-            // Every match gets a background, the current one a stronger one.
-            t.mark_cur = ms.get(bar.cur).copied();
-            t.marks = Arc::new(ms);
-            if replaced.is_some() && !f.scratch {
-                f.dirty = true;
-            }
-            if close {
-                t.marks = Default::default();
-                t.mark_cur = None;
-                ui.memory_mut(|m| m.request_focus(edit_id));
-            } else {
-                self.model.settings.search.editor_mode = bar.mode;
-                self.model.settings.search.editor_case = bar.case;
-                self.win.editor.find = Some(bar);
-            }
-        }
-        if let Some(n) = replaced.filter(|n| *n != 1) {
-            self.toast(format!("replaced {n}"), ToastKind::Info);
-        }
+        self.editor_find(ui, idx, edit_id, ask.find);
         self.ui_conflict_bar(ui, idx);
-        if let Some(e) = find_error {
-            self.toast(format!("replace: {e}"), ToastKind::Error);
-        }
-        let font = FontId::monospace(self.model.settings.font_size - 1.0);
-        let row_h = ui.fonts(|f| f.row_height(&font));
-        if settings_changed {
+        if ask.settings_changed {
             self.save_settings();
         }
-        if let Some(d) = lsp_do.take() {
+        if let Some(d) = ask.lsp.take() {
             self.lsp_do(idx, d);
         }
-        let lsp_diags = lsp_st.as_ref().map(|st| st.diags.clone()).filter(|d| !d.is_empty());
-        let mut lsp_pointer: Option<usize> = None;
-        let mut lsp_click: Option<usize> = None;
-        let mut menu_do: Option<crate::lsp_app::LspDo> = None;
-        let mut nav: Option<bool> = None;
-        let can_back = !self.win.lsp.back.is_empty();
+        if !self.editor_picture(ui, idx, edit_id) {
+            let (t, f) = (&self.win.editor.tabs[idx], self.tab_doc(idx).unwrap());
+            if t.rich && md::is_markdown(&f.path) && !f.binary {
+                self.editor_markdown(ui, idx, edit_id);
+            } else {
+                self.editor_code(ui, idx, edit_id, lsp_st.as_ref());
+            }
+            self.select_found(ui, edit_id);
+        }
+        if ask.save {
+            self.win.actions.push(Action::Save(idx));
+        }
+        if ask.force {
+            self.save_file(idx, true);
+        }
+        if ask.reload {
+            self.reload_file(idx);
+        }
+    }
+
+    /// An image, a PDF or an SVG, if it is one shown so.
+    fn editor_picture(&mut self, ui: &mut Ui, idx: usize, edit_id: Id) -> bool {
         let t = &mut self.win.editor.tabs[idx];
         let f = &mut self.model.docs[t.doc];
         if crate::media::is_image(&f.path) || crate::media::is_pdf(&f.path) {
@@ -1338,10 +747,7 @@ impl App {
                 } else {
                     crate::media::image_view(ui, &mut t.image, &f.path, &bytes);
                 }
-                if reload {
-                    self.reload_file(idx);
-                }
-                return;
+                return true;
             }
         }
         // (Not read yet, or not readable, which is said above: no picture.)
@@ -1356,180 +762,21 @@ impl App {
                 }
                 crate::svg::svg_view(ui, &mut t.svg, &f.path, source);
             }
-            if save {
-                self.win.actions.push(Action::Save(idx));
-            }
-            if force {
-                self.save_file(idx, true);
-            }
-            if reload {
-                self.reload_file(idx);
-            }
-            return;
+            return true;
         }
-        if t.rich && md::is_markdown(&f.path) && !f.binary {
-            let readonly = f.loading;
-            let goto = t.goto.take();
-            let size = self.model.settings.font_size + 0.5;
-            let cache_dir = self.model.data.path("cache/mermaid");
-            let breaks = self.model.settings.markdown_breaks;
-            let renderer = self.model.settings.mermaid.clone();
-            let changed = markdown_body(ui, f, t, edit_id, size, breaks, &renderer, readonly, goto, &cache_dir);
-            if changed && !f.scratch {
-                f.dirty = true;
-            }
-            // Typing again: the "✓ saved" / "✓ copied" of before no longer holds.
-            if changed {
-                f.saved_at = None;
-                t.copied_at = None;
-            }
-        // A match picked in the find bar: select it.
-        if let Some((a, b)) = self.win.editor.select.take() {
-            let mut st = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
-            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b))));
-            st.store(ui.ctx(), edit_id);
-        }
-            if save {
-                self.win.actions.push(Action::Save(idx));
-            }
-            if force {
-                self.save_file(idx, true);
-            }
-            if reload {
-                self.reload_file(idx);
-            }
-            return;
-        }
-        let ext = highlight::ext_of(&f.path);
-        let lines = f.text.matches('\n').count() + 1;
+        false
+    }
+
+    fn editor_markdown(&mut self, ui: &mut Ui, idx: usize, edit_id: Id) {
+        let t = &mut self.win.editor.tabs[idx];
+        let f = &mut self.model.docs[t.doc];
+        let readonly = f.loading;
         let goto = t.goto.take();
-        let mut sa = ScrollArea::both().id_salt(("editor-scroll", idx)).auto_shrink([false, false]);
-        if let Some(l) = goto {
-            sa = sa.vertical_scroll_offset(((l.saturating_sub(4)) as f32 * row_h).max(0.0));
-        }
-        let (marks, mark_cur) = (t.marks.clone(), t.mark_cur);
-        let find = marks_key(&marks, mark_cur);
-        let readonly = f.binary || f.loading;
-        let mut changed = false;
-        sa.show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                let nums: String = (1..=lines).map(|n| format!("{n:>4}\n")).collect();
-                ui.add(egui::Label::new(RichText::new(nums).font(font.clone()).color(theme::text_faint())).selectable(false));
-                let cache_id = edit_id.with("hl");
-                let mut layouter = |ui: &Ui, text: &str, _wrap: f32| {
-                    let key = hash_str(text, &format!("{ext}|{find}|{}|{}|{}|{}", font.size, theme::active(), highlight::ready(), highlight::warmed()));
-                    let kept_id = cache_id.with("galley");
-                    if let Some(galley) = KeptGalley::get(ui, kept_id, key) {
-                        return galley;
-                    }
-                    let cached: HlCache = ui.ctx().memory_mut(|m| m.data.get_temp_mut_or_default::<HlCache>(cache_id).clone());
-                    let job = match cached.job {
-                        Some(j) if cached.key == key => j,
-                        _ => {
-                            let state = cached.state.clone();
-                            let j = Arc::new(highlight::layout(text, &ext, font.clone(), &marks, mark_cur, &state, ui.ctx()));
-                            ui.ctx().memory_mut(|m| m.data.insert_temp(cache_id, HlCache { key, job: Some(j.clone()), state }));
-                            j
-                        }
-                    };
-                    KeptGalley::lay_out(ui, kept_id, key, (*job).clone())
-                };
-                let before = crate::widgets::cursor_before(ui, edit_id);
-                // Read mode: the text as an immutable buffer, selectable and copyable.
-                let mut shown: &str;
-                let buf: &mut dyn egui::TextBuffer = if t.read {
-                    shown = f.text.as_str();
-                    &mut shown
-                } else {
-                    &mut f.text
-                };
-                let out = TextEdit::multiline(buf)
-                    .id(edit_id)
-                    .font(font.clone())
-                    .code_editor()
-                    .frame(false)
-                    .interactive(!readonly)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(lines.max(30))
-                    .lock_focus(true)
-                    .layouter(&mut layouter)
-                    .show(ui);
-                crate::widgets::keep_selection(ui, &out, true);
-                crate::widgets::select_word_on_double_click(ui, &out, &f.text, before);
-                if let Some(d) = &lsp_diags {
-                    crate::lsp_app::underline(ui, &out.galley, out.galley_pos, &font, d);
-                }
-                lsp_pointer = crate::lsp_app::char_at_pointer(ui, &out);
-                if lsp_pointer.is_some() && out.response.clicked() && ui.input(|i| i.modifiers.command) {
-                    lsp_click = lsp_pointer;
-                }
-                let resp = out.response.clone();
-                if resp.changed() {
-                    changed = true;
-                }
-                // The mouse's back / forward buttons over the text.
-                if resp.hovered() {
-                    ui.input(|i| {
-                        if i.pointer.button_pressed(egui::PointerButton::Extra1) {
-                            nav = Some(true);
-                        } else if i.pointer.button_pressed(egui::PointerButton::Extra2) {
-                            nav = Some(false);
-                        }
-                    });
-                }
-                // A right click: Cut, Copy, Paste, Select all, then the
-                // language server's actions on the word there (the cursor
-                // put on it first, unless it is in the selection, as in VS
-                // Code).
-                if let (true, Some(at)) = (resp.secondary_clicked(), lsp_pointer) {
-                    let mut es = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
-                    let inside = es.cursor.char_range().is_some_and(|r| {
-                        let (a, b) = (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index));
-                        a <= at && at < b
-                    });
-                    if !inside {
-                        es.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
-                        es.store(ui.ctx(), edit_id);
-                    }
-                }
-                resp.context_menu(|ui| {
-                    ui.set_min_width(220.0);
-                    crate::widgets::edit_items(ui, &out, !readonly, false);
-                    if let Some(st) = &lsp_st {
-                        ui.separator();
-                        if !st.ready {
-                            ui.label(RichText::new(format!("{}: {}", st.name, st.words)).size(11.5).color(theme::text_dim()));
-                            ui.separator();
-                        }
-                        if ui.add_enabled(st.ready, egui::Button::new("Go to definition").shortcut_text("F12")).clicked() {
-                            menu_do = Some(crate::lsp_app::LspDo::Definition(None));
-                            ui.close_menu();
-                        }
-                        if ui.add_enabled(st.ready, egui::Button::new("Find references").shortcut_text("Shift+F12")).clicked() {
-                            menu_do = Some(crate::lsp_app::LspDo::References);
-                            ui.close_menu();
-                        }
-                        if ui.add_enabled(can_back, egui::Button::new("Go back").shortcut_text("Ctrl+Alt+-")).clicked() {
-                            nav = Some(true);
-                            ui.close_menu();
-                        }
-                        if ui.add_enabled(!st.diags.is_empty(), egui::Button::new("Next problem").shortcut_text("F8")).clicked() {
-                            menu_do = Some(crate::lsp_app::LspDo::Problem(true));
-                            ui.close_menu();
-                        }
-                    }
-                });
-                if let Some(l) = goto {
-                    let idx_char: usize = f.text.split('\n').take(l.saturating_sub(1)).map(|s| s.chars().count() + 1).sum();
-                    if let Some(mut st) = TextEdit::load_state(ui.ctx(), edit_id) {
-                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(idx_char))));
-                        st.store(ui.ctx(), edit_id);
-                    }
-                    // Never steal keyboard focus: files are often opened from
-                    // the terminal (wopen, Ctrl+click) while the user keeps typing.
-                }
-            });
-        });
+        let size = self.model.settings.font_size + 0.5;
+        let cache_dir = self.model.data.path("cache/mermaid");
+        let breaks = self.model.settings.markdown_breaks;
+        let renderer = self.model.settings.mermaid.clone();
+        let changed = markdown_body(ui, f, t, edit_id, size, breaks, &renderer, readonly, goto, &cache_dir);
         if changed && !f.scratch {
             f.dirty = true;
         }
@@ -1538,29 +785,14 @@ impl App {
             f.saved_at = None;
             t.copied_at = None;
         }
-        if lsp_st.is_some() {
-            self.lsp_pointer(ui, idx, if changed { None } else { lsp_pointer }, lsp_click);
-        }
-        if let Some(d) = menu_do {
-            self.lsp_do(idx, d);
-        }
-        if let Some(back) = nav {
-            self.nav(back);
-        }
-        // A match picked in the find bar: select it.
+    }
+
+    /// A match picked in the find bar: select it.
+    fn select_found(&mut self, ui: &Ui, edit_id: Id) {
         if let Some((a, b)) = self.win.editor.select.take() {
             let mut st = TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
             st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b))));
             st.store(ui.ctx(), edit_id);
-        }
-        if save {
-            self.win.actions.push(Action::Save(idx));
-        }
-        if force {
-            self.save_file(idx, true);
-        }
-        if reload {
-            self.reload_file(idx);
         }
     }
 

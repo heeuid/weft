@@ -529,30 +529,8 @@ impl App {
             Cmd::NewWindow => self.open_window(),
             // (Focus mode has no tab bar: nothing, not a list that opens
             // by itself once it is left.)
-            Cmd::TabList => {
-                if self.win.focus_mode.is_none() && !self.key_in_popup() {
-                    let p = self.key_panel();
-                    self.focus_panel(p);
-                    match p.region {
-                        Region::Terms => self.win.tabbar.open_list = true,
-                        _ => self.win.panel_bars.entry(p).or_default().open_list = true,
-                    }
-                }
-            }
-            Cmd::CloseTab => {
-                // (In a popup: no tab of a panel's; its × or Esc is its.)
-                if self.key_in_popup() {
-                    return;
-                }
-                let p = self.key_panel();
-                self.focus_panel(p);
-                match p.region {
-                    Region::Terms => self.ask_close_tabs(self.win.active_tab, CloseWhich::This),
-                    Region::Editor if !self.win.editor.tabs.is_empty() => self.ask_close_files(self.win.editor.active, CloseWhich::This),
-                    // (The side panel's views do not close.)
-                    _ => {}
-                }
-            }
+            Cmd::TabList => self.open_tab_list(),
+            Cmd::CloseTab => self.close_key_tab(),
             // (Its name is typed on the tab: not in focus mode, no tab bar.)
             Cmd::RenameTab => {
                 if self.win.focus_mode.is_none() {
@@ -577,45 +555,8 @@ impl App {
                 self.toast(about, crate::app::ToastKind::Info)
             }
             Cmd::DisplayTest => self.win.display_test = Some(0),
-            Cmd::MinimizeWindows | Cmd::RestoreWindows => {
-                let ctx = self.model.ctx.clone();
-                let min = c == Cmd::MinimizeWindows;
-                for t in crate::widgets::open_popups(&ctx).into_iter().filter(|p| p.minimized != min).filter_map(|p| Tool::of_title(&p.title)) {
-                    self.set_tool_minimized(t, min);
-                }
-                if min {
-                    self.win.focus_term = true;
-                }
-                ctx.request_repaint();
-            }
-            Cmd::Trace => {
-                let Some(id) = pane else { return };
-                let stopped = self.model.panes.get_mut(&id).and_then(|p| p.trace.take());
-                match stopped {
-                    Some(t) => {
-                        let msg = format!("recording stopped: {} ({} KB)", t.path.display(), t.size() / 1024);
-                        self.model.data.log(&msg);
-                        self.toast(msg, ToastKind::Info);
-                    }
-                    None => {
-                        let host = self.model.panes[&id].host.clone();
-                        let stamp = crate::records::stamp();
-                        let name: String = host.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
-                        let path = self.model.data.path(&format!("logs/terminal-{name}-{stamp}.log"));
-                        match crate::app::OutputTrace::start(path) {
-                            Ok(t) => {
-                                let msg = format!("recording this terminal to {} (run the command again to stop)", t.path.display());
-                                self.model.data.log(&msg);
-                                self.toast(msg, ToastKind::Info);
-                                if let Some(p) = self.model.panes.get_mut(&id) {
-                                    p.trace = Some(t);
-                                }
-                            }
-                            Err(e) => self.toast(format!("can't record: {e}"), ToastKind::Error),
-                        }
-                    }
-                }
-            }
+            Cmd::MinimizeWindows | Cmd::RestoreWindows => self.minimize_windows(c == Cmd::MinimizeWindows),
+            Cmd::Trace => self.toggle_trace(pane),
             Cmd::ConfirmUnsaved => {
                 self.model.settings.confirm_unsaved = !self.model.settings.confirm_unsaved;
                 let how = if self.model.settings.confirm_unsaved { "weft asks before closing a file with unsaved changes" } else { "files close without asking, unsaved changes are dropped" };
@@ -661,40 +602,8 @@ impl App {
                 let host = pane.and_then(|id| self.model.panes.get(&id)).map(|p| p.host.clone()).filter(|h| matches!(self.profile(h).kind, HostKind::Serial { .. }));
                 self.open_serial_log(host.as_deref())
             }
-            Cmd::KeepShells => {
-                let host = self.active_host();
-                if !self.can_hold(&host) {
-                    self.toast(format!("{host}: only a remote Linux or macOS host's terminals can go on without weft"), ToastKind::Info);
-                    return;
-                }
-                let on = !self.holds(&host);
-                self.set_holds(&host, on);
-                self.save_settings();
-                self.toast(if on && self.x11_not_held(&host) { format!("{host}: X11 forwarding is on for it, and a terminal with it ends with weft; turn it off for them to go on") } else if on { format!("{host}: terminals opened from now on go on when weft or the connection ends (it needs tmux there)") } else { format!("{host}: terminals opened from now on end with weft") }, ToastKind::Info);
-            }
-            Cmd::X11 => {
-                let host = self.active_host();
-                let now = match self.model.settings.profiles.iter_mut().find(|p| p.name == host).map(|p| &mut p.kind) {
-                    Some(HostKind::Ssh { x11, .. }) => {
-                        *x11 = !*x11;
-                        Some(*x11)
-                    }
-                    _ => None,
-                };
-                match now {
-                    Some(on) => {
-                        self.save_settings();
-                        let what = if on { "on: GUI programs started there show here (new tabs; an X server runs here, VcXsrv or X410)" } else { "off (new tabs)" };
-                        self.toast(format!("X11 forwarding for {host} {what}"), ToastKind::Info);
-                        if on {
-                            if let Err(e) = crate::x11::ensure_server() {
-                                self.toast(e, ToastKind::Error);
-                            }
-                        }
-                    }
-                    None => self.toast(format!("{host}: X11 forwarding is for ssh hosts"), ToastKind::Info),
-                }
-            }
+            Cmd::KeepShells => self.toggle_keep_shells(),
+            Cmd::X11 => self.toggle_x11(),
             Cmd::PanelSplit(region, right) => {
                 let focus = if region == Region::Side { self.win.side_focus } else { self.win.editor_focus };
                 let all = self.panels_of(region);
@@ -704,27 +613,7 @@ impl App {
             }
             Cmd::Editor => self.toggle_region(Region::Editor),
             Cmd::TerminalPanel => self.toggle_region(Region::Terms),
-            Cmd::Find => {
-                // Opened with the text selected (one line of it), or the
-                // last looked for; open already: the field taken again (it
-                // was closed), the selection then looked for, as VS Code.
-                if let Some(p) = pane.and_then(|id| self.model.panes.get_mut(&id)) {
-                    let picked = p.sel.map(|s| crate::ui_term::selection_text(&p.term, s)).filter(|t| !t.trim().is_empty() && !t.contains('\n'));
-                    match p.search.as_mut() {
-                        Some(s) => {
-                            if let Some(t) = picked {
-                                s.query = t;
-                                s.fresh = true;
-                            }
-                            s.focus = true;
-                        }
-                        None => {
-                            let query = picked.unwrap_or_default();
-                            p.search = Some(SearchState { fresh: !query.is_empty(), query, icase: self.model.settings.search.terminal_icase, hits: Vec::new(), cur: 0, seen_generation: u64::MAX, focus: true });
-                        }
-                    }
-                }
-            }
+            Cmd::Find => self.open_find(pane),
             Cmd::Composer => {
                 if let Some(p) = pane.and_then(|id| self.model.panes.get_mut(&id)) {
                     if p.composer.is_some() {
@@ -850,22 +739,7 @@ impl App {
                 }
                 self.win.focus_term = true;
             }
-            Cmd::FocusMode => {
-                match self.win.focus_mode.take() {
-                    Some((side, editor)) => {
-                        self.win.state.sidebar = side;
-                        self.win.editor.visible = editor;
-                    }
-                    None => {
-                        // (Focus mode is the terminal's: a minimized one comes back.)
-                        self.show_region(Region::Terms);
-                        self.win.focus_mode = Some((self.win.state.sidebar, self.win.editor.visible));
-                        self.win.state.sidebar = false;
-                        self.win.editor.visible = false;
-                    }
-                }
-                self.win.focus_term = true;
-            }
+            Cmd::FocusMode => self.toggle_focus_mode(),
             Cmd::FocusLeft => self.focus_dir(-1.0, 0.0),
             Cmd::FocusRight => self.focus_dir(1.0, 0.0),
             Cmd::FocusUp => self.focus_dir(0.0, -1.0),
@@ -885,6 +759,154 @@ impl App {
                 self.open_file("local", &p, 1);
             }
         }
+    }
+
+    /// The list of the tabs of the panel with the keyboard.
+    fn open_tab_list(&mut self) {
+        if self.win.focus_mode.is_none() && !self.key_in_popup() {
+            let p = self.key_panel();
+            self.focus_panel(p);
+            match p.region {
+                Region::Terms => self.win.tabbar.open_list = true,
+                _ => self.win.panel_bars.entry(p).or_default().open_list = true,
+            }
+        }
+    }
+
+    /// The tab in sight of the panel with the keyboard closed.
+    fn close_key_tab(&mut self) {
+        // (In a popup: no tab of a panel's; its × or Esc is its.)
+        if self.key_in_popup() {
+            return;
+        }
+        let p = self.key_panel();
+        self.focus_panel(p);
+        match p.region {
+            Region::Terms => self.ask_close_tabs(self.win.active_tab, CloseWhich::This),
+            Region::Editor if !self.win.editor.tabs.is_empty() => self.ask_close_files(self.win.editor.active, CloseWhich::This),
+            // (The side panel's views do not close.)
+            _ => {}
+        }
+    }
+
+    /// Every tool window minimized, or brought back.
+    fn minimize_windows(&mut self, min: bool) {
+        let ctx = self.model.ctx.clone();
+        for t in crate::widgets::open_popups(&ctx).into_iter().filter(|p| p.minimized != min).filter_map(|p| Tool::of_title(&p.title)) {
+            self.set_tool_minimized(t, min);
+        }
+        if min {
+            self.win.focus_term = true;
+        }
+        ctx.request_repaint();
+    }
+
+    /// What the terminal prints recorded to a file, or no longer.
+    fn toggle_trace(&mut self, pane: Option<usize>) {
+        let Some(id) = pane else { return };
+        let stopped = self.model.panes.get_mut(&id).and_then(|p| p.trace.take());
+        match stopped {
+            Some(t) => {
+                let msg = format!("recording stopped: {} ({} KB)", t.path.display(), t.size() / 1024);
+                self.model.data.log(&msg);
+                self.toast(msg, ToastKind::Info);
+            }
+            None => {
+                let host = self.model.panes[&id].host.clone();
+                let stamp = crate::records::stamp();
+                let name: String = host.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+                let path = self.model.data.path(&format!("logs/terminal-{name}-{stamp}.log"));
+                match crate::app::OutputTrace::start(path) {
+                    Ok(t) => {
+                        let msg = format!("recording this terminal to {} (run the command again to stop)", t.path.display());
+                        self.model.data.log(&msg);
+                        self.toast(msg, ToastKind::Info);
+                        if let Some(p) = self.model.panes.get_mut(&id) {
+                            p.trace = Some(t);
+                        }
+                    }
+                    Err(e) => self.toast(format!("can't record: {e}"), ToastKind::Error),
+                }
+            }
+        }
+    }
+
+    /// The host's terminals go on without weft, or end with it.
+    fn toggle_keep_shells(&mut self) {
+        let host = self.active_host();
+        if !self.can_hold(&host) {
+            self.toast(format!("{host}: only a remote Linux or macOS host's terminals can go on without weft"), ToastKind::Info);
+            return;
+        }
+        let on = !self.holds(&host);
+        self.set_holds(&host, on);
+        self.save_settings();
+        self.toast(if on && self.x11_not_held(&host) { format!("{host}: X11 forwarding is on for it, and a terminal with it ends with weft; turn it off for them to go on") } else if on { format!("{host}: terminals opened from now on go on when weft or the connection ends (it needs tmux there)") } else { format!("{host}: terminals opened from now on end with weft") }, ToastKind::Info);
+    }
+
+    /// X11 forwarding for the host, on or off.
+    fn toggle_x11(&mut self) {
+        let host = self.active_host();
+        let now = match self.model.settings.profiles.iter_mut().find(|p| p.name == host).map(|p| &mut p.kind) {
+            Some(HostKind::Ssh { x11, .. }) => {
+                *x11 = !*x11;
+                Some(*x11)
+            }
+            _ => None,
+        };
+        match now {
+            Some(on) => {
+                self.save_settings();
+                let what = if on { "on: GUI programs started there show here (new tabs; an X server runs here, VcXsrv or X410)" } else { "off (new tabs)" };
+                self.toast(format!("X11 forwarding for {host} {what}"), ToastKind::Info);
+                if on {
+                    if let Err(e) = crate::x11::ensure_server() {
+                        self.toast(e, ToastKind::Error);
+                    }
+                }
+            }
+            None => self.toast(format!("{host}: X11 forwarding is for ssh hosts"), ToastKind::Info),
+        }
+    }
+
+    /// The terminal's find bar: opened with the text selected (one line of it),
+    /// or the last looked for; open already, the field taken again (it was
+    /// closed), the selection then looked for, as VS Code.
+    fn open_find(&mut self, pane: Option<usize>) {
+        if let Some(p) = pane.and_then(|id| self.model.panes.get_mut(&id)) {
+            let picked = p.sel.map(|s| crate::ui_term::selection_text(&p.term, s)).filter(|t| !t.trim().is_empty() && !t.contains('\n'));
+            match p.search.as_mut() {
+                Some(s) => {
+                    if let Some(t) = picked {
+                        s.query = t;
+                        s.fresh = true;
+                    }
+                    s.focus = true;
+                }
+                None => {
+                    let query = picked.unwrap_or_default();
+                    p.search = Some(SearchState { fresh: !query.is_empty(), query, icase: self.model.settings.search.terminal_icase, hits: Vec::new(), cur: 0, seen_generation: u64::MAX, focus: true });
+                }
+            }
+        }
+    }
+
+    /// Only the terminal shown, or all as it was.
+    fn toggle_focus_mode(&mut self) {
+        match self.win.focus_mode.take() {
+            Some((side, editor)) => {
+                self.win.state.sidebar = side;
+                self.win.editor.visible = editor;
+            }
+            None => {
+                // (Focus mode is the terminal's: a minimized one comes back.)
+                self.show_region(Region::Terms);
+                self.win.focus_mode = Some((self.win.state.sidebar, self.win.editor.visible));
+                self.win.state.sidebar = false;
+                self.win.editor.visible = false;
+            }
+        }
+        self.win.focus_term = true;
     }
 
     /// Esc closes the window on top that has no way of its own to take it:

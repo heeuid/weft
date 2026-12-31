@@ -16,6 +16,35 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use weft_core::git::{self, FileStatus, Status, Underway};
 
+mod changes;
+mod commit;
+mod head;
+
+/// A git command to run: its name, its arguments, its input.
+type Act = (String, Vec<String>, Option<String>);
+
+/// The work tree the Git tab shows, as it is this frame.
+struct Here<'a> {
+    host: &'a str,
+    top: &'a str,
+    st: &'a Status,
+    /// A command of ours running there.
+    busy: Option<&'a str>,
+    /// A merge, a rebase… in progress.
+    underway: Option<Underway>,
+}
+
+/// Files that changed alike, under their title.
+struct Group {
+    title: &'static str,
+    staged: bool,
+    files: Vec<FileStatus>,
+}
+
+fn words(v: &[&str]) -> Vec<String> {
+    v.iter().map(|x| x.to_string()).collect()
+}
+
 /// How often a work tree's state is asked again while it is shown, at the
 /// least (a slow one, five times as long as it took).
 const FRESH: Duration = Duration::from_secs(3);
@@ -656,69 +685,9 @@ impl App {
         if busy.is_some() || self.win.git.discard.is_some() || self.win.git.stage_conflicts.is_some() || self.win.git.abort.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
-        // The branch and how far from its upstream.
-        ui.horizontal_wrapped(|ui| {
-            let short: String = st.oid.chars().take(7).collect();
-            let branch = st.branch.clone().unwrap_or_else(|| if st.head == "(detached)" && !short.is_empty() { format!("detached at {short}") } else { format!("no branch {}", st.head) });
-            ui.label(RichText::new(format!("\u{e0a0} {branch}")).strong());
-            if let Some(u) = &st.upstream {
-                let ab = match (st.ahead, st.behind) {
-                    (0, 0) => "up to date".to_string(),
-                    (a, 0) => format!("↑{a} to push"),
-                    (0, b) => format!("↓{b} to pull"),
-                    (a, b) => format!("↑{a} ↓{b}"),
-                };
-                ui.label(RichText::new(format!("{ab} · {u}")).size(11.5).color(theme::text_dim()));
-            } else if st.branch.is_some() {
-                ui.label(RichText::new("no upstream").size(11.5).color(theme::text_faint()));
-            }
-        });
-        ui.label(RichText::new(weft_core::shown(&top)).size(11.0).color(theme::text_faint()));
-        ui.horizontal(|ui| {
-            for (cmd, tip) in [("fetch", "fetch from the remote"), ("pull", "pull: fetch and merge (or rebase, as git is set)"), ("push", "push the branch")] {
-                if ui.small_button(cmd).on_hover_text(format!("{tip}, in a terminal of {host} (it may ask for a password)")).clicked() {
-                    self.git_in_terminal(&host, &top, cmd);
-                }
-            }
-            if crate::icons::button(ui, crate::icons::Icon::Refresh, "ask git again").clicked() {
-                self.git_refresh(&host, &top);
-                self.refs_changed(&host, &top);
-            }
-            if let Some((b, _)) = &busy {
-                ui.label(RichText::new(format!("{b}…")).size(11.5).color(theme::text_faint()));
-            }
-        });
-        // Long at it: waiting for something it will not get here?
-        if let Some((b, since)) = busy.as_ref().filter(|(_, t)| t.elapsed() > SLOW) {
-            ui.horizontal_wrapped(|ui| {
-                let why = if b == "commit" || b == "amend" { "a signing key's passphrase window may be open, or a hook still at work" } else { "a hook may still be at work" };
-                ui.label(RichText::new(format!("{b}: {}s so far ({why})", since.elapsed().as_secs())).size(11.5).color(theme::warn()));
-                if ui.small_button("stop waiting").on_hover_text("the buttons back now; git still runs there until it ends (2 minutes at most), its answer said when it comes").clicked() {
-                    if let Some(r) = self.model.git.repos.get_mut(&(host.clone(), top.clone())) {
-                        r.busy = None;
-                    }
-                }
-            });
-        }
-        let busy = busy.map(|b| b.0);
-        // The changes, or the history.
-        ui.horizontal(|ui| {
-            use crate::gitlog_ui::Section;
-            for (s, label, tip) in [
-                (Section::Changes, "Changes", "what changed: stage, discard, commit"),
-                (Section::History, "Log", "the log: its graph, find a commit, see its changes"),
-                (Section::Refs, "Branches", "branches, remote branches, tags and stashes: check out, make, rename, delete; stash and apply"),
-            ] {
-                if ui.selectable_label(self.win.git.section == s, RichText::new(label).size(12.5)).on_hover_text(tip).clicked() {
-                    // The branches read again on coming to them (a fetch,
-                    // a stash or a tag made in a terminal moves no HEAD).
-                    if s == Section::Refs && self.win.git.section != s {
-                        self.refs_changed(&host, &top);
-                    }
-                    self.win.git.section = s;
-                }
-            }
-        });
+        let v = Here { host: &host, top: &top, st: &st, busy: busy.as_ref().map(|b| b.0.as_str()), underway };
+        self.git_head(ui, &v, busy.as_ref());
+        self.git_sections(ui, &host, &top);
         if self.win.git.section == crate::gitlog_ui::Section::History {
             ui.separator();
             self.ui_git_history(ui, &host, &top);
@@ -729,46 +698,8 @@ impl App {
             self.ui_git_refs(ui, &host, &top, st.files.is_empty());
             return;
         }
-        // A merge, a rebase… in progress: go on with it, or back out of it.
         if let Some(u) = underway {
-            let conflicted = st.files.iter().any(|f| f.conflict);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("{} in progress", u.word())).strong().color(theme::warn()));
-                let sequence = u == Underway::Sequence;
-                let tip = if sequence {
-                    "between commits of a cherry-pick or a revert: git cherry-pick --continue (or revert --continue, --abort) in a terminal"
-                } else if conflicted {
-                    "resolve the conflicts first (+ each one)"
-                } else if u == Underway::Merge {
-                    "commit what is staged (the message typed, else git's) and end the merge"
-                } else {
-                    "go on: what is staged committed with git's message, and on to the next step"
-                };
-                if ui.add_enabled(!sequence && !conflicted && busy.is_none(), egui::Button::new("Continue").small()).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
-                    // Its own message (the editor it would open: none, GIT_EDITOR
-                    // is "true" for weft's git).
-                    let mut a = vec![u.word().to_string(), "--continue".into()];
-                    let mut input = None;
-                    // A merge's own message, if one was typed (a cherry-pick's
-                    // or a revert's --continue goes on to their next commits).
-                    if u == Underway::Merge && !self.win.git.message.trim().is_empty() {
-                        a = vec!["commit".into(), "-F".into(), "-".into()];
-                        input = Some(self.win.git.message.clone());
-                        self.win.git.committing = Some(self.win.git.message.clone());
-                    }
-                    let what = if input.is_some() { "commit" } else { "continue" };
-                    self.git_run(&host, &top, what, a, input);
-                }
-                let armed = self.win.git.abort.is_some();
-                if !sequence && ui.add_enabled(busy.is_none(), egui::Button::new(RichText::new(if armed { "Abort?" } else { "Abort" }).color(if armed { theme::error() } else { theme::text_dim() })).small()).on_hover_text(format!("git {} --abort: back to before it (press again within 5 s)", u.word())).clicked() {
-                    if armed {
-                        self.win.git.abort = None;
-                        self.git_run(&host, &top, "abort", vec![u.word().into(), "--abort".into()], None);
-                    } else {
-                        self.win.git.abort = Some(Instant::now());
-                    }
-                }
-            });
+            self.git_underway(ui, &v, u);
         }
         if let Some(e) = error {
             ui.label(RichText::new(e).size(11.5).color(theme::error()));
@@ -777,292 +708,13 @@ impl App {
             ui.label(RichText::new("git listed more than can be shown: only the first part is here").size(11.5).color(theme::warn()));
         }
         ui.separator();
-        // The commit message, and Commit for what is staged.
-        let staged: Vec<FileStatus> = st.files.iter().filter(|f| f.staged()).cloned().collect();
-        let unstaged: Vec<FileStatus> = st.files.iter().filter(|f| f.unstaged()).cloned().collect();
-        let untracked: Vec<FileStatus> = st.files.iter().filter(|f| f.untracked).cloned().collect();
-        let conflicts: Vec<FileStatus> = st.files.iter().filter(|f| f.conflict).cloned().collect();
-        let msg_id = ui.make_persistent_id("git-message");
-        if std::mem::take(&mut self.win.git.focus_message) {
-            ui.memory_mut(|m| m.request_focus(msg_id));
-        }
-        // The commit keys (Keyboard shortcuts: git_commit), exactly as
-        // bound: Ctrl+Alt+Enter is not Ctrl+Enter.
-        let commit_keys = self.model.keymap.iter().find(|(c, _)| *c == crate::ui_panels::Cmd::GitCommit).map(|(_, k)| k.clone()).unwrap_or_default();
-        let commit_label = commit_keys.first().map(|k| k.label()).unwrap_or_else(|| "no key".into());
-        let ctrl_enter = ui.memory(|m| m.has_focus(msg_id))
-            && ui.input_mut(|i| {
-                let at = i.events.iter().position(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if commit_keys.iter().any(|s| s.matches(*key, *modifiers))));
-                at.map(|p| i.events.remove(p)).is_some()
-            });
-        crate::widgets::field(ui, TextEdit::multiline(&mut self.win.git.message).id(msg_id).hint_text(format!("commit message (the first line a short summary) · {commit_label}: commit")).desired_rows(2).desired_width(f32::INFINITY));
-        let mut act: Option<(String, Vec<String>, Option<String>)> = None;
-        let s = |v: &[&str]| -> Vec<String> { v.iter().map(|x| x.to_string()).collect() };
-        // Amend: for this work tree only (ticked in another, it is off, the
-        // message typed before it put back).
-        if self.win.git.amend.as_ref().is_some_and(|t| *t != top) {
-            self.amend_off();
-        }
-        let amend = self.win.git.amend.as_deref() == Some(top.as_str());
-        let no_head = st.oid.is_empty() || st.oid == "(initial)";
-        let mut amend_to: Option<bool> = None;
-        ui.horizontal_wrapped(|ui| {
-            let n = staged.len();
-            let can = (amend || n > 0) && !self.win.git.message.trim().is_empty() && busy.is_none() && underway.is_none() && !(amend && self.win.git.amend_last.is_none());
-            let tip = if underway.is_some() {
-                "a merge or a rebase is in progress: Continue above"
-            } else if amend && self.win.git.amend_last.is_none() {
-                "reading the last commit's message"
-            } else if !amend && n == 0 {
-                "nothing staged: + a file below first"
-            } else if self.win.git.message.trim().is_empty() {
-                "write a message first"
-            } else if amend {
-                "the last commit made again: this message, and what is staged added to it (its key in the message: Keyboard shortcuts, git_commit)"
-            } else {
-                "commit what is staged (its key in the message: Keyboard shortcuts, git_commit)"
-            };
-            let label = match (amend, n) {
-                (true, 0) => "Amend last commit".to_string(),
-                (true, n) => format!("Amend with {n} file{}", if n == 1 { "" } else { "s" }),
-                (false, n) => format!("Commit {n} file{}", if n == 1 { "" } else { "s" }),
-            };
-            if ui.add_enabled(can, egui::Button::new(label)).on_hover_text(tip).on_disabled_hover_text(tip).clicked() || ctrl_enter && can {
-                self.win.git.committing = Some(self.win.git.message.clone());
-                act = Some(if amend {
-                    ("amend".into(), s(&["commit", "--amend", "-F", "-"]), Some(self.win.git.message.clone()))
-                } else {
-                    ("commit".into(), s(&["commit", "-F", "-"]), Some(self.win.git.message.clone()))
-                });
-            }
-            let mut on = amend;
-            let amend_tip = if no_head { "no commit yet to change" } else if underway.is_some() { "a merge or a rebase is in progress" } else { "change the last commit: its message filled in here, what is staged added to it (git commit --amend)" };
-            if ui.add_enabled(amend || (!no_head && underway.is_none() && busy.is_none()), egui::Checkbox::new(&mut on, "Amend")).on_hover_text(amend_tip).on_disabled_hover_text(amend_tip).changed() {
-                amend_to = Some(on);
-            }
-            let free = busy.is_none();
-            if (!unstaged.is_empty() || !untracked.is_empty() || !conflicts.is_empty()) && ui.add_enabled(free, egui::Button::new("Stage all").small()).on_hover_text("git add -A: every change and new file").clicked() {
-                // Conflicts too: asked first (staged, they are taken as
-                // resolved, markers and all).
-                if conflicts.is_empty() || self.win.git.stage_conflicts.is_some() {
-                    self.win.git.stage_conflicts = None;
-                    act = Some(("stage all".into(), s(&["add", "-A"]), None));
-                } else {
-                    self.win.git.stage_conflicts = Some(Instant::now());
-                }
-            }
-            if !staged.is_empty() && ui.add_enabled(free, egui::Button::new("Unstage all").small()).on_hover_text("keep the changes, staged none").clicked() {
-                act = Some(("unstage all".into(), s(&["reset", "-q"]), None));
-            }
-        });
-        match amend_to {
-            Some(true) => {
-                self.win.git.amend = Some(top.clone());
-                self.win.git.amend_saved = self.win.git.message.clone();
-                self.win.git.amend_last = None;
-                self.request(&host, weft_core::agent::Op::Git { dir: top.clone(), args: weft_core::agent::strings(["log", "-1", "--format=%B"]), input: None }, Pending::GitLastMessage { top: top.clone() });
-            }
-            Some(false) => self.amend_off(),
-            None => {}
-        }
-        // The last commit there already: made again, it is another one
-        // (a force push to put it there).
-        if amend {
-            if let Some(up) = st.upstream.as_ref().filter(|_| st.ahead == 0) {
-                ui.label(RichText::new(format!("the last commit is on {up} already: amended, pushing it needs a force push (others may have it)")).size(11.5).color(theme::warn()));
-            }
-        }
-        if self.win.git.stage_conflicts.is_some() {
-            ui.label(RichText::new(format!("{} file(s) in conflict: Stage all again takes them as resolved, markers and all", conflicts.len())).size(11.5).color(theme::warn()));
-        }
+        let of = |title, staged, is: fn(&FileStatus) -> bool| Group { title, staged, files: st.files.iter().filter(|f| is(f)).cloned().collect() };
+        let groups = [of("Conflicts", false, |f| f.conflict), of("Staged", true, |f| f.staged()), of("Changes", false, |f| f.unstaged()), of("Untracked", false, |f| f.untracked)];
+        let act = self.git_commit_box(ui, &v, &groups);
         if st.files.is_empty() {
             ui.label(RichText::new("nothing changed").color(theme::text_faint()));
         }
-        let mut show: Option<crate::diffview::DiffSpec> = None;
-        let mut open: Option<String> = None;
-        let list_h = ui.available_height().max(80.0);
-        // The diff in sight: its file marked in the list.
-        let in_sight = self.win.editor.tabs.get(self.win.editor.active).filter(|t| self.win.editor.visible && self.model.docs[t.doc].host == host).and_then(|t| t.diff.as_ref()).filter(|d| d.top == top).map(|d| d.spec.clone());
-        // Each group's title, then its files: only the rows in sight drawn
-        // (twenty thousand changes held the window).
-        let groups = [("Conflicts", &conflicts, false), ("Staged", &staged, true), ("Changes", &unstaged, false), ("Untracked", &untracked, false)];
-        let rows: Vec<(usize, Option<usize>)> = groups.iter().enumerate().filter(|(_, g)| !g.1.is_empty()).flat_map(|(gi, g)| std::iter::once((gi, None)).chain((0..g.1.len()).map(move |i| (gi, Some(i))))).collect();
-        let row_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-        // The keys, once the list has the keyboard (a click in it): ↑ ↓
-        // show the next file's changes, Space stages or unstages it, Enter
-        // opens it.
-        let list_id = egui::Id::new(("git-files-list", &host, &top));
-        let has_keys = ui.memory(|m| m.has_focus(list_id));
-        let file_rows: Vec<usize> = (0..rows.len()).filter(|&r| rows[r].1.is_some()).collect();
-        let folder_at = |r: usize| rows[r].1.is_some_and(|i| groups[rows[r].0].1[i].path.ends_with('/'));
-        let spec_at = |r: usize| rows[r].1.filter(|_| !folder_at(r)).map(|i| diff_spec_of(&groups[rows[r].0].1[i], groups[rows[r].0].2));
-        let key_at = |r: usize| rows[r].1.map(|i| (groups[rows[r].0].1[i].path.clone(), groups[rows[r].0].2));
-        let cur = file_rows.iter().position(|&r| spec_at(r).is_some() && spec_at(r) == in_sight).or_else(|| {
-            let c = self.win.git.files_cursor.clone()?;
-            file_rows.iter().position(|&r| key_at(r).as_ref() == Some(&c)).or_else(|| file_rows.iter().position(|&r| key_at(r).is_some_and(|k| k.0 == c.0)))
-        });
-        let mut to_row = None;
-        let page = self.win.git.files_view.1.saturating_sub(self.win.git.files_view.0).saturating_sub(2);
-        let behind = self.win.esc_windows != 0;
-        match list_key(ui, list_id, page, behind) {
-            Some(ListKey::Enter) => {
-                if let Some(&r) = cur.and_then(|c| file_rows.get(c)) {
-                    open = rows[r].1.map(|i| groups[rows[r].0].1[i].path.clone());
-                }
-            }
-            Some(ListKey::Space) if busy.is_none() => {
-                if let Some(&r) = cur.and_then(|c| file_rows.get(c)) {
-                    let (gi, i) = (rows[r].0, rows[r].1.unwrap_or(0));
-                    let f = &groups[gi].1[i];
-                    let paths: Vec<String> = std::iter::once(f.path.clone()).chain(f.from.clone()).collect();
-                    act = Some(if groups[gi].2 {
-                        let mut a = s(&["reset", "-q", "--"]);
-                        a.extend(paths);
-                        (format!("unstage {}", f.path), a, None)
-                    } else {
-                        (format!("stage {}", f.path), s(&["add", "-A", "--", &f.path]), None)
-                    });
-                }
-            }
-            Some(k) => {
-                if let Some(t) = list_to(cur, file_rows.len(), k) {
-                    to_row = Some(file_rows[t]);
-                    show = spec_at(file_rows[t]);
-                    self.win.git.files_cursor = key_at(file_rows[t]);
-                }
-            }
-            None => {}
-        }
-        let mut area = ScrollArea::vertical().id_salt("git-files").max_height(list_h).auto_shrink([false, true]);
-        if let Some(o) = to_row.and_then(|r| into_view(r, self.win.git.files_view, self.win.git.files_view_h, row_h)) {
-            area = area.vertical_scroll_offset(o);
-        }
-        let mut view = self.win.git.files_view;
-        let out = area.show_rows(ui, row_h - ui.spacing().item_spacing.y, rows.len(), |ui, range| {
-            view = (range.start, range.end);
-            for &(gi, row) in &rows[range] {
-                let (title, files, staged_list) = groups[gi];
-                let Some(i) = row else {
-                    ui.label(RichText::new(format!("{title} ({})", files.len())).size(11.5).strong().color(theme::text_dim()));
-                    continue;
-                };
-                {
-                    let f = &files[i];
-                    let m = if staged_list { f.index } else { f.mark() };
-                    let folder = f.path.ends_with('/');
-                    let spec = diff_spec_of(f, staged_list);
-                    let shown = in_sight.as_ref() == Some(&spec);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(m.to_string()).monospace().color(mark_color(m))).on_hover_text(mark_meaning(m));
-                        let name = match &f.from {
-                            Some(from) => format!("{from} → {}", f.path),
-                            None => f.path.clone(),
-                        };
-                        let tip = if folder { "a folder git does not track yet (+ adds all in it)" } else { "click: its changes, in a tab · double-click: open it" };
-                        let r = ui.selectable_label(shown, RichText::new(weft_core::shown(&name)).size(12.5)).on_hover_text(tip);
-                        if r.clicked() {
-                            ui.memory_mut(|m| m.request_focus(list_id));
-                            self.win.git.files_cursor = Some((f.path.clone(), staged_list));
-                        }
-                        if r.clicked() && !folder {
-                            show = Some(spec);
-                        }
-                        if r.double_clicked() && !folder {
-                            open = Some(f.path.clone());
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if busy.is_some() {
-                                return;
-                            }
-                            // A rename's both paths: one alone leaves half of it.
-                            let paths = || -> Vec<String> { std::iter::once(f.path.clone()).chain(f.from.clone()).collect() };
-                            if staged_list {
-                                if ui.small_button("−").on_hover_text("unstage: keep the change, not staged").clicked() {
-                                    let mut a = s(&["reset", "-q", "--"]);
-                                    a.extend(paths());
-                                    act = Some((format!("unstage {}", f.path), a, None));
-                                }
-                            } else if !f.conflict {
-                                // Discard: not for a folder (another repository
-                                // in it, files git would not say it took), nor a
-                                // submodule (its own commits: in it, in a
-                                // terminal).
-                                if !folder && !f.submodule {
-                                    let armed = self.win.git.discard.as_ref().is_some_and(|(t, p, _)| *t == top && *p == f.path);
-                                    let label = if armed { "Discard?" } else { "↶" };
-                                    let tip = if f.untracked {
-                                        "delete this new file (press again within 5 s)"
-                                    } else if f.intent_to_add() {
-                                        "not to be added after all: untracked again, the file kept (press again within 5 s)"
-                                    } else if f.staged() {
-                                        "throw away the change not staged, back to what is staged (press again within 5 s)"
-                                    } else {
-                                        "throw the change away, back to what is committed (press again within 5 s)"
-                                    };
-                                    let b = ui.small_button(RichText::new(label).color(if armed { theme::error() } else { theme::text_dim() })).on_hover_text(tip);
-                                    if b.clicked() {
-                                        if armed {
-                                            self.win.git.discard = None;
-                                            act = Some(if f.untracked {
-                                                (format!("delete {}", f.path), s(&["clean", "-f", "-q", "--", &f.path]), None)
-                                            } else if f.intent_to_add() {
-                                                // (checkout would empty it.)
-                                                (format!("un-add {}", f.path), s(&["rm", "--cached", "-q", "--", &f.path]), None)
-                                            } else {
-                                                (format!("discard {}", f.path), s(&["checkout", "-q", "--", &f.path]), None)
-                                            });
-                                        } else {
-                                            self.win.git.discard = Some((top.clone(), f.path.clone(), Instant::now()));
-                                        }
-                                    }
-                                }
-                                if ui.small_button("+").on_hover_text("stage it for the next commit").clicked() {
-                                    act = Some((format!("stage {}", f.path), s(&["add", "-A", "--", &f.path]), None));
-                                }
-                            } else {
-                                if ui.small_button("+").on_hover_text("mark it resolved (stage it as it is now)").clicked() {
-                                    // (-A: one both sides deleted is staged gone.)
-                                    act = Some((format!("resolve {}", f.path), s(&["add", "-A", "--", &f.path]), None));
-                                }
-                                // The file as one side has it, resolved so. A
-                                // side that deleted it: deleted. (XY: ours, theirs.)
-                                for (word, side, gone, tip) in [
-                                    ("theirs", "--theirs", f.work == 'D' || (f.index, f.work) == ('A', 'U'), "the other side's file, resolved so (in a rebase: the commit being put on)"),
-                                    ("ours", "--ours", f.index == 'D' || (f.index, f.work) == ('U', 'A'), "this side's file, resolved so (in a rebase: the branch rebased onto)"),
-                                ] {
-                                    let tip = if gone { format!("{word} has no such file (deleted it, or the other side added it alone): deleted, resolved so") } else { tip.to_string() };
-                                    if ui.small_button(word).on_hover_text(tip).clicked() {
-                                        act = Some(if gone {
-                                            (format!("resolve {} as {word}", f.path), s(&["rm", "-q", "--", &f.path]), None)
-                                        } else {
-                                            let what = format!("use {word} for {}", f.path);
-                                            self.model.git.then_add = Some((host.clone(), top.clone(), what.clone(), f.path.clone()));
-                                            (what, s(&["checkout", side, "--", &f.path]), None)
-                                        });
-                                    }
-                                }
-                            }
-                        });
-                    });
-                }
-            }
-        });
-        // The list takes the keyboard (focusable, not in the way of clicks);
-        // a line around it says it has it.
-        ui.interact(out.inner_rect, list_id, egui::Sense::focusable_noninteractive());
-        if has_keys {
-            ui.painter().rect_stroke(out.inner_rect, 3.0, egui::Stroke::new(1.0_f32, theme::tint(theme::accent(), 120)), egui::StrokeKind::Inside);
-        }
-        (self.win.git.files_view, self.win.git.files_view_h) = (view, out.inner_rect.height());
-        if let Some((what, args, input)) = act {
-            self.git_run(&host, &top, &what, args, input);
-        }
-        if let Some(spec) = show {
-            self.open_diff(&host, &top, spec, true);
-        }
-        if let Some(p) = open {
-            self.open_file(&host, &format!("{}/{}", top.trim_end_matches('/'), p), 0);
-        }
+        self.git_changes(ui, &v, &groups, act);
     }
 
     /// Fetch, pull or push in a terminal of `host` at its prompt (they may

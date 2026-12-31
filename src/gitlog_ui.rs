@@ -15,6 +15,11 @@ use serde_json::Value;
 use std::time::Instant;
 use weft_core::gitlog::{self, Commit, Details, Find, GraphRow, Lanes};
 
+mod bar;
+mod list;
+
+use list::{Asked, LogList, ROW_H};
+
 /// A page of the log.
 const PAGE: usize = 200;
 
@@ -282,12 +287,6 @@ impl App {
         if self.win.git.history.get(&key).is_none_or(|h| h.shown.is_none()) {
             self.history_ask(host, top, false);
         }
-        let mut ask = false;
-        let mut more = false;
-        let mut act: Option<(String, Vec<String>)> = None;
-        let mut show: Option<(DiffSpec, bool)> = None;
-        let mut copy: Option<String> = None;
-        let mut naming: Option<Naming> = None;
         let busy = self.git_busy(host, top);
         // A window over it (its Esc, its keys).
         let behind = self.win.esc_windows != 0;
@@ -299,202 +298,24 @@ impl App {
         if h.hard_armed.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
-        // The search.
-        ui.horizontal(|ui| {
-            let r = crate::widgets::field(ui, TextEdit::singleline(&mut h.query).id(q_id).hint_text(h.find.hint()).desired_width((ui.available_width() - 90.0).max(80.0)));
-            if r.changed() {
-                h.typed_at = Some(Instant::now());
-            }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                ask = true;
-            }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) && !h.query.is_empty() && !behind {
-                h.query.clear();
-                ask = true;
-            }
-            egui::ComboBox::from_id_salt("git-log-find").width(70.0).selected_text(RichText::new(h.find.label()).size(12.0)).show_ui(ui, |ui| {
-                for f in Find::ALL {
-                    if ui.selectable_value(&mut h.find, f, f.label()).on_hover_text(f.hint()).clicked() {
-                        ask = true;
-                    }
-                }
-            });
-        });
-        ui.horizontal(|ui| {
-            // Which branches the log shows: the one checked out, all, or
-            // those chosen (as a Git GUI's branch filter).
-            let which = if h.all {
-                "all".to_string()
-            } else {
-                match h.refs.as_slice() {
-                    [] => "current".to_string(),
-                    [one] => gitlog::ref_short(one).to_string(),
-                    more => format!("{} chosen", more.len()),
-                }
-            };
-            ui.menu_button(RichText::new(format!("Branches: {which}")).size(12.0), |ui| {
-                ui.set_width(300.0);
-                if ui.radio(!h.all && h.refs.is_empty(), "the one checked out (HEAD)").clicked() {
-                    (h.all, ask) = (false, true);
-                    h.refs.clear();
-                }
-                if ui.radio(h.all, "all branches and tags").clicked() {
-                    (h.all, ask) = (true, true);
-                    h.refs.clear();
-                }
-                ui.separator();
-                // Given the keys on opening; Up/Down choose a branch, Enter
-                // ticks it (or unticks), the menu staying open.
-                let keys = crate::widgets::list_field(ui, &mut h.ref_query, "find a branch or tag\u{2026}", f32::INFINITY, ui.id().with("refs-q"), true, &mut h.ref_sel, usize::MAX);
-                let keyed = keys.response.has_focus();
-                let tf = crate::find::TextFilter::new(&h.ref_query);
-                let mut n = 0;
-                ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                    if h.known.is_empty() {
-                        ui.label(RichText::new("no branches yet").size(12.0).color(theme::text_faint()));
-                    }
-                    for (title, prefix) in [("Branches", "refs/heads/"), ("Remote branches", "refs/remotes/"), ("Tags", "refs/tags/")] {
-                        let names: Vec<String> = h.known.iter().filter(|r| r.starts_with(prefix) && tf.hit(gitlog::ref_short(r))).cloned().collect();
-                        if names.is_empty() {
-                            continue;
-                        }
-                        ui.label(RichText::new(title).size(11.5).color(theme::text_faint()));
-                        for r in names {
-                            let chosen = keyed && n == h.ref_sel;
-                            n += 1;
-                            let mut on = h.refs.contains(&r);
-                            let under = ui.painter().add(egui::Shape::Noop);
-                            let resp = ui.checkbox(&mut on, gitlog::ref_short(&r)).on_hover_text(&r);
-                            if chosen {
-                                ui.painter().set(under, egui::Shape::rect_filled(resp.rect.expand(2.0), egui::CornerRadius::same(4), theme::tint(theme::accent(), 45)));
-                                if keys.moved {
-                                    resp.scroll_to_me(None);
-                                }
-                                if keys.enter {
-                                    on = !on;
-                                }
-                            }
-                            if resp.changed() || (chosen && keys.enter) {
-                                if on {
-                                    h.refs.push(r.clone());
-                                } else {
-                                    h.refs.retain(|x| x != &r);
-                                }
-                                (h.all, ask) = (false, true);
-                            }
-                        }
-                    }
-                    if n == 0 && !h.known.is_empty() {
-                        crate::widgets::none_found(ui, "no branch or tag matches");
-                    }
-                });
-                h.ref_sel = h.ref_sel.min(n.saturating_sub(1));
-            })
-            .response
-            .on_hover_text("which branches' commits the log shows: the one checked out, all, or those you tick");
-            if crate::icons::button(ui, crate::icons::Icon::Refresh, "read the log again").clicked() {
-                ask = true;
-            }
-            if !h.query.trim().is_empty() && ui.small_button("clear").clicked() {
-                h.query.clear();
-                ask = true;
-            }
-            if h.loading {
-                ui.spinner();
-            }
-            if let Some(b) = &h.base {
-                ui.label(RichText::new(format!("comparing with {}", &b[..b.len().min(7)])).size(11.5).color(theme::warn()));
-                if ui.small_button("✕").on_hover_text("no base to compare with").clicked() {
-                    h.base = None;
-                }
-            }
-        });
-        // Found as typed, 0.4 s after the last key (it was on Enter only),
-        // as the Search tab. On Enter: a hash (part of one is no commit) and
-        // content (git log -S reads the whole history: not one per pause).
-        // A whole path too as typed: whether it is in the work tree is
-        // git's to say (C:\Users\RUNNER~1 or /var on a Mac, the same folder
-        // as the work tree's, does not read as in it).
-        if let Some(t) = h.typed_at {
-            let shown = h.shown.as_ref().map(|s| (s.0.as_str(), s.1));
-            let wait = if h.query.trim().is_empty() { std::time::Duration::ZERO } else { std::time::Duration::from_millis(400) };
-            let on_enter = matches!(h.find, Find::Hash | Find::Content) && !h.query.trim().is_empty();
-            if ask || on_enter || shown == Some((h.query.as_str(), h.find)) {
-                h.typed_at = None;
-            } else if t.elapsed() >= wait {
-                (ask, h.typed_at) = (true, None);
-            } else {
-                ui.ctx().request_repaint_after(wait.saturating_sub(t.elapsed()));
-            }
-        }
-        if ask && h.find == Find::Hash && gitlog::option_like(&h.query) {
-            ask = false;
-            h.error = Some(format!("{}: not a commit, a branch or a tag", h.query.trim()));
-        }
+        let ask = bar::search(ui, h, q_id, behind) | bar::tools(ui, h);
+        let ask = bar::ask_now(ui, h, ask);
         if let Some(e) = &h.error {
             ui.colored_label(theme::error(), e);
         }
         if h.commits.is_empty() && !h.loading && h.error.is_none() {
             ui.label(RichText::new(if h.filtered() { "no commit found" } else { "no commits yet" }).color(theme::text_faint()));
         }
-        // The list: the graph, then each commit.
-        let lane_w = 12.0;
-        let lanes = if h.rows_filtered { 0 } else { h.lane_count.min(16) };
-        let graph_w = lanes as f32 * lane_w + 6.0;
-        let row_h = 22.0;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         ui.spacing_mut().item_spacing.y = 0.0;
-        // The keys, once the list has the keyboard (a click in it): ↑ ↓
-        // show the next commit's changes, Enter in a tab of its own.
         let list_id = egui::Id::new(("git-log-list", host, top));
         let has_keys = ui.memory(|m| m.has_focus(list_id));
-        let paths_of = |h: &History| match h.shown.as_ref() {
-            Some((q, Find::Path, ..)) if !q.trim().is_empty() => vec![q.trim().to_string()],
-            _ => Vec::new(),
-        };
-        let cur = h.selected.as_ref().and_then(|s| h.commits.iter().position(|c| &c.hash == s));
-        let mut to_row = h.goto_row.take();
-        // (A page: the view's rows, the details open in it or not.)
-        let page = ((h.view_h / row_h) as usize).saturating_sub(2);
-        match crate::gitui::list_key(ui, list_id, page, behind) {
-            Some(crate::gitui::ListKey::Enter) => {
-                if let Some(c) = cur.map(|i| &h.commits[i]) {
-                    show = Some((DiffSpec::Commit { rev: c.hash.clone(), paths: Vec::new() }, false));
-                }
-            }
-            Some(crate::gitui::ListKey::Fold(fold)) => {
-                if cur.is_some() {
-                    h.folded = fold;
-                }
-            }
-            Some(k) => {
-                if let Some(t) = crate::gitui::list_to(cur, h.commits.len(), k) {
-                    to_row = Some(t);
-                    h.selected = Some(h.commits[t].hash.clone());
-                    show = Some((DiffSpec::Commit { rev: h.commits[t].hash.clone(), paths: paths_of(h) }, true));
-                }
-            }
-            None => {}
-        }
+        let mut a = Asked::default();
+        let to_row = list::keys(ui, h, list_id, behind, &mut a);
         let mut area = ScrollArea::vertical().id_salt(("git-log", host, top)).auto_shrink([false, false]);
-        // Into view: the details asked for it last frame; a row gone to (at
-        // its row's place: the details open under the one gone to, none
-        // above it), with two rows' room below it.
-        let mut to = h.scroll_to.take();
-        if let Some(t) = to_row {
-            let y = t as f32 * row_h;
-            if y < h.offset {
-                to = Some(y);
-            } else if y + 2.0 * row_h > h.offset + h.view_h {
-                to = Some((y + 2.0 * row_h - h.view_h).max(0.0));
-            }
-        }
-        if let Some(o) = to {
+        if let Some(o) = list::scroll_to(h, to_row) {
             area = area.vertical_scroll_offset(o);
         }
-        // (The path the log is filtered by, for a commit's changes: read
-        // once, while the rows below hold the list.)
-        let filtered = paths_of(h);
+        let filtered = list::paths_of(h);
         // The selected commit told whole, under its row: asked for once (and
         // for the path searched: its files there).
         // (Only when open: not for one folded, or not in the list.)
@@ -506,247 +327,33 @@ impl App {
             ask_details.clone_from(&want);
         }
         let details = h.details.as_ref().filter(|(of, _)| Some(of) == want.as_ref()).map(|(_, d)| d.clone());
-        let extra = if open.is_some() { h.details_h.max(row_h) } else { 0.0 };
-        // Each row's place, the details pushing those below it down.
-        let n = h.commits.len();
-        let y_of = |i: usize| i as f32 * row_h + if open.is_some_and(|s| i > s) { extra } else { 0.0 };
-        let row_at = |y: f32| {
-            let y = y.max(0.0);
-            match open {
-                Some(s) if y >= (s + 1) as f32 * row_h + extra => ((y - extra) / row_h) as usize,
-                Some(s) if y >= (s + 1) as f32 * row_h => s,
-                _ => (y / row_h) as usize,
-            }
-        };
-        let mut measured = None;
-        let mut det_act = None;
-        let mut view = h.view;
-        let out = area.show_viewport(ui, |ui, vp| {
-            ui.set_min_height(n as f32 * row_h + extra);
-            let (origin, width) = (ui.max_rect().min, ui.available_width());
-            let range = row_at(vp.min.y).min(n)..(row_at(vp.max.y) + 1).min(n);
-            view = (range.start, range.end);
-            if range.end + 30 >= n {
-                more = true;
-            }
-            for i in range {
-                let (c, g) = (&h.commits[i], &h.rows[i]);
-                let rect = egui::Rect::from_min_size(origin + vec2(0.0, y_of(i)), vec2(width, row_h));
-                // Its id is its commit's: a menu open as the list scrolls
-                // stays that commit's, not the one now in its place.
-                let resp = ui.interact(rect, egui::Id::new(("git-log-row", host, top, &c.hash)), Sense::click());
-                let p = ui.painter();
-                let sel = h.selected.as_deref() == Some(c.hash.as_str());
-                if sel {
-                    p.rect_filled(rect, 3.0, ui.visuals().selection.bg_fill);
-                } else if resp.hovered() {
-                    p.rect_filled(rect, 3.0, theme::tint(theme::text_faint(), 25));
-                }
-                // The graph.
-                if lanes > 0 {
-                    let p = p.with_clip_rect(egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + graph_w, rect.bottom())));
-                    let x = |l: usize| rect.left() + 6.0 + l as f32 * lane_w;
-                    let (t, m, b) = (rect.top(), rect.center().y, rect.bottom());
-                    for &l in &g.pass {
-                        p.line_segment([egui::pos2(x(l), t), egui::pos2(x(l), b)], Stroke::new(1.5_f32, lane_color(l)));
-                    }
-                    for &l in &g.into {
-                        p.line_segment([egui::pos2(x(l), t), egui::pos2(x(g.node), m)], Stroke::new(1.5_f32, lane_color(l)));
-                    }
-                    for &l in &g.out {
-                        p.line_segment([egui::pos2(x(g.node), m), egui::pos2(x(l), b)], Stroke::new(1.5_f32, lane_color(l)));
-                    }
-                    let dot = egui::pos2(x(g.node), m);
-                    if c.parents.len() > 1 {
-                        p.circle(dot, 4.0, theme::bg_term(), Stroke::new(1.5_f32, lane_color(g.node)));
-                    } else {
-                        p.circle_filled(dot, 4.0, lane_color(g.node));
-                    }
-                }
-                // Its hash, branches and tags, subject, author and when.
-                let mut x0 = rect.left() + graph_w + 4.0;
-                let font = egui::FontId::monospace(11.5);
-                p.text(egui::pos2(x0, rect.center().y), egui::Align2::LEFT_CENTER, c.short(), font.clone(), theme::text_faint());
-                x0 += 7.0 * crate::widgets::text_width(p, "0", font.clone()) + 8.0;
-                for r in c.refs.iter().take(3) {
-                    let (label, color) = if let Some(b) = r.strip_prefix("HEAD -> ") {
-                        (format!("● {b}"), theme::accent())
-                    } else if let Some(t) = r.strip_prefix("tag: ") {
-                        (t.to_string(), theme::warn())
-                    } else if r == "HEAD" {
-                        ("HEAD".to_string(), theme::accent())
-                    } else {
-                        (r.clone(), theme::ansi(4))
-                    };
-                    let g = p.layout_no_wrap(label, egui::FontId::proportional(11.0), color);
-                    let badge = egui::Rect::from_min_size(egui::pos2(x0, rect.center().y - g.size().y / 2.0 - 1.0), g.size() + vec2(8.0, 2.0));
-                    p.rect_stroke(badge, 4.0, Stroke::new(1.0_f32, theme::tint(color, 160)), egui::StrokeKind::Inside);
-                    p.galley(badge.min + vec2(4.0, 1.0), g, color);
-                    x0 = badge.right() + 4.0;
-                }
-                if c.refs.len() > 3 {
-                    p.text(egui::pos2(x0, rect.center().y), egui::Align2::LEFT_CENTER, format!("+{}", c.refs.len() - 3), egui::FontId::proportional(11.0), theme::text_faint());
-                    x0 += 22.0;
-                }
-                let right = format!("{} · {}", c.author, gitlog::ago(c.time, now));
-                let rg = p.layout_no_wrap(right, egui::FontId::proportional(11.0), theme::text_faint());
-                // The subject first: the author and when only with room left
-                // for it (all of them on hover).
-                let with_right = rect.right() - x0 - rg.size().x > 160.0;
-                let rx = if with_right { rect.right() - rg.size().x - 6.0 } else { rect.right() };
-                let clip = p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2((rx - 6.0).max(x0), rect.bottom())));
-                clip.text(egui::pos2(x0, rect.center().y), egui::Align2::LEFT_CENTER, &c.subject, egui::FontId::proportional(12.5), theme::text());
-                if with_right {
-                    p.galley(egui::pos2(rx, rect.center().y - rg.size().y / 2.0), rg, theme::text_faint());
-                }
-                let resp = resp.on_hover_text(format!("{}\n{} <{}>\n{}", c.subject, c.author, c.email, c.hash));
-                if resp.clicked() {
-                    ui.memory_mut(|m| m.request_focus(list_id));
-                    // (The one selected again: its details folded, or shown. A
-                    // double-click, its tab of its own asked for: open, its
-                    // first click's folding undone.)
-                    h.folded = !resp.double_clicked() && h.selected.as_deref() == Some(c.hash.as_str()) && !h.folded;
-                    h.selected = Some(c.hash.clone());
-                    show = Some((DiffSpec::Commit { rev: c.hash.clone(), paths: filtered.clone() }, true));
-                }
-                if resp.double_clicked() {
-                    show = Some((DiffSpec::Commit { rev: c.hash.clone(), paths: Vec::new() }, false));
-                }
-                resp.context_menu(|ui| {
-                    if ui.button("Copy hash").clicked() {
-                        copy = Some(c.hash.clone());
-                        ui.close_menu();
-                    }
-                    if ui.button("Copy subject").on_hover_text("its message's first line (the whole message: Copy message in its details, a click on it)").clicked() {
-                        copy = Some(c.subject.clone());
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui.button("Changes in a tab of its own").clicked() {
-                        show = Some((DiffSpec::Commit { rev: c.hash.clone(), paths: Vec::new() }, false));
-                        ui.close_menu();
-                    }
-                    if ui.button("Compare with the work tree").on_hover_text("what changed from this commit to the files now").clicked() {
-                        show = Some((DiffSpec::Since { rev: c.hash.clone(), paths: Vec::new() }, false));
-                        ui.close_menu();
-                    }
-                    match h.base.clone() {
-                        Some(b) if b != c.hash => {
-                            if ui.button(format!("Compare {} → this", &b[..b.len().min(7)])).clicked() {
-                                show = Some((DiffSpec::Between { from: b, to: c.hash.clone(), paths: Vec::new() }, false));
-                                h.base = None;
-                                ui.close_menu();
-                            }
-                        }
-                        _ => {
-                            if ui.button("Pick to compare…").on_hover_text("then this menu on another commit compares the two").clicked() {
-                                h.base = Some(c.hash.clone());
-                                ui.close_menu();
-                            }
-                        }
-                    }
-                    ui.separator();
-                    let free = busy.is_none();
-                    if ui.add_enabled(free, egui::Button::new("New branch here…")).clicked() {
-                        naming = Some(Naming { host: host.to_string(), top: top.to_string(), at: c.hash.clone(), tag: false, name: String::new(), message: String::new(), switch: true, focused: false });
-                        ui.close_menu();
-                    }
-                    if ui.add_enabled(free, egui::Button::new("New tag here…")).clicked() {
-                        naming = Some(Naming { host: host.to_string(), top: top.to_string(), at: c.hash.clone(), tag: true, name: String::new(), message: String::new(), switch: false, focused: false });
-                        ui.close_menu();
-                    }
-                    if ui.add_enabled(free, egui::Button::new("Check out (detached)")).on_hover_text("the work tree as this commit, on no branch (git refuses if changes would be lost)").clicked() {
-                        act = Some(("checkout".into(), vec!["checkout".into(), "--detach".into(), c.hash.clone()]));
-                        ui.close_menu();
-                    }
-                    let merge = c.parents.len() > 1;
-                    let one_side = "a merge: git needs to be told which side's change (git cherry-pick / revert -m 1 in a terminal)";
-                    if ui.add_enabled(free && !merge, egui::Button::new("Cherry-pick")).on_hover_text("this commit's change on top of the branch checked out").on_disabled_hover_text(one_side).clicked() {
-                        act = Some(("cherry-pick".into(), vec!["-c".into(), "core.editor=true".into(), "cherry-pick".into(), c.hash.clone()]));
-                        ui.close_menu();
-                    }
-                    if ui.add_enabled(free && !merge, egui::Button::new("Revert")).on_hover_text("a new commit undoing this one").on_disabled_hover_text(one_side).clicked() {
-                        act = Some(("revert".into(), vec!["revert".into(), "--no-edit".into(), c.hash.clone()]));
-                        ui.close_menu();
-                    }
-                    ui.menu_button("Reset the branch here", |ui| {
-                        if ui.add_enabled(free, egui::Button::new("soft: keep changes, staged")).clicked() {
-                            act = Some(("reset --soft".into(), vec!["reset".into(), "--soft".into(), c.hash.clone()]));
-                            ui.close_menu();
-                        }
-                        if ui.add_enabled(free, egui::Button::new("mixed: keep changes, not staged")).clicked() {
-                            act = Some(("reset".into(), vec!["reset".into(), "--mixed".into(), c.hash.clone()]));
-                            ui.close_menu();
-                        }
-                        let armed = h.hard_armed.as_ref().is_some_and(|(x, _)| *x == c.hash);
-                        let label = if armed { "hard: really throw away every change?" } else { "hard: throw away every change…" };
-                        if ui.add_enabled(free, egui::Button::new(RichText::new(label).color(theme::error()))).on_hover_text("the files as this commit, every change since lost (press again within 5 s)").clicked() {
-                            if armed {
-                                act = Some(("reset --hard".into(), vec!["reset".into(), "--hard".into(), c.hash.clone()]));
-                                h.hard_armed = None;
-                                ui.close_menu();
-                            } else {
-                                h.hard_armed = Some((c.hash.clone(), Instant::now()));
-                            }
-                        }
-                    });
-                });
-                if open == Some(i) {
-                    let r = egui::Rect::from_min_size(origin + vec2(0.0, y_of(i) + row_h), vec2(width, extra));
-                    // The graph's lanes going on through it.
-                    if lanes > 0 {
-                        let x = |l: usize| r.left() + 6.0 + l as f32 * lane_w;
-                        for &l in g.pass.iter().chain(&g.out) {
-                            ui.painter().line_segment([egui::pos2(x(l), r.top()), egui::pos2(x(l), r.bottom())], Stroke::new(1.5_f32, lane_color(l)));
-                        }
-                    }
-                    let inner = egui::Rect::from_min_max(egui::pos2(r.left() + graph_w + 4.0, r.top()), egui::pos2(r.right() - 4.0, r.bottom()));
-                    let got = ui.scope_builder(egui::UiBuilder::new().max_rect(inner).id_salt(("git-log-details", &c.hash)), |ui| ui_details(ui, details.as_ref(), &c.hash, &h.commits, now));
-                    det_act = got.inner;
-                    measured = Some((got.response.rect.height() + 6.0, y_of(i)));
-                }
-            }
-        });
+        let extra = if open.is_some() { h.details_h.max(ROW_H) } else { 0.0 };
+        let lanes = if h.rows_filtered { 0 } else { h.lane_count.min(16) };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let told = details.is_some();
+        let list = LogList { host, top, id: list_id, free: busy.is_none(), filtered, now, n: h.commits.len(), open, details, extra, lanes, graph_w: list::graph_width(lanes) };
+        let out = area.show_viewport(ui, |ui, vp| list.show(ui, vp, h, &mut a));
         ui.interact(out.inner_rect, list_id, Sense::focusable_noninteractive());
         if has_keys {
             ui.painter().rect_stroke(out.inner_rect, 3.0, Stroke::new(1.0_f32, theme::tint(theme::accent(), 120)), egui::StrokeKind::Inside);
         }
-        if let Some(h) = self.win.git.history.get_mut(&key) {
-            (h.view, h.view_h, h.offset) = (view, out.inner_rect.height(), out.state.offset.y);
-            // Drawn at its height (again if it changed); then, once, the
-            // details brought into view next frame (no more than the view's
-            // height: the commit's row kept on screen).
-            if let Some((dh, row_y)) = measured {
-                if (dh - h.details_h).abs() > 0.5 {
-                    h.details_h = dh;
-                    ui.ctx().request_repaint();
-                } else if details.is_some() && h.details_seen != h.selected {
-                    h.details_seen.clone_from(&h.selected);
-                    let bottom = row_y + row_h + dh;
-                    if bottom > h.offset + h.view_h {
-                        h.scroll_to = Some((bottom - h.view_h).min(row_y));
-                    } else if row_y < h.offset {
-                        h.scroll_to = Some(row_y);
-                    }
-                    if h.scroll_to.is_some() {
-                        ui.ctx().request_repaint();
-                    }
+        (h.view, h.view_h, h.offset) = (out.inner.view, out.inner_rect.height(), out.state.offset.y);
+        if let Some(m) = out.inner.measured {
+            list::details_drawn(ui, h, m, told);
+        }
+        match a.details.take() {
+            Some(DetailsAct::Copy(t)) => a.copy = Some(t),
+            Some(DetailsAct::Fold) => h.folded = true,
+            // A parent: selected in the list if it is there, its changes
+            // shown either way.
+            Some(DetailsAct::Parent(p)) => {
+                if let Some(t) = h.commits.iter().position(|c| c.hash == p) {
+                    (h.selected, h.goto_row) = (Some(p.clone()), Some(t));
                 }
+                a.show = Some((DiffSpec::Commit { rev: p, paths: list::paths_of(h) }, true));
             }
-            match det_act {
-                Some(DetailsAct::Copy(t)) => copy = Some(t),
-                Some(DetailsAct::Fold) => h.folded = true,
-                // A parent: selected in the list if it is there, its changes
-                // shown either way.
-                Some(DetailsAct::Parent(p)) => {
-                    if let Some(t) = h.commits.iter().position(|c| c.hash == p) {
-                        (h.selected, h.goto_row) = (Some(p.clone()), Some(t));
-                    }
-                    show = Some((DiffSpec::Commit { rev: p, paths: paths_of(h) }, true));
-                }
-                Some(DetailsAct::File(rev, paths, tab)) => show = Some((DiffSpec::Commit { rev, paths }, !tab)),
-                None => {}
-            }
+            Some(DetailsAct::File(rev, paths, tab)) => a.show = Some((DiffSpec::Commit { rev, paths }, !tab)),
+            None => {}
         }
         if let Some((rev, paths)) = ask_details {
             let args = gitlog::show_args(&rev, &paths);
@@ -754,20 +361,20 @@ impl App {
         }
         if ask {
             self.history_ask(host, top, false);
-        } else if more {
+        } else if a.more {
             self.history_ask(host, top, true);
         }
-        if let Some(t) = copy {
+        if let Some(t) = a.copy {
             self.win.actions.push(crate::app::Action::Copy(t));
         }
-        if let Some((spec, preview)) = show {
+        if let Some((spec, preview)) = a.show {
             self.open_diff(host, top, spec, preview);
         }
-        if let Some((what, args)) = act {
+        if let Some((what, args)) = a.act {
             self.git_command(host, top, &what, args);
         }
-        if naming.is_some() {
-            self.win.git.naming = naming;
+        if a.naming.is_some() {
+            self.win.git.naming = a.naming;
         }
     }
 
