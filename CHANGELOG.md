@@ -5,6 +5,26 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## 0.23.1
+
+Changed
+- A window closed is not lost: **Closed windows…** (the palette) opens it
+  again with its tabs, files and remote shells. The last ten are kept.
+  It shows by itself as weft starts, once, when windows were closed
+  before the last one: only that one opens by itself, as before.
+- A window opened from weft no longer ends its remote shells as it
+  closes: they go on, and come back with it. "Forget" there ends them.
+
+Fixed
+- Lists that were cut to two or three rows when more came after they
+  opened: the branches and tags in the git log, the copies going on, the
+  fonts after a search.
+- A remote terminal held by tmux filled a list of processes (`ps`) with
+  its shell integration, thousands of characters, twice: a short line now.
+- "Shells…": its tables use the window's width: "Not there" was a word
+  wide, and the folder of a terminal held on a host was cut short. So
+  were the commands in Settings' list of language servers.
+
 ## 0.23.0
 
 Added
