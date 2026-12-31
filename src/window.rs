@@ -550,8 +550,8 @@ impl App {
     /// In the one that was focused when one opened, else the main one.
     pub fn weft_dialogs_here(&mut self, ctx: &egui::Context) -> bool {
         let open = crate::tools::Tool::ALL.into_iter().any(|t| t.shared() && self.tool_exists(t))
-            || self.model.auth_prompt.is_some()
-            || !self.model.host_keys.is_empty()
+            || self.model.auth.prompt.is_some()
+            || !self.model.auth.host_keys.is_empty()
             || !self.model.transfers.is_empty();
         if !open {
             self.model.dialogs_in = None;

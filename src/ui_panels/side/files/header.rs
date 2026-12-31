@@ -28,9 +28,9 @@ impl App {
                     // browsing elsewhere (Up, breadcrumbs).
                     let target = self.active_pane().filter(|_| self.win.side.follow).and_then(|p| p.term.cwd.clone().map(|c| (p.host.to_string(), c)));
                     let (h, dir) = target.unwrap_or_else(|| (host.to_string(), root.to_string()));
-                    let keys: Vec<_> = self.model.dir_cache.keys().filter(|(k, _)| k == &h).cloned().collect();
+                    let keys: Vec<_> = self.model.files.listed.keys().filter(|(k, _)| k == &h).cloned().collect();
                     for k in keys {
-                        self.model.dir_cache.remove(&k);
+                        self.model.files.listed.remove(&k);
                     }
                     // Work trees made or gone meanwhile: asked again.
                     self.git_forget(&h);
@@ -82,7 +82,7 @@ impl App {
             let mut changed = ui.checkbox(&mut self.model.settings.show_hidden, "Hidden files (.name, hidden attribute)").changed();
             changed |= ui.checkbox(&mut self.model.settings.show_ignored, "Git-ignored files (.gitignore)").changed();
             if changed {
-                self.model.dir_cache.clear();
+                self.model.files.listed.clear();
                 self.save_settings();
             }
         })

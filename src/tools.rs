@@ -117,7 +117,7 @@ impl App {
             Tool::SerialLog => self.win.serial_log.is_some(),
             Tool::Python => self.model.python_window.is_some(),
             Tool::Graphics => self.model.graphics_window.is_some(),
-            Tool::Shells => self.model.shells_window.is_some(),
+            Tool::Shells => self.model.shells.window.is_some(),
             Tool::Settings => self.model.settings_window.is_some(),
             Tool::Notices => self.win.notices_window.is_some(),
             Tool::Help => self.win.help.is_some(),
@@ -300,7 +300,7 @@ impl App {
             Tool::SerialLog => self.win.serial_log = None,
             Tool::Python => self.model.python_window = None,
             Tool::Graphics => self.model.graphics_window = None,
-            Tool::Shells => self.model.shells_window = None,
+            Tool::Shells => self.model.shells.window = None,
             Tool::Settings => {
                 if self.model.settings_window.take().is_some_and(|w| w.unsaved) {
                     self.save_settings();

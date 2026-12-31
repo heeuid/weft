@@ -674,7 +674,7 @@ impl App {
             Cmd::ThemePicker => self.win.theme_menu = Some(egui::Rect::from_min_size(pos2(f32::MAX, 34.0), vec2(0.0, 0.0))),
             Cmd::Hidden => {
                 self.model.settings.show_hidden = !self.model.settings.show_hidden;
-                self.model.dir_cache.clear();
+                self.model.files.listed.clear();
             }
             Cmd::RemotePython => self.model.python_window = Some(self.model.settings.remote_python.join("\n")),
             Cmd::Shells => self.open_shells_window(),
@@ -684,7 +684,7 @@ impl App {
             Cmd::SettingsWindow => self.open_settings_window(crate::settings_ui::Page::General),
             Cmd::Settings => {
                 // None yet (nothing changed since weft was installed): made.
-                if !self.model.data.path("settings.json").exists() && self.model.settings_bad.is_none() {
+                if !self.model.data.path("settings.json").exists() && self.model.prefs.bad.is_none() {
                     self.settings_take_over();
                 }
                 self.save_settings();
@@ -1004,7 +1004,7 @@ impl App {
             self.capture_key(ctx);
             return;
         }
-        if self.model.keymap.is_empty() {
+        if self.model.keys.map.is_empty() {
             self.rebuild_keys();
         }
         // Moving between split panes only takes its keys while there is a
@@ -1014,7 +1014,7 @@ impl App {
         // selection, the text pasted: ui_term), elsewhere by the field.
         let usable = |c: Cmd| !matches!(c, Cmd::Copy | Cmd::Paste | Cmd::GitCommit) && (multi || !matches!(c, Cmd::FocusLeft | Cmd::FocusRight | Cmd::FocusUp | Cmd::FocusDown | Cmd::Resize(..)));
         // A bound key runs its command and never reaches the terminal.
-        let keymap = &self.model.keymap;
+        let keymap = &self.model.keys.map;
         // In a text field (the editor, a search box) its own keys win: Ctrl+
         // Shift+Z is redo there, not the Zoom command. A field keeps a text
         // state; the terminal, which also takes the keyboard, does not.
@@ -1094,8 +1094,8 @@ impl App {
     /// with settings "keys" replacing them per command, read as written.
     pub fn rebuild_keys(&mut self) {
         let parse = |k: &str| crate::keys::Shortcut::parse(k);
-        self.model.keymap.clear();
-        self.model.key_passes.clear();
+        self.model.keys.map.clear();
+        self.model.keys.passes.clear();
         for (c, id, _, defaults) in COMMANDS {
             let binds: Vec<(crate::keys::Shortcut, KeyPass)> = match self.model.settings.keys.get(*id) {
                 Some(l) => l.keys().iter().filter_map(|(k, p)| parse(k).map(|s| (s, *p))).collect(),
@@ -1108,26 +1108,26 @@ impl App {
                     })
                     .collect(),
             };
-            self.model.key_passes.extend(binds.iter().filter(|(_, p)| *p != KeyPass::Weft).map(|(s, p)| (*c, *s, *p)));
-            self.model.keymap.push((*c, binds.into_iter().map(|(s, _)| s).collect()));
+            self.model.keys.passes.extend(binds.iter().filter(|(_, p)| *p != KeyPass::Weft).map(|(s, p)| (*c, *s, *p)));
+            self.model.keys.map.push((*c, binds.into_iter().map(|(s, _)| s).collect()));
         }
-        self.model.key_pass = self.model.key_passes.iter().map(|(_, s, p)| (*p, vec![*s])).collect();
+        self.model.keys.pass = self.model.keys.passes.iter().map(|(_, s, p)| (*p, vec![*s])).collect();
     }
 
     /// Who gets this key press in a terminal, by the command it is a key of.
     pub fn key_to_app(&self, key: Key, m: Modifiers, full_screen: bool) -> bool {
-        key_to_app(&self.model.key_pass, key, m, full_screen)
+        key_to_app(&self.model.keys.pass, key, m, full_screen)
     }
 
     /// Who gets a command's key in a terminal (weft unless said).
     pub fn pass_of(&self, c: Cmd, k: &crate::keys::Shortcut) -> KeyPass {
-        self.model.key_passes.iter().find(|(x, s, _)| *x == c && s == k).map(|(_, _, p)| *p).unwrap_or(KeyPass::Weft)
+        self.model.keys.passes.iter().find(|(x, s, _)| *x == c && s == k).map(|(_, _, p)| *p).unwrap_or(KeyPass::Weft)
     }
 
     /// A command's keys as shown in menus: "Ctrl+= / Ctrl+Plus".
     /// The keys bound to a command now, as labels ("Ctrl+Shift+T").
     pub(in crate::ui_panels) fn keymap_labels(&self, c: Cmd) -> Vec<String> {
-        self.model.keymap.iter().find(|k| k.0 == c).map(|k| k.1.iter().map(|s| s.label()).collect()).unwrap_or_default()
+        self.model.keys.map.iter().find(|k| k.0 == c).map(|k| k.1.iter().map(|s| s.label()).collect()).unwrap_or_default()
     }
 
     /// A button's tip, with its command's keys as set (none: without).
@@ -1190,7 +1190,7 @@ impl App {
     /// A command's keys now, each with who gets it in a terminal.
     pub(in crate::ui_panels) fn bindings_of(&self, id: &str) -> Vec<(String, KeyPass)> {
         let Some(c) = COMMANDS.iter().find(|c| c.1 == id).map(|c| c.0) else { return Vec::new() };
-        self.model.keymap.iter().find(|k| k.0 == c).map(|k| k.1.iter().map(|s| (s.label(), self.pass_of(c, s))).collect()).unwrap_or_default()
+        self.model.keys.map.iter().find(|k| k.0 == c).map(|k| k.1.iter().map(|s| (s.label(), self.pass_of(c, s))).collect()).unwrap_or_default()
     }
 
     /// New keys for a command (None: back to its defaults), kept in settings.

@@ -109,7 +109,7 @@ impl App {
     /// What Advanced shows: settings.json without the session; while the
     /// file is not valid, the file as it is (to be fixed, session and all).
     fn advanced_text(&self) -> String {
-        self.model.settings_bad.clone().unwrap_or_else(|| editable_json(&self.model.settings))
+        self.model.prefs.bad.clone().unwrap_or_else(|| editable_json(&self.model.settings))
     }
 
     /// Settings from settings.json's text: what it names replaces what is
@@ -167,13 +167,13 @@ impl App {
             self.apply_fonts();
         }
         if listed {
-            self.model.dir_cache.clear();
+            self.model.files.listed.clear();
         }
         if keys {
             self.rebuild_keys();
         }
         if vault {
-            self.model.secrets.configure(self.model.settings.passwords);
+            self.model.auth.secrets.configure(self.model.settings.passwords);
         }
         if let Some(f) = follow {
             self.win.side.follow = f;
@@ -208,7 +208,7 @@ impl App {
             });
             ui.separator();
             // settings.json not valid: said, with the way out.
-            if self.model.settings_bad.is_some() {
+            if self.model.prefs.bad.is_some() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("settings.json has an error: weft goes on with the settings it has and saves nothing to the file. Once it is fixed (under Advanced, or in any editor), the file's settings are used: what is changed here meanwhile is not kept. Or").color(theme::warn()));
                     if ui.button("write weft's settings over it").clicked() {
@@ -438,7 +438,7 @@ impl App {
                 // settings as they are now (an edit outside taken first;
                 // a host kept meanwhile, a theme picked: not undone).
                 self.poll_prefs_now();
-                let text = match (as_weft_reads(&w.shown), as_weft_reads(&w.text), self.model.settings_bad.is_none()) {
+                let text = match (as_weft_reads(&w.shown), as_weft_reads(&w.text), self.model.prefs.bad.is_none()) {
                     (Some(base), Some(mine), true) => {
                         let mut now = as_weft_reads(&editable_json(&self.model.settings)).unwrap_or_default();
                         merge_changed(Some(&base), &mine, &mut now);
@@ -452,7 +452,7 @@ impl App {
                         // Saved: what changed, over the file as it is; over a
                         // file that was not valid, all of it (fixed here),
                         // with the hosts tabs use.
-                        if self.model.settings_bad.is_some() {
+                        if self.model.prefs.bad.is_some() {
                             self.keep_hosts_in_use(&old);
                             self.settings_take_over();
                         } else {

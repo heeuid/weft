@@ -32,126 +32,50 @@ pub struct AppModel {
     /// A tab dragged off its bar: its window (number) and the pointer on
     /// the screen, for the other windows to show where it would land.
     pub tab_drag: Option<(u64, egui::Pos2)>,
-    pub dir_cache: HashMap<(String, String), DirListing>,
-    pub inflight: HashSet<(String, String)>,
+    /// The hosts' folders, as last listed.
+    pub files: FilesData,
     /// The editor's language servers (crate::lsp_app).
     pub lsp: crate::lsp_app::LspServers,
     pub sys: HashMap<String, Value>,
     pub sys_at: HashMap<String, Instant>,
     pub history: HashMap<String, Vec<String>>,
-    /// Agent authentication prompt: (host, password being typed).
-    pub auth_prompt: Option<(String, String)>,
-    /// File filter: name lists per (host, root), and the last result.
-    pub find_index: HashMap<(String, String), FindIndex>,
-    pub find_inflight: HashSet<(String, String)>,
-    /// Memos on disk, read at most once a second.
-    pub memo_cache: Option<(Instant, Vec<MemoInfo>)>,
-    /// Keys in force per command (see rebuild_keys).
-    pub keymap: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)>,
-    /// The keys a terminal's program gets (each command's, see rebuild_keys)
-    /// instead of weft: who gets it, by key.
-    pub key_pass: Vec<(KeyPass, Vec<crate::keys::Shortcut>)>,
-    /// Who gets each command's key in a terminal, when not weft.
-    pub key_passes: Vec<(crate::ui_panels::Cmd, crate::keys::Shortcut, KeyPass)>,
+    /// What ssh asks: passwords, host keys.
+    pub auth: AuthData,
+    /// Memos (app/memos.rs).
+    pub memos: MemoData,
+    /// The keys in force (see rebuild_keys).
+    pub keys: KeyData,
     /// Hints said this run (Action::Hint).
     pub hinted: HashSet<&'static str>,
     /// The pane whose ask was refused last, and when.
     pub clip_refused: Option<(usize, Instant)>,
-    /// When the oldest unsaved memo change was made (see autosave_memos).
-    pub memo_edited: Option<Instant>,
     /// File transfers, running and finished (until cleared).
     pub transfers: Vec<crate::transfer::Transfer>,
     pub next_transfer: u64,
-    /// When this weft started, and whether a newer one has appeared since
-    /// (see restart.rs).
-    pub started_at: std::time::SystemTime,
-    pub update_ready: bool,
-    pub update_checked: Instant,
+    /// Has a newer weft appeared since this one started (restart.rs)?
+    pub update: UpdateData,
     /// The Settings window.
     pub settings_window: Option<crate::settings_ui::SettingsWindow>,
-    /// settings.json as found when it was not valid: not written over
-    /// until it is fixed (it was overwritten with the defaults).
-    pub settings_bad: Option<String>,
-    /// settings.json as weft last read or wrote it (its text, its settings
-    /// as weft reads them, when it was changed and its size), and when
-    /// weft last looked at it (store.rs).
-    pub prefs_written: String,
-    pub prefs_seen: Option<serde_json::Map<String, serde_json::Value>>,
-    pub prefs_stamp: Option<(std::time::SystemTime, u64)>,
-    pub prefs_checked: Instant,
-    /// This window's place in state.json as weft last wrote it.
-    pub state_written: String,
-    /// The window this weft is (instances.rs): its name, its lock held
-    /// while weft runs, the windows to open besides (main starts them),
-    /// and the process a restart started to take it over (kept for it as
-    /// weft closes).
-    pub window_id: String,
-    pub window_lock: Option<std::fs::File>,
-    pub windows_to_open: Vec<String>,
-    pub handing_over: Option<u32>,
-    /// The window asked for (--window) was taken by another weft.
-    pub window_missed: bool,
-    /// settings.json read empty or not valid once: believed when it reads
-    /// the same a second later (an editor may be saving it).
-    pub prefs_unsure: Option<(String, Instant)>,
-    /// The last failure to save settings.json, said once.
-    pub prefs_failed: Option<String>,
-    /// When each setting weft changed and has not saved yet was changed
-    /// (store.rs: the later of it and the file's change wins).
-    pub changed_here: HashMap<String, std::time::SystemTime>,
+    /// settings.json and state.json as weft last read or wrote them (store.rs).
+    pub prefs: PrefsData,
+    /// This weft among the others running (instances.rs).
+    pub process: ProcessData,
     /// Profiles made in Connect that have not connected yet: used, not
     /// kept in settings (nor their tabs in the session) until they do.
     pub trial_profiles: Vec<Profile>,
-    /// The shells tried on each host in this run (its terminal ended before
-    /// the shell started), so a failure goes on to one not tried yet.
-    pub shells_tried: HashMap<String, Vec<RemoteShell>>,
+    /// The shells of the hosts: tried, chosen, what was said of them.
+    pub shells: ShellData,
     /// The console host this weft's terminals run on (pty::choose_console_host).
     pub console_host: crate::pty::ConsoleHost,
-    /// Where a newer weft would appear, when not where `restart` looks by
-    /// itself (tests: the environment is one for the whole process).
-    pub newer_weft_at: Option<std::path::PathBuf>,
-    /// ssh's questions about a host key it has not seen, from the askpass
-    /// of a connection weft gave a password to: asked here, one at a time.
-    pub host_keys: Vec<weft_core::secret::HostKeyQuestion>,
     /// Git work trees of the folders shown (crate::gitui).
     pub git: crate::gitui::GitData,
-    /// This window takes them (a process has one window; tests make many,
-    /// and only the one asked of takes them there).
-    pub answers_host_keys: bool,
     pub quit_confirmed: bool,
-    /// Files on this PC to hand to the system's drag (they left the
-    /// window): main starts it, having the window.
-    pub drag_out: Option<Vec<std::path::PathBuf>>,
-    /// Remote files being fetched to this PC to be dragged out.
-    pub drag_fetch: Option<crate::dragout::Fetch>,
-    /// Fetched ones, ready to be dragged out again at once: (host, the
-    /// paths there, the copies here, when).
-    pub drag_ready: Option<crate::dragout::Copies>,
-    /// The system's drag can be started from this window (not under
-    /// Wayland): else a row leaving the window stays weft's own drag.
-    pub drag_out_ok: bool,
-    /// What is being dragged out: its host and paths there.
-    pub drag_src: Option<(String, Vec<String>)>,
-    /// The files last handed to the system's drag, and where they are
-    /// from: dropped back on weft itself, the originals are copied (as
-    /// weft's own drag would have), not the copies fetched here.
-    pub dragged_out: Option<crate::dragout::Copies>,
-    /// The system's drag took the button's release: egui is told it.
-    pub release_pointer: bool,
-    /// ssh passwords for this session only; never written to disk or logs.
-    pub secrets: crate::secret::Vault,
-    pub auth_prompted: HashSet<String>,
+    /// Files dragged out of the window and back (crate::dragout).
+    pub drag: DragData,
     pub ssh_hosts: Vec<String>,
     pub agent_retried: HashSet<String>,
-    /// Hosts it was said of that they do not hold a terminal, and why.
-    pub held_not_said: HashSet<(String, String)>,
-    /// Closed here while their hosts were opening them: ended once open.
-    pub held_closing: HashMap<u64, String>,
-    /// Hosts whose held terminals wait for them.
-    pub held_retry: HashMap<String, crate::held::Retry>,
-    /// The shells each host holds, as last asked, or why none can be.
-    pub held_there: HashMap<String, Result<Vec<crate::held::HeldThere>, String>>,
-    pub last_save: Instant,
+    /// Terminals held on their hosts (crate::held).
+    pub held: HeldData,
     /// Records for the History panel, loaded when it is first shown.
     pub records: Option<Vec<crate::records::Record>>,
     /// The records settings window is open (with sizes measured on opening).
@@ -164,19 +88,160 @@ pub struct AppModel {
     pub graphics: String,
     /// "Python on remote hosts…": the list being edited, a line each.
     pub python_window: Option<String>,
-    /// "Shells…": what weft has in each shell, and the ones to use.
-    pub shells_window: Option<ShellsWindow>,
-    /// What was said about a host's shell in this run ("host\nshell"): once.
-    pub shell_notes: HashSet<String>,
-    /// Hosts whose chosen shell did not start in this run: their login
-    /// shell is used until another is chosen.
-    pub shell_choice_off: HashSet<String>,
     pub last_prune: Option<Instant>,
     pub next_win: u64,
     /// weft's icon, for its other windows (main.rs sets it).
     pub window_icon: Option<std::sync::Arc<egui::IconData>>,
     /// The window weft's own dialogs show in (`weft_dialogs_here`).
     pub dialogs_in: Option<u64>,
+}
+
+/// Terminals held on their hosts (crate::held).
+#[derive(Default)]
+pub struct HeldData {
+    /// Hosts it was said of that they do not hold a terminal, and why.
+    pub not_said: HashSet<(String, String)>,
+    /// Closed here while their hosts were opening them: ended once open.
+    pub closing: HashMap<u64, String>,
+    /// Hosts whose held terminals wait for them.
+    pub retry: HashMap<String, crate::held::Retry>,
+    /// The shells each host holds, as last asked, or why none can be.
+    pub there: HashMap<String, Result<Vec<crate::held::HeldThere>, String>>,
+}
+
+/// Files dragged out of the window and back (crate::dragout).
+pub struct DragData {
+    /// Files on this PC to hand to the system's drag (they left the
+    /// window): main starts it, having the window.
+    pub out: Option<Vec<std::path::PathBuf>>,
+    /// Remote files being fetched to this PC to be dragged out.
+    pub fetch: Option<crate::dragout::Fetch>,
+    /// Fetched ones, ready to be dragged out again at once: (host, the
+    /// paths there, the copies here, when).
+    pub ready: Option<crate::dragout::Copies>,
+    /// The system's drag can be started from this window (not under
+    /// Wayland): else a row leaving the window stays weft's own drag.
+    pub allowed: bool,
+    /// What is being dragged out: its host and paths there.
+    pub src: Option<(String, Vec<String>)>,
+    /// The files last handed to the system's drag, and where they are
+    /// from: dropped back on weft itself, the originals are copied (as
+    /// weft's own drag would have), not the copies fetched here.
+    pub handed: Option<crate::dragout::Copies>,
+    /// The system's drag took the button's release: egui is told it.
+    pub release_pointer: bool,
+}
+
+/// settings.json and state.json as weft last read or wrote them (store.rs).
+pub struct PrefsData {
+    /// settings.json as found when it was not valid: not written over
+    /// until it is fixed (it was overwritten with the defaults).
+    pub bad: Option<String>,
+    /// settings.json as weft last read or wrote it (its text, its settings
+    /// as weft reads them, when it was changed and its size), and when
+    /// weft last looked at it (store.rs).
+    pub written: String,
+    pub seen: Option<serde_json::Map<String, serde_json::Value>>,
+    pub stamp: Option<(std::time::SystemTime, u64)>,
+    pub checked: Instant,
+    /// This window's place in state.json as weft last wrote it.
+    pub state_written: String,
+    /// settings.json read empty or not valid once: believed when it reads
+    /// the same a second later (an editor may be saving it).
+    pub unsure: Option<(String, Instant)>,
+    /// The last failure to save settings.json, said once.
+    pub failed: Option<String>,
+    /// When each setting weft changed and has not saved yet was changed
+    /// (store.rs: the later of it and the file's change wins).
+    pub changed_here: HashMap<String, std::time::SystemTime>,
+    pub last_save: Instant,
+}
+
+/// This weft among the others running (instances.rs).
+pub struct ProcessData {
+    /// The window this weft is (instances.rs): its name, its lock held
+    /// while weft runs, the windows to open besides (main starts them),
+    /// and the process a restart started to take it over (kept for it as
+    /// weft closes).
+    pub window_id: String,
+    pub lock: Option<std::fs::File>,
+    pub windows_to_open: Vec<String>,
+    pub handing_over: Option<u32>,
+    /// The window asked for (--window) was taken by another weft.
+    pub missed: bool,
+}
+
+/// Has a newer weft appeared since this one started (restart.rs)?
+pub struct UpdateData {
+    /// When this weft started, and whether a newer one has appeared since
+    /// (see restart.rs).
+    pub started_at: std::time::SystemTime,
+    pub ready: bool,
+    pub checked: Instant,
+    /// Where a newer weft would appear, when not where `restart` looks by
+    /// itself (tests: the environment is one for the whole process).
+    pub newer_at: Option<std::path::PathBuf>,
+}
+
+/// The keys in force (see rebuild_keys).
+#[derive(Default)]
+pub struct KeyData {
+    /// Keys in force per command (see rebuild_keys).
+    pub map: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)>,
+    /// The keys a terminal's program gets (each command's, see rebuild_keys)
+    /// instead of weft: who gets it, by key.
+    pub pass: Vec<(KeyPass, Vec<crate::keys::Shortcut>)>,
+    /// Who gets each command's key in a terminal, when not weft.
+    pub passes: Vec<(crate::ui_panels::Cmd, crate::keys::Shortcut, KeyPass)>,
+}
+
+/// What ssh asks: passwords, host keys.
+pub struct AuthData {
+    /// Agent authentication prompt: (host, password being typed).
+    pub prompt: Option<(String, String)>,
+    pub prompted: HashSet<String>,
+    /// ssh passwords for this session only; never written to disk or logs.
+    pub secrets: crate::secret::Vault,
+    /// ssh's questions about a host key it has not seen, from the askpass
+    /// of a connection weft gave a password to: asked here, one at a time.
+    pub host_keys: Vec<weft_core::secret::HostKeyQuestion>,
+    /// This window takes them (a process has one window; tests make many,
+    /// and only the one asked of takes them there).
+    pub answers_host_keys: bool,
+}
+
+/// The shells of the hosts: tried, chosen, what was said of them.
+#[derive(Default)]
+pub struct ShellData {
+    /// The shells tried on each host in this run (its terminal ended before
+    /// the shell started), so a failure goes on to one not tried yet.
+    pub tried: HashMap<String, Vec<RemoteShell>>,
+    /// "Shells…": what weft has in each shell, and the ones to use.
+    pub window: Option<ShellsWindow>,
+    /// What was said about a host's shell in this run ("host\nshell"): once.
+    pub notes: HashSet<String>,
+    /// Hosts whose chosen shell did not start in this run: their login
+    /// shell is used until another is chosen.
+    pub choice_off: HashSet<String>,
+}
+
+/// The hosts' folders, as last listed.
+#[derive(Default)]
+pub struct FilesData {
+    pub listed: HashMap<(String, String), DirListing>,
+    pub listing: HashSet<(String, String)>,
+    /// File filter: name lists per (host, root), and the last result.
+    pub names: HashMap<(String, String), FindIndex>,
+    pub naming: HashSet<(String, String)>,
+}
+
+/// Memos (app/memos.rs).
+#[derive(Default)]
+pub struct MemoData {
+    /// Memos on disk, read at most once a second.
+    pub cache: Option<(Instant, Vec<MemoInfo>)>,
+    /// When the oldest unsaved memo change was made (see autosave_memos).
+    pub edited: Option<Instant>,
 }
 
 /// A document's number in `Docs`.

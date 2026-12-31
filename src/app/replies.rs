@@ -248,9 +248,9 @@ impl App {
 
     /// A folder listed.
     fn on_list(&mut self, host: &str, path: String, ok: bool, r: &Value, err: String) {
-        self.model.inflight.remove(&(host.to_string(), path.clone()));
+        self.model.files.listing.remove(&(host.to_string(), path.clone()));
         if !ok {
-            self.model.dir_cache.insert((host.into(), path), DirListing { entries: Vec::new(), at: Instant::now(), error: Some(err) });
+            self.model.files.listed.insert((host.into(), path), DirListing { entries: Vec::new(), at: Instant::now(), error: Some(err) });
             return;
         }
         let mut entries: Vec<DirEntry> = r["entries"]
@@ -267,7 +267,7 @@ impl App {
             })
             .unwrap_or_default();
         entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-        self.model.dir_cache.insert((host.into(), path), DirListing { entries, at: Instant::now(), error: None });
+        self.model.files.listed.insert((host.into(), path), DirListing { entries, at: Instant::now(), error: None });
     }
 
     /// Is there what was typed in the Files filter?
@@ -347,7 +347,7 @@ impl App {
         // settings.json saved in the editor: applied at once (the
         // timed save reads it first).
         if ok && host == "local" && path.replace('\\', "/") == self.model.data.path("settings.json").display().to_string().replace('\\', "/") {
-            self.model.prefs_checked = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or(self.model.prefs_checked);
+            self.model.prefs.checked = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or(self.model.prefs.checked);
         }
         let Some(f) = self.model.docs.find(host, |p| p == path).map(|id| &mut self.model.docs[id]) else {
             // Its tab closed meanwhile (no question asked, or "Close
@@ -422,19 +422,19 @@ impl App {
 
     /// Every name under a folder, for the Files filter.
     fn on_tree(&mut self, host: &str, root: String, shown: (bool, bool), ok: bool, r: &Value, err: String) {
-        self.model.find_inflight.remove(&(host.to_string(), root.clone()));
+        self.model.files.naming.remove(&(host.to_string(), root.clone()));
         if ok {
             let mut entries: Vec<(String, bool)> = r["entries"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|e| Some((e[0].as_str()?.to_string(), e[1].as_bool().unwrap_or(false)))).collect())
                 .unwrap_or_default();
             entries.sort();
-            let generation = self.model.find_index.values().map(|i| i.generation).max().unwrap_or(0) + 1;
+            let generation = self.model.files.names.values().map(|i| i.generation).max().unwrap_or(0) + 1;
             let truncated = r["truncated"].as_bool().unwrap_or(false);
             let full = entries.iter().map(|(rel, d)| (join(&root, rel), *d)).collect();
             let unread: Vec<(String, String)> = r["unread"].as_array().into_iter().flatten().filter_map(|u| Some((u[0].as_str()?.to_string(), u[1].as_str().unwrap_or("").to_string()))).collect();
             let unread_n = r["unread_n"].as_u64().map_or(unread.len(), |n| n as usize);
-            self.model.find_index.insert((host.to_string(), root), FindIndex { full, entries, truncated, unread, unread_n, at: Instant::now(), generation, shown });
+            self.model.files.names.insert((host.to_string(), root), FindIndex { full, entries, truncated, unread, unread_n, at: Instant::now(), generation, shown });
         } else {
             self.toast(format!("file filter: {err}"), ToastKind::Error);
         }
@@ -448,7 +448,7 @@ impl App {
                 self.file_renamed(host, &from, &to);
             }
             for dir in refresh {
-                self.model.inflight.remove(&(host.to_string(), dir.clone()));
+                self.model.files.listing.remove(&(host.to_string(), dir.clone()));
                 self.list_dir(host, &dir);
             }
         } else {

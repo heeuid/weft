@@ -161,7 +161,7 @@ impl App {
                 self.save_settings();
                 // (Its window's lock let go of at once, closing takes a
                 // moment more: another weft closing now sees this one gone.)
-                crate::instances::leave(&self.model.data, &self.model.window_id, self.model.handing_over, &mut self.model.window_lock);
+                crate::instances::leave(&self.model.data, &self.model.process.window_id, self.model.process.handing_over, &mut self.model.process.lock);
             } else {
                 // Unsaved files or running commands: asked first; the answer
                 // closes the window.

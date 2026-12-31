@@ -109,11 +109,11 @@ fn a_newer_weft_offers_a_restart() {
     let mut h = Harness::new(json!({}));
     let built = h.dir.join("weft-new.exe");
     std::fs::write(&built, b"new").unwrap();
-    h.app.model.newer_weft_at = Some(built);
-    h.app.model.started_at = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-    h.app.model.update_checked = std::time::Instant::now() - std::time::Duration::from_secs(60);
+    h.app.model.update.newer_at = Some(built);
+    h.app.model.update.started_at = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    h.app.model.update.checked = std::time::Instant::now() - std::time::Duration::from_secs(60);
     h.frames(2);
-    assert!(h.app.model.update_ready);
+    assert!(h.app.model.update.ready);
     assert!(h.shows("new weft"), "the status bar button");
 }
 
@@ -938,7 +938,7 @@ fn files_search_follows_hidden_files() {
     std::fs::write(root.join(".gitignore"), "worktree-build/\n").unwrap();
     std::fs::create_dir_all(root.join("worktree-build")).unwrap();
     h.app.model.settings.show_ignored = true;
-    h.app.model.find_index.clear();
+    h.app.model.files.names.clear();
     assert!(h.wait_for(20.0, |h| h.shows("worktree-build")), "git-ignored shown: found");
     h.app.model.settings.show_ignored = false;
     assert!(h.wait_for(20.0, |h| !h.shows("worktree-build") && h.shows("worktree-notes.txt")), "not shown: not found");
@@ -1006,7 +1006,7 @@ fn a_path_typed_in_files_is_gone_to() {
     h.app.set_root("local", &r);
     let shown = (h.app.model.settings.show_hidden, h.app.model.settings.show_ignored);
     let none = crate::app::FindIndex { entries: Vec::new(), full: Vec::new(), truncated: true, unread: Vec::new(), unread_n: 0, at: std::time::Instant::now(), generation: 99, shown };
-    h.app.model.find_index.insert(("local".into(), r.clone()), none);
+    h.app.model.files.names.insert(("local".into(), r.clone()), none);
     h.app.win.side.filter = "sub/nope.txt".into();
     h.frames(5);
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -1014,13 +1014,13 @@ fn a_path_typed_in_files_is_gone_to() {
     assert!(!h.shows("this path"), "not there: nothing said");
     h.app.win.side.filter = "sub/inner.txt".into();
     assert!(h.wait_for(20.0, |h| h.shows("this path \u{00b7} click or Enter: open it")), "there, though not among the names");
-    assert!(h.app.model.find_index[&("local".to_string(), r.clone())].entries.is_empty(), "(not found among them)");
+    assert!(h.app.model.files.names[&("local".to_string(), r.clone())].entries.is_empty(), "(not found among them)");
     h.click_text("open it");
     assert!(h.wait_for(20.0, |h| h.app.win.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path.ends_with("inner.txt"))), "opened");
     // Typed on, as in a shell: its folder read, what in it starts so.
     let fresh = |h: &mut Harness| {
         let none = crate::app::FindIndex { entries: Vec::new(), full: Vec::new(), truncated: true, unread: Vec::new(), unread_n: 0, at: std::time::Instant::now(), generation: 99, shown };
-        h.app.model.find_index.insert(("local".into(), r.clone()), none);
+        h.app.model.files.names.insert(("local".into(), r.clone()), none);
     };
     fresh(&mut h);
     h.app.win.side.filter = "sub/in".into();
@@ -1075,7 +1075,7 @@ fn a_path_typed_in_files_is_gone_to() {
     // A full path pasted in regex mode: the names under it found as it is
     // (its ( ) were a group: none). (The names indexed again: made since.)
     fresh(&mut h);
-    h.app.model.find_index.clear();
+    h.app.model.files.names.clear();
     h.app.win.side.filter = format!("{}/p (x)+/", root.display());
     let listed = |h: &Harness, mode| h.app.win.find_result.as_ref().is_some_and(|r| r.error.is_none() && r.total > 0 && r.mode == mode);
     // (Windows' \ in it: the path as it is, the regex none or finding none.
@@ -1094,7 +1094,7 @@ fn a_path_typed_in_files_is_gone_to() {
     assert!(h.wait_for(20.0, |h| listed(h, MatchMode::Regex) && h.shows("deep.txt")), "a regex of full paths: {:?}", h.app.win.find_result.as_ref().map(|r| (&r.key, r.total, &r.error)));
     // Names matched as names (a glob's * not past a /, its end the name's).
     std::fs::write(root.join("p (x)+").join("deep.txt.bak"), "x").unwrap();
-    h.app.model.find_index.clear();
+    h.app.model.files.names.clear();
     h.app.model.settings.find_mode = MatchMode::Glob;
     h.app.win.side.filter = "*.txt".into();
     assert!(h.wait_for(20.0, |h| h.app.win.find_result.as_ref().is_some_and(|r| r.total > 0) && h.shows("deep.txt")), "a glob among the names");
@@ -1628,19 +1628,19 @@ fn settings_json_changed_outside_is_taken() {
     // Being edited: not valid for a while.
     std::fs::write(&file, "{ \"font_size\": ").unwrap();
     h.app.poll_prefs_now();
-    assert!(h.app.model.settings_bad.is_none(), "once: maybe an editor saving it");
+    assert!(h.app.model.prefs.bad.is_none(), "once: maybe an editor saving it");
     std::thread::sleep(std::time::Duration::from_millis(1100));
     h.app.poll_prefs_now();
-    assert!(h.app.model.settings_bad.is_some(), "the same a second later: known");
+    assert!(h.app.model.prefs.bad.is_some(), "the same a second later: known");
     // Undone back to what weft had: valid again.
     std::fs::write(&file, &edited).unwrap();
     h.app.poll_prefs_now();
-    assert!(h.app.model.settings_bad.is_none(), "undone: valid again");
+    assert!(h.app.model.prefs.bad.is_none(), "undone: valid again");
     std::fs::write(&file, "{ \"font_size\": ").unwrap();
     h.app.poll_prefs_now();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     h.app.poll_prefs_now();
-    assert!(h.app.model.settings_bad.is_some());
+    assert!(h.app.model.prefs.bad.is_some());
     assert_eq!(h.app.model.settings.font_size, 18.0, "the settings kept");
     h.app.model.settings.ui_scale = 1.5;
     h.app.save_settings();
@@ -1648,7 +1648,7 @@ fn settings_json_changed_outside_is_taken() {
     // Valid again.
     std::fs::write(&file, "{ \"font_size\": 13 }").unwrap();
     h.app.poll_prefs_now();
-    assert!(h.app.model.settings_bad.is_none());
+    assert!(h.app.model.prefs.bad.is_none());
     assert_eq!(h.app.model.settings.font_size, 13.0, "taken");
 }
 
@@ -1680,14 +1680,14 @@ fn settings_json_edge_cases() {
     // A value not of its kind: said, not applied, nothing written over it.
     std::fs::write(&file, "{ \"font_size\": \"big\" }").unwrap();
     h.app.poll_prefs_now();
-    assert!(h.app.model.settings_bad.is_some(), "said");
+    assert!(h.app.model.prefs.bad.is_some(), "said");
     assert_eq!(h.app.model.settings.font_size, 22.0, "not applied");
     h.app.model.settings.ui_scale = 1.2;
     h.app.save_settings();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"font_size\": \"big\" }", "nothing written over it");
     std::fs::write(&file, "{ \"font_size\": 23 }").unwrap();
     h.app.poll_prefs_now();
-    assert_eq!((h.app.model.settings_bad.is_none(), h.app.model.settings.font_size), (true, 23.0), "fixed: taken");
+    assert_eq!((h.app.model.prefs.bad.is_none(), h.app.model.settings.font_size), (true, 23.0), "fixed: taken");
     // None: made to open.
     std::fs::remove_file(&file).unwrap();
     h.command("settings_file");
@@ -1806,11 +1806,11 @@ fn each_weft_is_a_window() {
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap_or_default()).unwrap_or_default();
         v["windows"].as_object().cloned().unwrap_or_default()
     };
-    let end = |mut a: App| a.model.window_lock = None;
+    let end = |mut a: App| a.model.process.lock = None;
     // As the window's × does (frame.rs): saved, left, its lock let go.
     let close = |a: &mut App| {
         a.save_settings();
-        crate::instances::leave(&a.model.data, &a.model.window_id, a.model.handing_over, &mut a.model.window_lock);
+        crate::instances::leave(&a.model.data, &a.model.process.window_id, a.model.process.handing_over, &mut a.model.process.lock);
     };
 
     // Two at once: a window each; one closed while the other runs, gone.
@@ -1819,19 +1819,19 @@ fn each_weft_is_a_window() {
     a.new_tab("local", None);
     a.save_settings();
     let mut b = open(None);
-    assert_ne!(a.model.window_id, b.model.window_id, "a window each");
+    assert_ne!(a.model.process.window_id, b.model.process.window_id, "a window each");
     assert_eq!(b.win.tabs.len(), 1, "a new window, not a's");
     b.save_settings();
     assert_eq!(windows().len(), 2);
     close(&mut b);
     end(b);
     assert_eq!(windows().len(), 1, "closed while a runs: gone");
-    let a_id = a.model.window_id.clone();
+    let a_id = a.model.process.window_id.clone();
     close(&mut a);
     end(a);
     assert_eq!(windows().len(), 1, "the last one stays");
     let c = open(None);
-    assert_eq!((c.model.window_id.clone(), c.win.tabs.len()), (a_id, 2), "and comes back");
+    assert_eq!((c.model.process.window_id.clone(), c.win.tabs.len()), (a_id, 2), "and comes back");
     end(c);
 
     // Ended at once: all of them come back.
@@ -1842,19 +1842,19 @@ fn each_weft_is_a_window() {
     std::thread::sleep(std::time::Duration::from_millis(20));
     let mut b = open(None);
     b.save_settings();
-    let (a_id, b_id) = (a.model.window_id.clone(), b.model.window_id.clone());
+    let (a_id, b_id) = (a.model.process.window_id.clone(), b.model.process.window_id.clone());
     end(a);
     end(b);
     let c = open(None);
-    assert_eq!(c.model.window_id, b_id, "the most recent here");
-    assert_eq!(c.model.windows_to_open, vec![a_id.clone()], "the other for main to open");
+    assert_eq!(c.model.process.window_id, b_id, "the most recent here");
+    assert_eq!(c.model.process.windows_to_open, vec![a_id.clone()], "the other for main to open");
     // Left to the weft started for it: another starting now does not take it.
     let e = open(None);
-    assert!(e.model.window_id != a_id && e.model.windows_to_open.is_empty(), "not taken by another");
+    assert!(e.model.process.window_id != a_id && e.model.process.windows_to_open.is_empty(), "not taken by another");
     end(e);
     end(c);
     let d = open(Some(&a_id));
-    assert_eq!((d.model.window_id.clone(), d.win.tabs.len()), (a_id, 2), "opened as that window");
+    assert_eq!((d.model.process.window_id.clone(), d.win.tabs.len()), (a_id, 2), "opened as that window");
     end(d);
 
     // The last one only, or none.
@@ -1865,14 +1865,14 @@ fn each_weft_is_a_window() {
         std::thread::sleep(std::time::Duration::from_millis(20));
         let mut b = open(None);
         b.save_settings();
-        let b_id = b.model.window_id.clone();
+        let b_id = b.model.process.window_id.clone();
         end(a);
         end(b);
         let c = open(None);
-        assert!(c.model.windows_to_open.is_empty(), "{restore}: none to open besides");
+        assert!(c.model.process.windows_to_open.is_empty(), "{restore}: none to open besides");
         assert_eq!(windows().len(), left, "{restore}: the others gone");
         if restore == "last" {
-            assert_eq!(c.model.window_id, b_id);
+            assert_eq!(c.model.process.window_id, b_id);
         }
         end(c);
     }
@@ -1883,14 +1883,14 @@ fn each_weft_is_a_window() {
     let mut a = open(None);
     a.new_tab("local", None);
     let other = open(None);
-    a.model.handing_over = Some(std::process::id());
-    let a_id = a.model.window_id.clone();
+    a.model.process.handing_over = Some(std::process::id());
+    let a_id = a.model.process.window_id.clone();
     close(&mut a);
     end(a);
     assert!(windows().contains_key(&a_id), "kept for the new weft");
     // Another weft started meanwhile does not take it.
     let f = open(None);
-    assert_ne!(f.model.window_id, a_id, "left to the new weft");
+    assert_ne!(f.model.process.window_id, a_id, "left to the new weft");
     end(f);
     let n = open(Some(&a_id));
     assert_eq!(n.win.tabs.len(), 2, "the new weft is that window");
@@ -1907,12 +1907,12 @@ fn each_weft_is_a_window() {
         let _ = c.wait();
         id
     });
-    a.model.handing_over = gone.ok();
-    let a_id = a.model.window_id.clone();
+    a.model.process.handing_over = gone.ok();
+    let a_id = a.model.process.window_id.clone();
     close(&mut a);
     end(a);
     let f = open(None);
-    assert_eq!((f.model.window_id.clone(), f.win.tabs.len()), (a_id, 2), "taken: the one to take it over is gone");
+    assert_eq!((f.model.process.window_id.clone(), f.win.tabs.len()), (a_id, 2), "taken: the one to take it over is gone");
     end(f);
 
     // state.json of one window, from 0.12.2.
@@ -1959,7 +1959,7 @@ fn the_tabs_live_in_state_json() {
     // settings.json broken: the tabs still come back.
     std::fs::write(dir.join("settings.json"), "{ \"font_size\": 20, }").unwrap();
     let mut app = crate::app::App::new_in(egui::Context::default(), crate::host::DataDir::at(dir.clone()));
-    assert!(app.model.settings_bad.is_some(), "known not valid");
+    assert!(app.model.prefs.bad.is_some(), "known not valid");
     assert_eq!(app.win.tabs.len(), 2, "the tabs from state.json");
     app.save_settings();
     assert_eq!(std::fs::read_to_string(dir.join("settings.json")).unwrap(), "{ \"font_size\": 20, }", "left as it is");
@@ -1980,9 +1980,9 @@ fn a_settings_json_fixed_under_advanced_keeps_all_of_it() {
     let broken = json!({"font_size": "14", "theme": "nord", "profiles": [{"name": "me@box", "kind": "ssh", "target": "me@box"}]});
     std::fs::write(&file, serde_json::to_string_pretty(&broken).unwrap()).unwrap();
     let mut app = crate::app::App::new_in(egui::Context::default(), crate::host::DataDir::at(dir.clone()));
-    assert!(app.model.settings_bad.is_some(), "known");
+    assert!(app.model.prefs.bad.is_some(), "known");
     app.poll_prefs_now();
-    assert!(app.model.settings_bad.is_some(), "not taken for valid by a look at it");
+    assert!(app.model.prefs.bad.is_some(), "not taken for valid by a look at it");
     // Fixed under Advanced.
     app.open_settings_window(crate::settings_ui::Page::Advanced);
     let text = app.model.settings_window.as_ref().unwrap().text.clone();
@@ -2010,7 +2010,7 @@ fn a_host_kept_while_settings_json_was_broken_stays() {
     h.app.poll_prefs_now();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     h.app.poll_prefs_now();
-    assert!(h.app.model.settings_bad.is_some());
+    assert!(h.app.model.prefs.bad.is_some());
     // Kept meanwhile, with a tab on it.
     h.app.model.settings.profiles.push(crate::host::Profile { name: "t3".into(), kind: crate::host::HostKind::Custom { pty: vec![crate::testkit::py().into(), "-c".into(), "import time; time.sleep(60)".into()], agent: vec![crate::testkit::py().into(), "-c".into(), "0".into()], shell: Default::default(), plain: false } });
     h.app.new_tab("t3", None);
@@ -2129,7 +2129,7 @@ fn hosts_merge_one_by_one() {
     let old = json!({"font_size": "14", "session": [{"t": "Pane", "host": "local", "cwd": here}, {"t": "Pane", "host": "local", "cwd": here}]});
     std::fs::write(dir.join("settings.json"), serde_json::to_string_pretty(&old).unwrap()).unwrap();
     let app = crate::app::App::new_in(egui::Context::default(), crate::host::DataDir::at(dir.clone()));
-    assert!(app.model.settings_bad.is_some());
+    assert!(app.model.prefs.bad.is_some());
     assert_eq!(app.win.tabs.len(), 2, "its tabs come back");
     assert!(dir.join("settings.json.bak").exists(), "kept beside");
     drop(app);
@@ -2801,7 +2801,7 @@ fn each_key_says_who_gets_it_in_a_terminal() {
     let id = h.app.active_pane_id().unwrap();
     let tabs = h.app.win.tabs.len();
     let cmd = Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE };
-    assert!(crate::ui_panels::key_to_app(&h.app.model.key_pass, Key::V, CTRL, false) && !crate::ui_panels::key_to_app(&h.app.model.key_pass, Key::V, cmd, true), "⌘V (macOS) is a paste still: a terminal has no ⌘");
+    assert!(crate::ui_panels::key_to_app(&h.app.model.keys.pass, Key::V, CTRL, false) && !crate::ui_panels::key_to_app(&h.app.model.keys.pass, Key::V, cmd, true), "⌘V (macOS) is a paste still: a terminal has no ⌘");
     let sent = |h: &mut Harness| std::mem::take(&mut h.app.model.panes.get_mut(&id).unwrap().sent_log);
     sent(&mut h);
     h.key(Key::T, CTRL_SHIFT);
@@ -3602,10 +3602,10 @@ fn files_dragged_out_of_the_window() {
     // Past the window's left edge, still held.
     h.frame(vec![egui::Event::PointerMoved(egui::pos2(-30.0, a.y))]);
     let want: Vec<std::path::PathBuf> = ["a.txt", "b.txt"].iter().map(|n| std::path::PathBuf::from(format!("{root}/{n}"))).collect();
-    assert_eq!(h.app.model.drag_out.as_ref(), Some(&want), "both handed to the system's drag");
+    assert_eq!(h.app.model.drag.out.as_ref(), Some(&want), "both handed to the system's drag");
     assert!(h.app.win.file_drag.is_none(), "weft's own drag ended");
     // The pointer gone from the window (as some systems say it) does the same.
-    h.app.model.drag_out = None;
+    h.app.model.drag.out = None;
     h.frame(vec![egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
     h.frame(vec![egui::Event::PointerMoved(a)]);
     h.frame(vec![egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
@@ -3613,7 +3613,7 @@ fn files_dragged_out_of_the_window() {
         h.frame(vec![egui::Event::PointerMoved(egui::pos2(a.x + 10.0 * k as f32, a.y))]);
     }
     h.frame(vec![egui::Event::PointerGone]);
-    assert_eq!(h.app.model.drag_out.as_ref(), Some(&want), "gone from the window: out");
+    assert_eq!(h.app.model.drag.out.as_ref(), Some(&want), "gone from the window: out");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3894,9 +3894,9 @@ fn the_status_bar() {
     // and to give a password.
     assert!(h.wait_for(20.0, |h| h.shows("agent offline")), "the agent's state");
     h.click_text("password\u{2026}");
-    assert!(h.app.model.auth_prompt.as_ref().is_some_and(|a| a.0 == "t"), "asks for this host's password");
+    assert!(h.app.model.auth.prompt.as_ref().is_some_and(|a| a.0 == "t"), "asks for this host's password");
     h.key(Key::Escape, Modifiers::NONE);
-    h.app.model.auth_prompt = None;
+    h.app.model.auth.prompt = None;
     h.frames(2);
     h.click_text("reconnect");
     assert!(h.wait_for(20.0, |h| h.shows("agent connecting")) || h.shows("agent offline"), "it tried again");
@@ -4580,7 +4580,7 @@ fn list_fields_take_the_keys() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(std::path::Path::new(&dir).join("a.md"), "# Groceries\n\nmilk\nbread\nthe needle line\n").unwrap();
     std::fs::write(std::path::Path::new(&dir).join("b.md"), "# Plans\n\nnothing\n").unwrap();
-    h.app.model.memo_cache = None;
+    h.app.model.memos.cache = None;
     h.command("open_memo");
     h.frames(2);
     assert!(focused(&h, "memo-q"));
@@ -5875,15 +5875,15 @@ fn connect_keeps_a_profile_once_it_connects() {
 #[test]
 fn enter_in_the_password_dialog_connects() {
     let mut h = Harness::new(json!({}));
-    h.app.model.auth_prompt = Some(("t".into(), String::new()));
+    h.app.model.auth.prompt = Some(("t".into(), String::new()));
     h.frames(2);
     h.type_text("s3cret");
     h.frames(1);
-    assert_eq!(h.app.model.auth_prompt.as_ref().map(|a| a.1.as_str()), Some("s3cret"), "typed into the field");
+    assert_eq!(h.app.model.auth.prompt.as_ref().map(|a| a.1.as_str()), Some("s3cret"), "typed into the field");
     h.key(Key::Enter, Modifiers::NONE);
     h.frames(2);
-    assert!(h.app.model.auth_prompt.is_none(), "the dialog closed");
-    assert_eq!(h.app.model.secrets.get("t").as_deref().map(|s| s.as_str()), Some("s3cret"), "the password is the host's");
+    assert!(h.app.model.auth.prompt.is_none(), "the dialog closed");
+    assert_eq!(h.app.model.auth.secrets.get("t").as_deref().map(|s| s.as_str()), Some("s3cret"), "the password is the host's");
 }
 
 /// The help in Korean or English: switched in its window, the choice kept
@@ -5911,7 +5911,7 @@ fn the_help_switches_between_korean_and_english() {
 #[test]
 fn a_host_key_question_is_asked_in_weft_s_window() {
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}], "sidebar": false}));
-    h.app.model.answers_host_keys = true;
+    h.app.model.auth.answers_host_keys = true;
     let env: std::collections::HashMap<String, String> = weft_core::secret::ticket_env("pw").into_iter().collect();
     let port: u16 = env[weft_core::secret::PORT_VAR].parse().unwrap();
     let ticket = env[weft_core::secret::TICKET_VAR].clone();
@@ -6642,7 +6642,7 @@ fn a_windows_host_gets_powershell_and_the_agent() {
     // the shell already given up on) starts again for the one tried now,
     // not taken as that one failing.
     h.app.model.settings.profiles.iter_mut().filter(|p| p.name == "win").for_each(|p| p.set_remote_shell(crate::host::RemoteShell::Posix));
-    h.app.model.shells_tried.remove("win");
+    h.app.model.shells.tried.remove("win");
     h.app.model.conns.remove("win");
     let w1 = h.app.spawn_pane("win", None);
     let w2 = h.app.spawn_pane("win", None);
@@ -6678,7 +6678,7 @@ fn the_shells_window_saves_only_what_was_changed_in_it() {
     let ssh = json!({"name": "srv", "kind": "ssh", "target": "srv.example"});
     let mut h = Harness::new(json!({"profiles": [{"name": "local", "kind": "local"}, {"name": "mine", "kind": "local"}, ssh]}));
     h.app.open_shells_window();
-    let mut w = h.app.model.shells_window.clone().unwrap();
+    let mut w = h.app.model.shells.window.clone().unwrap();
     let elsewhere = if h.app.model.settings.local_shell == LocalShell::Cmd { LocalShell::Auto } else { LocalShell::Cmd };
     h.app.model.settings.local_shell = elsewhere;
     h.app.model.settings.unix_shell = "/bin/zsh".into();
@@ -6689,14 +6689,14 @@ fn the_shells_window_saves_only_what_was_changed_in_it() {
     assert_eq!(h.app.model.settings.unix_shell, "/bin/zsh");
     assert_eq!(h.app.model.settings.remote_shells.get("srv").map(String::as_str), Some("fish"));
     // A new local choice: tried again for each local profile.
-    h.app.model.shell_choice_off.insert("mine".into());
+    h.app.model.shells.choice_off.insert("mine".into());
     h.app.open_shells_window();
-    let mut w = h.app.model.shells_window.clone().unwrap();
+    let mut w = h.app.model.shells.window.clone().unwrap();
     w.host = None;
     w.unix = "/bin/ksh".into();
     h.app.save_shells(&mut w);
     assert_eq!(h.app.model.settings.unix_shell, "/bin/ksh");
-    assert!(!h.app.model.shell_choice_off.contains("mine"), "tried again for \"mine\" too");
+    assert!(!h.app.model.shells.choice_off.contains("mine"), "tried again for \"mine\" too");
     // Saved, then changed back in the same window and saved again: saved
     // (it was weighed against the values when the window opened).
     w.unix = "/bin/zsh".into();
@@ -6712,14 +6712,14 @@ fn the_shells_window_saves_only_what_was_changed_in_it() {
     assert_eq!(h.app.model.settings.unix_shell, "/bin/dash", "a second Save keeps it");
     // A window opened on a remote host, its local choice changed: tried
     // again for every local profile too.
-    h.app.model.shell_choice_off.insert("mine".into());
+    h.app.model.shells.choice_off.insert("mine".into());
     h.app.open_shells_window();
-    let mut w = h.app.model.shells_window.clone().unwrap();
+    let mut w = h.app.model.shells.window.clone().unwrap();
     w.host = Some("srv".into());
     w.unix = "/bin/mksh".into();
     h.app.save_shells(&mut w);
     assert_eq!(h.app.model.settings.unix_shell, "/bin/mksh");
-    assert!(!h.app.model.shell_choice_off.contains("mine"), "a local change from a remote host's window");
+    assert!(!h.app.model.shells.choice_off.contains("mine"), "a local change from a remote host's window");
 }
 
 /// A chosen shell named bash that does not start (a wrong binary, say):
@@ -6746,7 +6746,7 @@ fn a_chosen_bash_that_does_not_start_falls_back() {
     h.app.save_shells(&mut crate::app::ShellsWindow { host: Some("lo".into()), remote: bad.display().to_string().replace('\\', "/"), ..Default::default() });
     h.app.new_tab("lo", None);
     let pane = h.app.active_pane_id().unwrap();
-    assert!(h.wait_for(90.0, |h| h.app.model.shell_choice_off.contains("lo")), "the chosen bash did not start, and that is told");
+    assert!(h.wait_for(90.0, |h| h.app.model.shells.choice_off.contains("lo")), "the chosen bash did not start, and that is told");
     assert!(
         h.wait_for(90.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.term.integrated && p.started_shell.is_none() && !p.exited)),
         "its login shell instead"
@@ -7156,7 +7156,7 @@ fn a_chosen_shell_after_a_password_and_a_code_still_falls_back() {
     assert!(h.wait_for(30.0, |h| h.shows("Verification code:")), "asked again");
     h.wait_for(0.8, |_| false);
     h.app.model.panes.get_mut(&pane).unwrap().send(b"123456\r");
-    assert!(h.wait_for(90.0, |h| h.app.model.shell_choice_off.contains("lo")), "the chosen shell did not start, and that is told");
+    assert!(h.wait_for(90.0, |h| h.app.model.shells.choice_off.contains("lo")), "the chosen shell did not start, and that is told");
     // Started again as the login shell: asked again.
     for answer in [&b"secret\r"[..], b"123456\r"] {
         assert!(h.wait_for(30.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.started_shell.is_none() && p.term.lines_text(p.term.first_line(), p.term.end_line() + 1).trim_end().ends_with(':'))), "asked after the restart");
@@ -7173,7 +7173,7 @@ fn a_chosen_shell_after_a_password_and_a_code_still_falls_back() {
     h.app.model.panes.get_mut(&pane).unwrap().send(b"false\r");
     assert!(h.wait_for(30.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.exited)), "it ended");
     h.wait_for(2.0, |_| false);
-    assert!(!h.app.model.shell_choice_off.contains("used"), "a shell typed into is the user's");
+    assert!(!h.app.model.shells.choice_off.contains("used"), "a shell typed into is the user's");
     assert!(h.app.model.panes.get(&pane).is_some_and(|p| p.started_shell.is_some()), "not started again as the login shell");
     // Ended with 255 right after weft's command ran: ssh's own end (the
     // connection lost), not the chosen shell's.
@@ -7181,11 +7181,11 @@ fn a_chosen_shell_after_a_password_and_a_code_still_falls_back() {
     let pane = h.app.active_pane_id().unwrap();
     assert!(h.wait_for(60.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.exited)), "it ended");
     h.wait_for(2.0, |_| false);
-    assert!(!h.app.model.shell_choice_off.contains("dropped"), "a lost connection is not the shell's failure");
+    assert!(!h.app.model.shells.choice_off.contains("dropped"), "a lost connection is not the shell's failure");
     // 255 and nothing of a lost connection: a shell killed by a signal as
     // it started (ssh ends with 255 then too): the login shell instead.
     h.app.new_tab("crashed", None);
-    assert!(h.wait_for(60.0, |h| h.app.model.shell_choice_off.contains("crashed")), "a shell that died as it started is fallen back from");
+    assert!(h.wait_for(60.0, |h| h.app.model.shells.choice_off.contains("crashed")), "a shell that died as it started is fallen back from");
 }
 
 /// A terminal started again (Enter once it has ended) whose host has been
@@ -7214,7 +7214,7 @@ fn a_restarted_terminal_falls_back_from_a_chosen_shell_too() {
     h.app.model.panes.get_mut(&pane).unwrap().send(b"exit\r");
     assert!(h.wait_for(30.0, |h| h.app.model.panes[&pane].exited), "it ended");
     h.app.win.actions.push(crate::app::Action::Restart(pane));
-    assert!(h.wait_for(90.0, |h| h.app.model.shell_choice_off.contains("lo")), "the chosen shell did not start, and that is told");
+    assert!(h.wait_for(90.0, |h| h.app.model.shells.choice_off.contains("lo")), "the chosen shell did not start, and that is told");
     assert!(
         h.wait_for(90.0, |h| h.app.model.panes.get(&pane).is_some_and(|p| p.term.integrated && p.started_shell.is_none() && !p.exited)),
         "its login shell instead"
@@ -7269,14 +7269,14 @@ fn shells_say_what_weft_has_for_them_and_can_be_chosen() {
     h.command("shells");
     h.frames(2);
     assert!(h.shows("Shells") && h.shows("On lo") && h.shows("This computer") && h.shows("Integration") && h.shows("full"), "the window: the choices, and the table");
-    assert_eq!(h.app.model.shells_window.as_ref().unwrap().remote, "dash", "what is chosen now");
-    h.app.model.shells_window.as_mut().unwrap().remote = " no-such-shell ".into();
+    assert_eq!(h.app.model.shells.window.as_ref().unwrap().remote, "dash", "what is chosen now");
+    h.app.model.shells.window.as_mut().unwrap().remote = " no-such-shell ".into();
     h.frames(1);
     h.click(h.at("Save"));
     h.frames(2);
     assert_eq!(h.app.model.settings.remote_shells.get("lo").map(String::as_str), Some("no-such-shell"), "kept, trimmed");
     assert!(std::fs::read_to_string(h.app.model.data.path("settings.json")).unwrap().contains("no-such-shell"));
-    h.app.model.shells_window = None;
+    h.app.model.shells.window = None;
     // Chosen, and not there: said, and the login shell (bash here).
     h.app.new_tab("lo", None);
     let third = h.app.active_pane_id().unwrap();
@@ -7290,7 +7290,7 @@ fn shells_say_what_weft_has_for_them_and_can_be_chosen() {
     std::fs::write(&bad, "#!/bin/sh\nexit 3\n").unwrap();
     h.app.save_shells(&mut crate::app::ShellsWindow { host: Some("lo".into()), remote: unix(&bad), ..Default::default() });
     h.app.new_tab("lo", None);
-    assert!(h.wait_for(90.0, |h| h.app.model.shell_choice_off.contains("lo")), "it did not start: {}", log(&h));
+    assert!(h.wait_for(90.0, |h| h.app.model.shells.choice_off.contains("lo")), "it did not start: {}", log(&h));
     assert!(log(&h).contains("badsh ended with code 3 before its prompt; its login shell instead"), "said: {}", log(&h));
     let fourth = h.app.active_pane_id().unwrap();
     assert!(h.wait_for(90.0, |h| h.app.model.panes.get(&fourth).is_some_and(|p| p.term.integrated && p.started_shell.is_none() && !p.exited)), "the login shell instead");

@@ -10,10 +10,10 @@ impl App {
         let (unix, local) = (self.model.settings.unix_shell.clone(), self.model.settings.local_shell);
         let keep = host.as_ref().filter(|h| self.can_hold(h)).map(|h| self.holds(h));
         if let Some(h) = &host {
-            self.model.held_there.remove(h);
+            self.model.held.there.remove(h);
             self.list_held(h);
         }
-        self.model.shells_window = Some(ShellsWindow { host, remote, was: Some((local, unix.clone())), unix, local, keep });
+        self.model.shells.window = Some(ShellsWindow { host, remote, was: Some((local, unix.clone())), unix, local, keep });
     }
 
     /// The choices of "Shells…" are kept: used from the next terminal.
@@ -31,9 +31,9 @@ impl App {
         // Every local profile's choice is tried again (not only "local"'s).
         if local_changed || w.host.is_none() {
             let locals: Vec<String> = self.model.settings.profiles.iter().filter(|p| p.is_local()).map(|p| p.name.clone()).collect();
-            self.model.shell_choice_off.remove("local");
+            self.model.shells.choice_off.remove("local");
             for name in locals {
-                self.model.shell_choice_off.remove(&name);
+                self.model.shells.choice_off.remove(&name);
             }
         }
         if let Some(h) = &w.host {
@@ -47,8 +47,8 @@ impl App {
                 self.set_holds(h, keep);
             }
             // A new choice is tried again, and what is said of it said again.
-            self.model.shell_choice_off.remove(h);
-            self.model.shell_notes.retain(|n| !n.starts_with(&format!("{h}\n")));
+            self.model.shells.choice_off.remove(h);
+            self.model.shells.notes.retain(|n| !n.starts_with(&format!("{h}\n")));
         }
         self.save_settings();
         // What is saved now is what a next Save in the same window is
@@ -67,12 +67,12 @@ impl App {
     /// computer and on the host of the terminal it was opened from.
     pub fn ui_shells_window(&mut self, ctx: &egui::Context) {
         use crate::host::{LocalShell, ShellSupport, NOT_INTEGRATED, SHELLS};
-        let Some(mut w) = self.model.shells_window.take() else { return };
+        let Some(mut w) = self.model.shells.window.take() else { return };
         let mut open = true;
         let mut save = false;
         // One left on the host: opened, or ended.
         let mut left: Option<(String, bool)> = None;
-        let list = w.host.as_ref().and_then(|h| self.model.held_there.get(h)).cloned();
+        let list = w.host.as_ref().and_then(|h| self.model.held.there.get(h)).cloned();
         let x11 = w.host.as_ref().is_some_and(|h| self.x11_not_held(h));
         let here: Vec<bool> = match (&w.host, &list) {
             (Some(h), Some(Ok(all))) => all.iter().map(|t| self.held_here(h, &t.name)).collect(),
@@ -220,7 +220,7 @@ impl App {
             }
         }
         if open {
-            self.model.shells_window = Some(w);
+            self.model.shells.window = Some(w);
         }
     }
 }

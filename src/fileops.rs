@@ -88,7 +88,7 @@ impl App {
     pub fn ask_delete_many(&mut self, host: &str, paths: &[String]) {
         let Some((first, rest)) = paths.split_first() else { return };
         // Whether any of them is a folder (said in the question).
-        let is_dir = |p: &String| self.model.dir_cache.iter().any(|((h, d), l)| h == host && *d == parent_of(p) && l.entries.iter().any(|e| e.dir && join(d, &e.name) == *p));
+        let is_dir = |p: &String| self.model.files.listed.iter().any(|((h, d), l)| h == host && *d == parent_of(p) && l.entries.iter().any(|e| e.dir && join(d, &e.name) == *p));
         let dir = paths.iter().any(is_dir);
         self.ask_file_op(FileOpKind::Delete, host, first, dir);
         if let Some(op) = self.win.file_op.as_mut() {

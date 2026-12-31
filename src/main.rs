@@ -170,7 +170,7 @@ impl eframe::App for WeftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // The system's drag kept the button's release from the window: said
         // here, else egui would take the button as still held.
-        if std::mem::take(&mut self.app.model.release_pointer) {
+        if std::mem::take(&mut self.app.model.drag.release_pointer) {
             let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
             // First, before a press of this frame.
             raw.events.insert(0, egui::Event::PointerGone);
@@ -257,17 +257,17 @@ impl eframe::App for WeftApp {
         app.frame(ctx);
         // Files dragged out of the window: the system's drag takes them.
         if self.first_frame {
-            app.model.drag_out_ok = dragout::possible(frame);
+            app.model.drag.allowed = dragout::possible(frame);
         }
-        if let Some(paths) = app.model.drag_out.take() {
+        if let Some(paths) = app.model.drag.out.take() {
             app.model.data.log(&format!("drag out: {} items", paths.len()));
-            let (host, src) = app.model.drag_src.take().unwrap_or_default();
+            let (host, src) = app.model.drag.src.take().unwrap_or_default();
             match dragout::start(frame, paths.clone()) {
                 Ok(()) => {
-                    app.model.dragged_out = Some(dragout::Copies::new(host, src, paths));
+                    app.model.drag.handed = Some(dragout::Copies::new(host, src, paths));
                     // The system's drag took the release (Windows: it is over
                     // now; elsewhere it goes on without weft).
-                    app.model.release_pointer = true;
+                    app.model.drag.release_pointer = true;
                     ctx.request_repaint();
                 }
                 Err(e) => {
@@ -422,14 +422,14 @@ fn main() -> eframe::Result<()> {
             let mut app = App::new_window(cc.egui_ctx.clone(), wanted, reopening);
             // Started to open a window another weft took meanwhile: not a
             // new empty one, nothing.
-            if reopening && app.model.window_missed {
+            if reopening && app.model.process.missed {
                 app.model.data.log("windows: the window to open was taken by another weft");
                 drop(app);
                 std::process::exit(0);
             }
             // The other windows that come back: a weft each.
             if let Ok(me) = std::env::current_exe() {
-                for id in std::mem::take(&mut app.model.windows_to_open) {
+                for id in std::mem::take(&mut app.model.process.windows_to_open) {
                     if let Err(e) = std::process::Command::new(&me).arg("--window").arg(&id).arg("--reopen").spawn() {
                         app.model.data.log(&format!("windows: window {id} not opened: {e}"));
                         app.toast(format!("a window to come back was not opened: {e}"), app::ToastKind::Error);

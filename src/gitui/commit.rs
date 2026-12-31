@@ -12,7 +12,7 @@ impl App {
         }
         // The commit keys (Keyboard shortcuts: git_commit), exactly as
         // bound: Ctrl+Alt+Enter is not Ctrl+Enter.
-        let commit_keys = self.model.keymap.iter().find(|(c, _)| *c == crate::ui_panels::Cmd::GitCommit).map(|(_, k)| k.clone()).unwrap_or_default();
+        let commit_keys = self.model.keys.map.iter().find(|(c, _)| *c == crate::ui_panels::Cmd::GitCommit).map(|(_, k)| k.clone()).unwrap_or_default();
         let commit_label = commit_keys.first().map(|k| k.label()).unwrap_or_else(|| "no key".into());
         let ctrl_enter = ui.memory(|m| m.has_focus(msg_id))
             && ui.input_mut(|i| {

@@ -72,7 +72,7 @@ impl App {
         // Prefer the local cache of the remote directory: no round trip at all.
         let key = (host.clone(), resolved.trim_end_matches('/').to_string());
         let key = if key.1.is_empty() { (host.clone(), "/".to_string()) } else { key };
-        if let Some(l) = self.model.dir_cache.get(&key).filter(|l| l.at.elapsed() < Duration::from_secs(15)) {
+        if let Some(l) = self.model.files.listed.get(&key).filter(|l| l.at.elapsed() < Duration::from_secs(15)) {
             let names: Vec<String> = l.entries.iter().map(|e| if e.dir { format!("{}/", e.name) } else { e.name.clone() }).collect();
             let c = self.model.panes.get_mut(&pane_id).and_then(|p| p.composer.as_mut()).unwrap();
             let pre = c.text[c.token_start..].to_string();

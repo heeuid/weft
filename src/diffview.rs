@@ -832,7 +832,6 @@ impl App {
             self.ask_diff(i);
         }
     }
-
 }
 
 #[cfg(test)]

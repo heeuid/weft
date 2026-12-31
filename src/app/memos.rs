@@ -88,7 +88,7 @@ impl App {
     /// Write changed memos now. Memos have no Save step: they are written
     /// shortly after a change, when closed, and when weft exits.
     pub fn flush_memos(&mut self) {
-        self.model.memo_edited = None;
+        self.model.memos.edited = None;
         let dir = format!("{}/", self.memo_dir());
         let mut failed = Vec::new();
         for (_, f) in self.model.docs.iter_mut().filter(|(_, f)| f.dirty && f.host == "local" && f.path.starts_with(&dir)) {
@@ -123,10 +123,10 @@ impl App {
     pub(super) fn autosave_memos(&mut self) {
         const DELAY: Duration = Duration::from_millis(700);
         if !self.model.docs.iter().any(|(_, f)| f.dirty && self.is_memo(f)) {
-            self.model.memo_edited = None;
+            self.model.memos.edited = None;
             return;
         }
-        let since = *self.model.memo_edited.get_or_insert_with(Instant::now);
+        let since = *self.model.memos.edited.get_or_insert_with(Instant::now);
         if since.elapsed() >= DELAY {
             self.flush_memos();
         } else {
@@ -137,20 +137,20 @@ impl App {
     /// The Files panel lists the memo folder afresh after a memo comes or goes.
     pub(super) fn forget_memo_listing(&mut self) {
         let key = ("local".to_string(), self.memo_dir());
-        if self.model.dir_cache.remove(&key).is_some() {
+        if self.model.files.listed.remove(&key).is_some() {
             self.list_dir(&key.0, &key.1);
         }
     }
 
     /// The memos on disk, newest first (re-read at most once a second).
     pub fn memos(&mut self) -> Vec<MemoInfo> {
-        if let Some((at, list)) = &self.model.memo_cache {
+        if let Some((at, list)) = &self.model.memos.cache {
             if at.elapsed() < Duration::from_secs(1) {
                 return list.clone();
             }
         }
         let list = read_memos(&self.memo_dir());
-        self.model.memo_cache = Some((Instant::now(), list.clone()));
+        self.model.memos.cache = Some((Instant::now(), list.clone()));
         list
     }
 
@@ -166,7 +166,7 @@ impl App {
                 Err(e) => self.toast(format!("{path}: not deleted: {e}"), ToastKind::Error),
             }
         }
-        self.model.memo_cache = None;
+        self.model.memos.cache = None;
     }
 
     /// Delete a memo's file and close its tab.

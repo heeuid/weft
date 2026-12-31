@@ -219,7 +219,7 @@ impl App {
         if on {
             keep.push(host.to_string());
         }
-        self.model.held_not_said.retain(|(h, _)| h != host);
+        self.model.held.not_said.retain(|(h, _)| h != host);
     }
 
     /// Start `pane` as one held on its host: `name`, there already, or new.
@@ -255,7 +255,7 @@ impl App {
             return;
         }
         let now = Instant::now();
-        let r = self.model.held_retry.entry(host.to_string()).or_insert(Retry { tries: 0, at: None });
+        let r = self.model.held.retry.entry(host.to_string()).or_insert(Retry { tries: 0, at: None });
         match r.at {
             None => {
                 let wait = Duration::from_secs(RETRY[r.tries.min(RETRY.len() - 1)]);
@@ -310,7 +310,7 @@ impl App {
     fn held_ask(&mut self, id: usize) {
         let Some(host) = self.model.panes.get(&id).map(|p| p.host.clone()) else { return };
         let shell = self.shell_choice(&host);
-        self.model.held_retry.remove(&host);
+        self.model.held.retry.remove(&host);
         let Some(p) = self.model.panes.get_mut(&id) else { return };
         let Some(h) = p.hold.as_mut() else { return };
         h.sid = NEXT_SID.fetch_add(1, Ordering::Relaxed);
@@ -339,8 +339,8 @@ impl App {
         let Some(h) = p.hold.as_mut() else { return };
         if enter {
             h.said = Said::Nothing;
-            self.model.held_retry.remove(&host);
-            self.model.auth_prompted.remove(&host);
+            self.model.held.retry.remove(&host);
+            self.model.auth.prompted.remove(&host);
             self.reconnect(&host);
             return;
         }
@@ -383,7 +383,7 @@ impl App {
         p.not_held = Some(why.to_string());
         let (id, host) = (p.id, p.host.as_str());
         self.model.data.log(&format!("pane {id} [{host}] not held there: {why}"));
-        if self.model.held_not_said.insert((host.to_string(), why.to_string())) {
+        if self.model.held.not_said.insert((host.to_string(), why.to_string())) {
             self.toast(format!("{host}: this terminal ends when weft closes or the connection is lost: {why}"), ToastKind::Info);
         }
     }
@@ -434,7 +434,7 @@ impl App {
                 }
             } else {
                 // (No answer in time, say: made after all, it is ended.)
-                self.model.held_closing.insert(sid, h.name.clone());
+                self.model.held.closing.insert(sid, h.name.clone());
                 self.held_not(id, &err);
             }
         } else if let Some(why) = r["none"].as_str() {
@@ -479,7 +479,7 @@ impl App {
     /// What a host's agent says of one ("term" events).
     pub fn held_event(&mut self, host: &str, r: Value) {
         let Some(sid) = r["sid"].as_u64() else { return };
-        if let (true, Some(name)) = (r.get("open").is_some(), self.model.held_closing.remove(&sid)) {
+        if let (true, Some(name)) = (r.get("open").is_some(), self.model.held.closing.remove(&sid)) {
             // Closed as it was being opened.
             self.request(host, Op::TermClose { sid, name, kill: true }, Pending::Told);
             return;
@@ -568,7 +568,7 @@ impl App {
         }
         let _ = std::fs::remove_file(kept_path(&self.model.data, &h.name));
         if h.state == HeldState::Opening {
-            self.model.held_closing.insert(h.sid, h.name.clone());
+            self.model.held.closing.insert(h.sid, h.name.clone());
         }
         if self.model.conns.get(&p.host).is_some_and(|c| c.status == ConnStatus::Ready) {
             self.request(&p.host.clone(), Op::TermClose { sid: h.sid, name: h.name.clone(), kill: true }, Pending::Told);
@@ -596,7 +596,7 @@ impl App {
             (true, Some(why), _) => Err(why.to_string()),
             _ => Err(err),
         };
-        self.model.held_there.insert(host.to_string(), list);
+        self.model.held.there.insert(host.to_string(), list);
     }
 
     /// Whether a pane here shows it, or waits to.
@@ -614,7 +614,7 @@ impl App {
     pub fn end_held(&mut self, host: &str, name: &str) {
         let _ = std::fs::remove_file(kept_path(&self.model.data, name));
         self.request(host, Op::TermClose { sid: 0, name: name.to_string(), kill: true }, Pending::HeldEnded);
-        if let Some(Ok(all)) = self.model.held_there.get_mut(host) {
+        if let Some(Ok(all)) = self.model.held.there.get_mut(host) {
             all.retain(|t| t.name != name);
         }
     }

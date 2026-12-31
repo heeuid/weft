@@ -101,10 +101,10 @@ fn an_answer_goes_to_the_window_that_asked() {
     assert!(!f.dirty && !f.saving && f.mtime == Some(5.0));
     // ...nor the names a file filter indexes (every window's, and
     // waited on by any window filtering that folder).
-    h.app.model.find_inflight.insert(("local".into(), "/d".into()));
+    h.app.model.files.naming.insert(("local".into(), "/d".into()));
     h.app.model.pending.insert(("local".into(), 34), Request { sent: Instant::now(), origin: Origin { win: 99 }, what: Pending::Tree { root: "/d".into(), shown: (false, false) } });
     h.app.handle_response("local", json!({"id": 34, "ok": true, "entries": [["a.txt", false]]}));
-    assert!(h.app.model.find_inflight.is_empty() && h.app.model.find_index.contains_key(&("local".to_string(), "/d".to_string())));
+    assert!(h.app.model.files.naming.is_empty() && h.app.model.files.names.contains_key(&("local".to_string(), "/d".to_string())));
 }
 
 /// A search's lines found so far are shown before its answer (a big
@@ -169,15 +169,15 @@ fn files_say_why_a_folder_shows_nothing() {
     }
     assert!(h.wait_for(10.0, |h| h.has("empty")), "an empty folder says so");
     // (Both listed, none still coming to take the place of the next.)
-    let done = |h: &crate::testkit::Harness| h.app.model.inflight.is_empty() && [&run, &none].iter().all(|p| h.app.model.dir_cache.contains_key(&("local".to_string(), p.to_string())));
+    let done = |h: &crate::testkit::Harness| h.app.model.files.listing.is_empty() && [&run, &none].iter().all(|p| h.app.model.files.listed.contains_key(&("local".to_string(), p.to_string())));
     assert!(h.wait_for(10.0, done), "both listed");
     // Its listing failed (no permission, no answer in time): why.
     let failed = DirListing { entries: Vec::new(), at: Instant::now(), error: Some("Permission denied (os error 13)".into()) };
-    h.app.model.dir_cache.insert(("local".into(), run.clone()), failed);
+    h.app.model.files.listed.insert(("local".into(), run.clone()), failed);
     h.frames(2);
     assert!(h.has("Permission denied (os error 13)"), "why it shows nothing");
     // The search's index: the folders it could not read.
-    h.app.model.find_index.insert(
+    h.app.model.files.names.insert(
         ("local".into(), root.clone()),
         FindIndex { entries: vec![("run".into(), true)], full: vec![(run.clone(), true)], truncated: false, unread: vec![("run".into(), "Permission denied".into())], unread_n: 1, at: Instant::now(), generation: 99, shown: (h.app.model.settings.show_hidden, h.app.model.settings.show_ignored) },
     );
@@ -291,13 +291,13 @@ fn what_waited_for_a_dead_agent_fails() {
 fn a_password_ssh_could_not_hand_over_is_not_asked_again() {
     let mut h = crate::testkit::Harness::new(json!({}));
     assert!(h.wait_for(20.0, |h| matches!(h.app.model.conns.get("t").map(|c| &c.status), Some(ConnStatus::Failed(_)))), "the agent is gone");
-    h.app.model.secrets.insert("t", String::from("pw").into());
-    h.app.model.auth_prompted.remove("t");
+    h.app.model.auth.secrets.insert("t", String::from("pw").into());
+    h.app.model.auth.prompted.remove("t");
     let why = host::askpass_failed("ssh_askpass: exec(/x/weft): Permission denied", Some("/x/weft")).unwrap();
     h.app.model.conns.get_mut("t").unwrap().status = ConnStatus::Failed(why);
     h.frames(3);
-    assert!(h.app.model.auth_prompt.is_none(), "not asked again");
-    assert!(h.app.model.secrets.get("t").is_some(), "the password kept");
+    assert!(h.app.model.auth.prompt.is_none(), "not asked again");
+    assert!(h.app.model.auth.secrets.get("t").is_some(), "the password kept");
     assert_eq!(h.app.win.toasts.iter().filter(|t| t.text.contains(host::ASKPASS_BROKE)).count(), 1, "said once");
     assert!(!h.app.win.toasts.iter().any(|t| t.text.contains("rejected")));
     h.frames(3);
@@ -368,7 +368,7 @@ fn a_damaged_state_is_said() {
     std::fs::write(&state, "{\"windows\": [cut short").unwrap();
     // Started again without this one saving on its way out.
     let reopen = |h: &mut crate::testkit::Harness| {
-        h.app.model.window_lock = None;
+        h.app.model.process.lock = None;
         h.app = App::new_in(h.ctx.clone(), crate::host::DataDir::at(&h.dir));
     };
     reopen(&mut h);
@@ -405,7 +405,7 @@ fn a_request_without_an_answer_fails_at_its_deadline() {
     let ask = |h: &mut crate::testkit::Harness, id: u64, sent: Instant, what: Pending| {
         h.app.model.pending.insert(("local".into(), id), Request { sent, origin: Origin { win: h.app.win.win_no }, what });
     };
-    h.app.model.inflight.insert(("local".into(), "/d".into()));
+    h.app.model.files.listing.insert(("local".into(), "/d".into()));
     ask(&mut h, 41, long_ago, Pending::List { path: "/d".into() });
     ask(&mut h, 42, long_ago, Pending::GitDone { top: "/d".into(), what: "push".into() });
     ask(&mut h, 43, Instant::now(), Pending::Procs);
@@ -419,8 +419,8 @@ fn a_request_without_an_answer_fails_at_its_deadline() {
     let mut left: Vec<u64> = h.app.model.pending.keys().map(|k| k.1).collect();
     left.sort();
     assert_eq!(left, [42, 43], "a git command and a fresh request wait on");
-    assert!(h.app.model.inflight.is_empty(), "the folder is not loading any more");
-    let listed = h.app.model.dir_cache.get(&("local".to_string(), "/d".to_string()));
+    assert!(h.app.model.files.listing.is_empty(), "the folder is not loading any more");
+    let listed = h.app.model.files.listed.get(&("local".to_string(), "/d".to_string()));
     assert_eq!(listed.and_then(|l| l.error.as_deref()), Some("no answer in 30 s"));
     let f = h.app.tab_doc(i).unwrap();
     assert!(f.dirty && !f.saving, "unsaved, and not saving");

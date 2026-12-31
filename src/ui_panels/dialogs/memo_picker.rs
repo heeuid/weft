@@ -18,7 +18,7 @@ impl App {
         let all = self.memos();
         // (By what was typed: the empty editor's recent memos and the Memos
         // window, drawn together, kept each its own.)
-        let read_at = self.model.memo_cache.as_ref().map(|c| c.0);
+        let read_at = self.model.memos.cache.as_ref().map(|c| c.0);
         self.win.memo_found.retain(|_, f| f.0 == read_at);
         if !self.win.memo_found.contains_key(query) {
             let found = all

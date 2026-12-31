@@ -90,7 +90,7 @@ impl App {
                     RichText::new(format!(
                         "{} held now. Never written to disk; ssh gets one through a one-time ticket, not its environment.\n\
                          Keys + ssh-agent are better still: then weft holds no password at all.",
-                        self.model.secrets.len()
+                        self.model.auth.secrets.len()
                     ))
                     .size(11.0)
                     .color(theme::text_faint()),
@@ -134,7 +134,7 @@ impl App {
             self.records_changed();
         }
         if pw_changed {
-            self.model.secrets.configure(self.model.settings.passwords);
+            self.model.auth.secrets.configure(self.model.settings.passwords);
             self.save_settings();
         }
         if open {

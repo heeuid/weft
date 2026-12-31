@@ -122,7 +122,7 @@ pub(super) fn parse_widget(v: &Value) -> Option<WidgetKind> {
 impl App {
     pub fn poll(&mut self) {
         self.autosave_memos();
-        let (forgotten, next) = self.model.secrets.tick();
+        let (forgotten, next) = self.model.auth.secrets.tick();
         for h in forgotten {
             self.model.data.log(&format!("{h}: unused password forgotten"));
         }
@@ -153,7 +153,7 @@ impl App {
 
         // settings.json changed on disk: read again (store.rs).
         self.poll_prefs();
-        if self.model.last_save.elapsed() > Duration::from_secs(10) {
+        if self.model.prefs.last_save.elapsed() > Duration::from_secs(10) {
             self.autosave_settings();
         }
     }
@@ -248,15 +248,15 @@ impl App {
         // dialog it was typed in has gone (no asking again: it was
         // never tried).
         let broke = matches!(self.model.conns.get(h).map(|c| &c.status), Some(ConnStatus::Failed(e)) if e.contains(host::ASKPASS_BROKE));
-        if broke && self.model.auth_prompted.insert(h.to_string()) {
+        if broke && self.model.auth.prompted.insert(h.to_string()) {
             self.notify(format!("{h}: {ASKPASS_BROKE_SAID}"), ToastKind::Error);
         }
-        if denied && self.model.auth_prompt.is_none() && !self.model.auth_prompted.contains(h) {
-            self.model.auth_prompted.insert(h.to_string());
-            if self.model.secrets.remove(h) {
+        if denied && self.model.auth.prompt.is_none() && !self.model.auth.prompted.contains(h) {
+            self.model.auth.prompted.insert(h.to_string());
+            if self.model.auth.secrets.remove(h) {
                 self.notify(format!("{h}: password was rejected"), ToastKind::Error);
             }
-            self.model.auth_prompt = Some((h.to_string(), String::new()));
+            self.model.auth.prompt = Some((h.to_string(), String::new()));
         }
     }
 
@@ -370,7 +370,7 @@ impl App {
                     p.started_shell = None;
                 }
                 self.model.data.log(&format!("pane {pane_id} [{host}]: the chosen shell {wanted} is not there; its login shell ({using}) instead"));
-                if self.model.shell_notes.insert(format!("{host}\nmissing {wanted}")) {
+                if self.model.shells.notes.insert(format!("{host}\nmissing {wanted}")) {
                     // (Most often there, but not on the PATH a command gets.)
                     let hint = if wanted.starts_with('/') { "" } else { " (not on the PATH a command gets there: give its full path)" };
                     self.toast(format!("{host}: the shell chosen for it, {wanted}, is not there{hint}: its login shell ({using}) is used instead. Shells… (command palette) to choose another"), ToastKind::Info);

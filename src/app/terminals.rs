@@ -154,7 +154,7 @@ impl App {
             self.start_serial(pane, &via, &port, baud);
             return;
         }
-        let secret = if prof.is_local() { None } else { self.model.secrets.get(&pane.host) };
+        let secret = if prof.is_local() { None } else { self.model.auth.secrets.get(&pane.host) };
         pane.started_as = prof.remote_shell();
         let choice = self.shell_choice(&pane.host);
         pane.started_shell = choice.clone();
@@ -263,7 +263,7 @@ impl App {
             }
         } else {
             let through = self.profile(via);
-            let secret = self.model.secrets.get(via);
+            let secret = self.model.auth.secrets.get(via);
             let argv = through.serial_argv_with(port, baud, secret.is_some(), Some(&self.model.settings.remote_python));
             let env = secret.as_deref().map(|s| host::askpass_env(s)).unwrap_or_default();
             self.model.data.log(&format!("pane {} serial {via}:{port} at {baud} over {}", pane.id, argv.first().cloned().unwrap_or_default()));

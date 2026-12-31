@@ -41,7 +41,7 @@ impl App {
         // (Not while git runs there, nor from lines git has not shown yet.)
         let busy = self.win.editor.tabs[idx].diff.as_ref().and_then(|d| self.git_busy(&host, &d.top).or_else(|| d.stale.then(|| "reading the diff again".to_string())));
         // Copy's keys: the text selected copied while the view has the keyboard.
-        let copy_keys: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)> = self.model.keymap.iter().filter(|(c, _)| matches!(c, crate::ui_panels::Cmd::Copy)).cloned().collect();
+        let copy_keys: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)> = self.model.keys.map.iter().filter(|(c, _)| matches!(c, crate::ui_panels::Cmd::Copy)).cloned().collect();
         let copy_label = copy_keys.first().and_then(|(_, k)| k.first()).map(|s| s.label()).unwrap_or_default();
         // Two editor panels may show this tab: the keyboard, the find bar,
         // a selection being made and the view held belong to the focused

@@ -53,7 +53,7 @@ impl App {
         let mut open = true;
         // Who uses each key, to flag a key bound twice.
         let mut uses: HashMap<String, Vec<&str>> = HashMap::new();
-        for (c, keys) in &self.model.keymap {
+        for (c, keys) in &self.model.keys.map {
             let label = COMMANDS.iter().find(|x| x.0 == *c).map(|x| x.2).unwrap_or("");
             for k in keys {
                 uses.entry(k.label()).or_default().push(label);

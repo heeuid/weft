@@ -43,7 +43,7 @@ impl Tree {
         // Since when it is being listed: said a moment after (a quick
         // one, this PC's, does not flash it).
         let since = egui::Id::new(("files-listing", host, dir));
-        match app.model.dir_cache.get(&key) {
+        match app.model.files.listed.get(&key) {
             None => {
                 self.want.push(dir.to_string());
                 let at = app.model.ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(since, std::time::Instant::now));
@@ -122,8 +122,8 @@ impl App {
         for w in want {
             self.list_dir(&host, &w);
         }
-        let loading = self.model.inflight.contains(&(host.clone(), root.clone())) && !self.model.dir_cache.contains_key(&(host.clone(), root.clone()));
-        let root_error = self.model.dir_cache.get(&(host.clone(), root.clone())).and_then(|l| l.error.clone());
+        let loading = self.model.files.listing.contains(&(host.clone(), root.clone())) && !self.model.files.listed.contains_key(&(host.clone(), root.clone()));
+        let root_error = self.model.files.listed.get(&(host.clone(), root.clone())).and_then(|l| l.error.clone());
         let pane = self.pane_of(&host);
         let at_prompt = pane.and_then(|id| self.model.panes.get(&id)).map(|p| p.term.at_prompt()).unwrap_or(false);
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -150,7 +150,7 @@ impl App {
             // Download, Send to, Copy paths, Delete take. None: the one
             // selected.
             let here = (host.clone(), root.clone());
-            let settled = self.win.side.filter.is_empty() && !rows.is_empty() && !self.model.inflight.iter().any(|(h, _)| *h == host);
+            let settled = self.win.side.filter.is_empty() && !rows.is_empty() && !self.model.files.listing.iter().any(|(h, _)| *h == host);
             if self.win.side.picked_in == here && settled && !self.win.side.picked.is_empty() {
                 let shown: std::collections::HashSet<&str> = order.iter().map(|s| s.as_str()).collect();
                 self.win.side.picked.retain(|p| shown.contains(p.as_str()));

@@ -412,13 +412,13 @@ impl App {
             // go (as weft's own drag would have), not the copies fetched here.
             // (Soon after, and the copies as they were: one changed since is
             // its own file.)
-            if self.model.dragged_out.as_ref().is_some_and(|c| !c.fresh(crate::dragout::BACK)) {
-                self.model.dragged_out = None;
+            if self.model.drag.handed.as_ref().is_some_and(|c| !c.fresh(crate::dragout::BACK)) {
+                self.model.drag.handed = None;
             }
-            let ours = |p: &std::path::Path| self.model.dragged_out.as_ref().is_some_and(|c| c.here.iter().any(|o| o == p));
+            let ours = |p: &std::path::Path| self.model.drag.handed.as_ref().is_some_and(|c| c.here.iter().any(|o| o == p));
             let back = !dropped.is_empty() && dropped.iter().all(|f| f.path.as_deref().is_some_and(ours));
             if back {
-                if let (Some((h, d)), Some(crate::dragout::Copies { host: src_host, paths: src, .. })) = (target.clone(), self.model.dragged_out.take()) {
+                if let (Some((h, d)), Some(crate::dragout::Copies { host: src_host, paths: src, .. })) = (target.clone(), self.model.drag.handed.take()) {
                     for s in &src {
                         let parent = s.trim_end_matches('/').rsplit_once('/').map(|(p, _)| if p.is_empty() { "/" } else { p }).unwrap_or("");
                         // Not into itself, nor where it already is.
@@ -448,7 +448,7 @@ impl App {
         let (pos, released) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.any_released() || !i.pointer.primary_down()));
         // Out of the window, still held: on to another app (a browser's
         // upload, a file manager), the system's drag.
-        if self.model.drag_out_ok && !released && pos.is_none_or(|p| !ctx.screen_rect().contains(p)) {
+        if self.model.drag.allowed && !released && pos.is_none_or(|p| !ctx.screen_rect().contains(p)) {
             self.win.file_drag = None;
             self.drag_out_of(&src_host, &src_paths);
             return;

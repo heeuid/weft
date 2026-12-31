@@ -229,10 +229,10 @@ impl App {
 
     pub fn list_dir(&mut self, host: &str, path: &str) {
         let key = (host.to_string(), path.to_string());
-        if self.model.inflight.contains(&key) {
+        if self.model.files.listing.contains(&key) {
             return;
         }
-        self.model.inflight.insert(key);
+        self.model.files.listing.insert(key);
         let (hidden, ignored) = (self.model.settings.show_hidden, self.model.settings.show_ignored);
         self.request(host, Op::List { path: path.into(), hidden, ignored: Some(ignored), mode: false }, Pending::List { path: path.into() });
     }

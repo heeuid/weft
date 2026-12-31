@@ -31,7 +31,7 @@ impl App {
                 // Sizes, always at hand: clicking doesn't close anything; the value resets.
                 let mut step: Option<Cmd> = None;
                 // A newer weft was built or installed: restart into it here.
-                if self.model.update_ready {
+                if self.model.update.ready {
                     let b = egui::Button::new(small("\u{21bb} new weft \u{00b7} restart".into(), theme::bg_base())).fill(theme::accent()).min_size(vec2(0.0, 18.0));
                     if ui.add(b).on_hover_text("start the new weft with the same tabs, folders and settings (programs running in terminals stop; shells start again in their folders)").clicked() {
                         step = Some(Cmd::Restart);
@@ -139,7 +139,7 @@ impl App {
                             self.model.python_window = Some(self.model.settings.remote_python.join("\n"));
                         }
                         if !self.profile(&host).is_local() && ui.small_button("password…").clicked() {
-                            self.model.auth_prompt = Some((host.clone(), String::new()));
+                            self.model.auth.prompt = Some((host.clone(), String::new()));
                         }
                     }
                     if let Some(cwd) = self.active_pane().and_then(|p| p.term.cwd.clone()) {

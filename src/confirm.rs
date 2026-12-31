@@ -252,10 +252,10 @@ impl App {
     /// password to: "Trust and connect" trusts the key (ssh keeps it in
     /// known_hosts); "Don't connect" or closing it does not.
     pub fn ui_host_key(&mut self, ctx: &egui::Context) {
-        if self.model.answers_host_keys {
-            self.model.host_keys.extend(weft_core::secret::host_key_questions());
+        if self.model.auth.answers_host_keys {
+            self.model.auth.host_keys.extend(weft_core::secret::host_key_questions());
         }
-        let Some(q) = self.model.host_keys.first() else { return };
+        let Some(q) = self.model.auth.host_keys.first() else { return };
         let mut answer = None;
         let mut open = true;
         crate::widgets::dialog(ctx, "Trust this host's key?", vec2(520.0, 220.0)).question().open(&mut open).resizable(true).show(ctx, |ui| {
@@ -278,7 +278,7 @@ impl App {
             answer = Some(false);
         }
         if let Some(yes) = answer {
-            let q = self.model.host_keys.remove(0);
+            let q = self.model.auth.host_keys.remove(0);
             self.model.data.log(&format!("host key question answered {}", if yes { "yes" } else { "no" }));
             q.answer(yes);
         }

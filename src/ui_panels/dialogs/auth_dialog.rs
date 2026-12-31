@@ -6,7 +6,7 @@ impl App {
     /// "The agent needs a password" dialog (opened automatically when keys /
     /// ssh-agent are refused, or from the status bar).
     pub fn ui_auth(&mut self, ctx: &egui::Context) {
-        let Some((host, mut password)) = self.model.auth_prompt.take() else { return };
+        let Some((host, mut password)) = self.model.auth.prompt.take() else { return };
         let mut submit = false;
         let mut keep = true;
         let area = egui::Area::new(self.win.id("auth")).anchor(Align2::CENTER_TOP, vec2(0.0, 90.0)).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -48,7 +48,7 @@ impl App {
             self.set_password(&host, password);
             self.win.focus_term = true;
         } else if keep {
-            self.model.auth_prompt = Some((host, password));
+            self.model.auth.prompt = Some((host, password));
         } else {
             self.win.focus_term = true;
         }

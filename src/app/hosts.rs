@@ -91,7 +91,7 @@ impl App {
 
     /// The shell chosen for `host` did not start: its login shell, said once.
     pub(crate) fn shell_choice_quit(&mut self, id: usize, host: &str, choice: &str, how: &str) {
-        if self.model.shell_choice_off.insert(host.to_string()) {
+        if self.model.shells.choice_off.insert(host.to_string()) {
             self.model.data.log(&format!("pane {id} [{host}]: the chosen shell {choice} {how} before its prompt; its login shell instead"));
             self.toast(format!("{host}: the shell chosen for it, {choice}, did not start (it {how}): its login shell is used instead. Shells… (command palette) to choose another"), ToastKind::Info);
         }
@@ -161,7 +161,7 @@ impl App {
         if current == RemoteShell::Other {
             return;
         }
-        let tried = self.model.shells_tried.entry(host.to_string()).or_default();
+        let tried = self.model.shells.tried.entry(host.to_string()).or_default();
         if !tried.contains(&current) {
             tried.push(current);
         }
@@ -190,7 +190,7 @@ impl App {
     /// ("Shells…"): a remote host's, or on macOS and Linux this computer's.
     /// None where it did not start in this run.
     pub fn shell_choice(&self, host: &str) -> Option<String> {
-        if self.model.shell_choice_off.contains(host) {
+        if self.model.shells.choice_off.contains(host) {
             return None;
         }
         let chosen = if self.profile(host).is_local() {
@@ -208,7 +208,7 @@ impl App {
     /// it, what is not there is said, once a run for a host and shell.
     pub fn shell_notice(&mut self, host: &str, name: &str) {
         let Some(text) = shell_notice_text(name) else { return };
-        if !self.model.shell_notes.insert(format!("{host}\n{name}")) {
+        if !self.model.shells.notes.insert(format!("{host}\n{name}")) {
             return;
         }
         self.model.data.log(&format!("[{host}] {text}"));
@@ -219,14 +219,14 @@ impl App {
     /// once a run, as its first terminal opens (it may have one now; with a
     /// plain ssh nothing fails, so nothing else would find out).
     pub(super) fn recheck_shell(&mut self, host: &str) {
-        if self.model.shells_tried.contains_key(host) {
+        if self.model.shells.tried.contains_key(host) {
             return;
         }
         let profile = self.profile(host);
         if !matches!(profile.kind, HostKind::Ssh { .. } | HostKind::Custom { .. }) {
             return;
         }
-        self.model.shells_tried.insert(host.to_string(), Vec::new());
+        self.model.shells.tried.insert(host.to_string(), Vec::new());
         if profile.remote_shell() == RemoteShell::Other {
             self.model.data.log(&format!("[{host}]: kept as a shell weft does not support; trying a POSIX sh and Windows' PowerShell again"));
             self.mark_shell(host, RemoteShell::Posix);
@@ -296,7 +296,7 @@ impl App {
 
     pub fn ensure_conn(&mut self, host: &str) {
         if !self.model.conns.contains_key(host) {
-            let secret = self.model.secrets.get(host).map(|s| s.to_string());
+            let secret = self.model.auth.secrets.get(host).map(|s| s.to_string());
             let conn = Conn::open_with_pythons(self.profile(host), &self.model.data, self.wake(), secret, Some(self.model.settings.remote_python.clone()));
             self.model.conns.insert(host.to_string(), conn);
         }
@@ -315,7 +315,7 @@ impl App {
 
     pub fn reconnect(&mut self, host: &str) {
         let wake = self.wake();
-        let secret = self.model.secrets.get(host).map(|s| s.to_string());
+        let secret = self.model.auth.secrets.get(host).map(|s| s.to_string());
         if let Some(c) = self.model.conns.get_mut(host) {
             c.connect(wake, secret);
         }
@@ -326,12 +326,12 @@ impl App {
         let password = zeroize::Zeroizing::new(password);
         let given = !password.is_empty();
         if password.is_empty() {
-            self.model.secrets.remove(host);
+            self.model.auth.secrets.remove(host);
         } else {
-            self.model.secrets.insert(host, password);
+            self.model.auth.secrets.insert(host, password);
         }
         self.model.agent_retried.insert(host.to_string());
-        self.model.auth_prompted.remove(host);
+        self.model.auth.prompted.remove(host);
         if self.model.conns.contains_key(host) {
             self.reconnect(host);
         }

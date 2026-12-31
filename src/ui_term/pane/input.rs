@@ -40,9 +40,9 @@ type Lost = [(usize, Key, Modifiers)];
 
 impl App {
     pub(super) fn pane_input(&mut self, ui: &Ui, v: &PaneView, resp: &Response, acts: &mut Vec<Action>) {
-        let clip = self.model.keymap.iter().filter(|(c, _)| matches!(c, Cmd::Copy | Cmd::Paste)).cloned().collect();
+        let clip = self.model.keys.map.iter().filter(|(c, _)| matches!(c, Cmd::Copy | Cmd::Paste)).cloned().collect();
         let p = self.model.panes.get_mut(&v.id).unwrap();
-        let keys = PaneKeys { pass: self.model.key_pass.clone(), clip, full_screen: p.term.alt_active };
+        let keys = PaneKeys { pass: self.model.keys.pass.clone(), clip, full_screen: p.term.alt_active };
         let report = p.term.mouse_mode != 0 && !v.mods.shift && (p.term.alt_active || p.scroll == 0);
         let events = ui.input(|i| i.events.clone());
         let lost = lost_paste_presses(&events, v.mods, &mut p.paste_watch, p.paste_asked.is_some());

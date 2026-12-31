@@ -234,10 +234,10 @@ impl App {
     /// they come.
     fn folder_found(&mut self, host: &str, dir: &str, what: &str, pick: impl FnOnce(Vec<(String, bool)>) -> Result<Vec<(String, bool)>, String>) -> Option<crate::app::NamesFound> {
         let key = (host.to_string(), dir.to_string());
-        if self.model.dir_cache.get(&key).is_none_or(|l| l.at.elapsed() > Duration::from_secs(10)) {
+        if self.model.files.listed.get(&key).is_none_or(|l| l.at.elapsed() > Duration::from_secs(10)) {
             self.list_dir(host, dir);
         }
-        let l = self.model.dir_cache.get(&key)?;
+        let l = self.model.files.listed.get(&key)?;
         let k = crate::app::text_hash(&format!("{host}\0{dir}\0{:?}\0{what}", l.at));
         if let Some((_, f)) = self.win.side.typed_found.iter().find(|(h, _)| *h == k) {
             return Some(f.clone());
@@ -298,14 +298,14 @@ impl App {
         // the other way, hidden files were still found after they were
         // turned off).
         let shown = (self.model.settings.show_hidden, self.model.settings.show_ignored);
-        let index = self.model.find_index.get(&key).filter(|i| i.shown == shown);
+        let index = self.model.files.names.get(&key).filter(|i| i.shown == shown);
         let stale = index.map(|i| i.at.elapsed() > Duration::from_secs(60)).unwrap_or(true);
-        if stale && !self.model.find_inflight.contains(&key) {
-            self.model.find_inflight.insert(key.clone());
+        if stale && !self.model.files.naming.contains(&key) {
+            self.model.files.naming.insert(key.clone());
             let req = weft_core::agent::Op::Tree { path: root.to_string(), hidden: shown.0, ignored: shown.1, max: 20000 };
             self.request(host, req, Pending::Tree { root: root.to_string(), shown });
         }
-        let Some(index) = self.model.find_index.get(&key).filter(|i| i.shown == shown) else {
+        let Some(index) = self.model.files.names.get(&key).filter(|i| i.shown == shown) else {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(RichText::new("indexing names under this folder\u{2026}").size(12.0).color(theme::text_faint()));
@@ -354,7 +354,7 @@ impl App {
             };
             self.win.find_result = Some(FindResult { key: rkey, mode, hits, total, error });
         }
-        let index = &self.model.find_index[&key];
+        let index = &self.model.files.names[&key];
         let Some(res) = self.win.find_result.as_ref() else { return };
         let (status, color) = match &res.error {
             Some(e) => (e.lines().last().unwrap_or(e).to_string(), theme::error()),
@@ -477,7 +477,7 @@ impl App {
         let rel = path.strip_prefix(root).unwrap_or(path).trim_start_matches('/');
         let mut acc = root.to_string();
         let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
-        let is_dir = self.model.find_index.get(&(host.to_string(), root.to_string())).and_then(|i| i.entries.iter().find(|e| e.0 == rel)).map(|e| e.1).unwrap_or(false);
+        let is_dir = self.model.files.names.get(&(host.to_string(), root.to_string())).and_then(|i| i.entries.iter().find(|e| e.0 == rel)).map(|e| e.1).unwrap_or(false);
         let n = if is_dir { parts.len() } else { parts.len().saturating_sub(1) };
         for part in &parts[..n] {
             acc = join(&acc, part);

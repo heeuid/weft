@@ -190,7 +190,7 @@ impl App {
         self.save_state(always);
         self.save_prefs();
         self.write_held(always);
-        self.model.last_save = Instant::now();
+        self.model.prefs.last_save = Instant::now();
     }
 
     /// App's window's tabs and what is open in it, into its settings (to

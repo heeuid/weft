@@ -137,8 +137,8 @@ fn a_held_terminal_is_there_after_a_restart() {
     let at = h.at_exact("tmux");
     h.click(at);
     h.frames(1);
-    assert_eq!(h.app.model.shells_window.as_ref().and_then(|w| w.keep), Some(true));
-    h.app.model.shells_window = None;
+    assert_eq!(h.app.model.shells.window.as_ref().and_then(|w| w.keep), Some(true));
+    h.app.model.shells.window = None;
     let opens = asked(&dir, "term_open");
     assert_eq!((opens.len(), &opens[1]["name"], &opens[1]["only"]), (2, &json!(name), &json!(true)));
     assert!(asked(&dir, "term_close").is_empty(), "weft closed: its shell left");
@@ -187,8 +187,8 @@ fn a_held_terminal_comes_back_with_its_connection() {
     let starts = || std::fs::read_to_string(dir.join("starts")).unwrap().len();
     let tried = starts();
     assert!(!h.wait_for(4.0, |_| starts() > tried), "not tried by itself");
-    assert!(h.wait_for(5.0, |h| h.app.model.auth_prompt.is_some()));
-    h.app.model.auth_prompt = None;
+    assert!(h.wait_for(5.0, |h| h.app.model.auth.prompt.is_some()));
+    h.app.model.auth.prompt = None;
     h.type_text("x");
     // Let in again: Enter goes back to it; what is typed while it is
     // on its way (another Enter would run a line left there) is not.
@@ -263,7 +263,7 @@ fn a_chosen_shell_that_does_not_start_when_held() {
     h.app.new_tab("far", None);
     assert!(h.wait_for(20.0, at_prompt), "{}", text(&h));
     assert!(h.app.win.toasts.iter().any(|t| t.text.contains("broken, did not start")));
-    assert!(h.app.model.shell_choice_off.contains("far"));
+    assert!(h.app.model.shells.choice_off.contains("far"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -320,7 +320,7 @@ fn shells_left_on_a_host_are_listed() {
     std::fs::write(dir.join("w-left.scr"), "$ left here\r\n$ ").unwrap();
     h.app.open_shells_window();
     assert!(h.wait_for(10.0, |h| h.shows("Held there now") && h.shows("open here")));
-    assert_eq!(h.app.model.held_there["far"].as_ref().unwrap().len(), 2);
+    assert_eq!(h.app.model.held.there["far"].as_ref().unwrap().len(), 2);
     // (The window settled: its first frames are laid out again.)
     h.frames(5);
     let at = h.at_exact("Open");
