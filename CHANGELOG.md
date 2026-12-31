@@ -5,23 +5,27 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
-## Unreleased
+## 0.23.0
 
 Added
 - **Remote terminals go on without weft**, where the host has tmux 3.0 or
-  newer. They keep running when weft closes or the connection drops, and
-  come back as they were ("Shells…" or the palette turns it off for a
-  host, for the terminals opened from then on):
-  the same shell, what it did meanwhile, the scrollback, a full screen
-  program, the command blocks. tmux holds them there; none
-  of its own screen or keys is seen, and your tmux sessions are left
-  alone. "tmux" in the status bar tells whether the terminal in front is
-  held (struck out: not); on hover, by which tmux, or why not. Closing a
-  tab ends its shell; "Close weft and end its remote terminals" in the
-  palette ends them all; those left are listed in "Shells…".
+  newer: they keep running when weft closes or the connection drops, and
+  come back as they were: the same shell, what it did meanwhile, the
+  scrollback, a full screen program, the command blocks. Nothing of tmux
+  itself is seen, and your tmux sessions are left alone. "Shells…" turns
+  it off for a host, for the terminals opened from then on.
+- **"tmux" in the status bar** tells whether the terminal in front goes on
+  (struck out: not); on hover, by which tmux, or why not.
+- **Closing a tab still ends its shell.** "Close weft and end its remote
+  terminals" in the palette ends them all; those left on a host are
+  listed in "Shells…", to open or end.
 - **Notifications**: the messages weft shows in the corner can be read
   again: the bell at the right end of the status bar (marked when there
   are new ones), or "Notifications…" in the command palette.
+
+Fixed
+- A diff's buttons moved for a moment each time it was read again, in a
+  narrow panel, and a click just then was lost.
 
 ## 0.22.3
 
