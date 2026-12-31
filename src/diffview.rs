@@ -355,6 +355,11 @@ impl DiffDoc {
         !self.stale && !self.loading
     }
 
+    #[cfg(test)]
+    pub fn set_loading(&mut self, on: bool) {
+        self.loading = on;
+    }
+
     /// The changed lines a row shows (a line, a changed line as one, a pair
     /// side by side); none for the others.
     fn row_lines(&self, r: usize) -> Vec<LineAt> {

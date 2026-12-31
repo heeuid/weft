@@ -274,9 +274,9 @@ fn tool_bar(ui: &mut Ui, d: &mut DiffDoc, host: &str, prefs: &mut DiffPrefs, ask
         ui.label(RichText::new(format!("{} file{} · ", d.files.len(), if d.files.len() == 1 { "" } else { "s" })).size(11.5).color(theme::text_dim()));
         ui.label(RichText::new(format!("+{a}")).size(11.5).color(theme::ansi(2)));
         ui.label(RichText::new(format!("−{r}")).size(11.5).color(theme::ansi(1)));
-        if d.loading {
-            ui.spinner();
-        }
+        // (Its room kept: on a line of its own in a narrow panel, it moved
+        // the buttons below from under the pointer each time it came.)
+        ui.add_visible(d.loading, egui::Spinner::new());
     });
 }
 

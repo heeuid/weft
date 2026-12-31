@@ -251,7 +251,7 @@ impl Rows<'_> {
                     (_, 0) => format!("{} this hunk (pick lines in it to {} only those)", a.word().to_lowercase(), a.word().to_lowercase()),
                     (_, _) => format!("{} the lines picked in this hunk", a.word().to_lowercase()),
                 };
-                let resp = ui.add_enabled_ui(!busy, |ui| ui.put(r, b)).inner.on_hover_text(tip);
+                let resp = ui.add_enabled_ui(!busy, |ui| ui.put(r, b)).inner.on_hover_text(tip).on_disabled_hover_text("git is still running, or the diff is read again");
                 if resp.clicked() {
                     ask.hunk = Some((a, fi, hi, n > 0, what));
                 }

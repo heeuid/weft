@@ -7780,6 +7780,24 @@ fn a_diff_tab_stages_unstages_and_discards_lines() {
     h.app.open_diff("local", &root, crate::diffview::DiffSpec::Staged(vec!["a.txt".into()]), false);
     // (Its buttons wait too while a diff is read again.)
     assert!(h.wait_for(15.0, |h| idle(h) && settled(h) && h.has("TWO") && h.has("Unstage hunk")), "{:?}", texts(&h));
+    // (Being read again, as it is now and then, moves nothing: a press
+    // whose button moved before its release was lost.)
+    for w in [1200.0, 1100.0, 1000.0, 900.0, 800.0, 1200.0] {
+        h.size.x = w;
+        h.frames(5);
+        let at = [false, true].map(|on| {
+            for f in h.app.win.editor.tabs.iter_mut().filter_map(|f| f.diff.as_mut()) {
+                f.set_loading(on);
+            }
+            h.frames(2);
+            h.find("Unstage hunk").map(|r| r.min)
+        });
+        assert_eq!(at[0], at[1], "{w} wide");
+        for f in h.app.win.editor.tabs.iter_mut().filter_map(|f| f.diff.as_mut()) {
+            f.set_loading(false);
+        }
+    }
+    h.frames(3);
     h.click(h.at_exact("Unstage hunk"));
     assert!(h.wait_for(15.0, |h| idle(h) && out(&dir, &["diff", "--cached"]).is_empty()), "unstaged: {} {:?} settled {} {:?}", out(&dir, &["diff", "--cached"]), toasts(&h), settled(&h), texts(&h));
     assert!(out(&dir, &["diff"]).contains("+TWO"), "kept in the work tree");
