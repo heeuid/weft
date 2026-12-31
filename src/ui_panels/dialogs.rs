@@ -13,3 +13,4 @@ mod auth_dialog;
 mod menus;
 mod toasts;
 mod notices_window;
+mod closed_window;

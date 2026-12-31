@@ -352,7 +352,7 @@ impl App {
                     }
                 }
             });
-            note(ui, "windows closed one by one leave only the last; all of them are left when the system shuts down or weft stops at once");
+            note(ui, "windows closed one by one leave only the last open; the others are listed in Closed windows\u{2026} (the palette). All are left open when the system shuts down or weft stops at once");
 
             head(ui, "Help");
             ui.horizontal(|ui| {

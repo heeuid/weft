@@ -1787,7 +1787,8 @@ fn tabs_in_state(dir: &std::path::Path) -> Option<usize> {
 
 /// weft run more than once on one data folder (two Apps here, each with
 /// its window's lock as a weft process has it): each its own window in
-/// state.json; one closed while another runs is gone, the last one stays;
+/// state.json; one closed while another runs is kept as closed, and told
+/// of once; the last one stays;
 /// ended at once (a crash, a shutdown), they all come back — this weft
 /// the most recent, the others for main to open — or the last one, or
 /// none, by the setting; a restart keeps its window for the new weft; a
@@ -1816,7 +1817,10 @@ fn each_weft_is_a_window() {
         crate::instances::leave(&a.model.data, &a.model.process.window_id, a.model.process.handing_over, &mut a.model.process.lock);
     };
 
-    // Two at once: a window each; one closed while the other runs, gone.
+    // The windows closed, and those not.
+    let marked = |closed: bool| windows().iter().filter(|(_, w)| w.get("closed_at").is_some() == closed).map(|(id, _)| id.clone()).collect::<Vec<_>>();
+
+    // Two at once: a window each; one closed while the other runs: kept as closed.
     fresh("");
     let mut a = open(None);
     a.new_tab("local", None);
@@ -1826,16 +1830,42 @@ fn each_weft_is_a_window() {
     assert_eq!(b.win.tabs.len(), 1, "a new window, not a's");
     b.save_settings();
     assert_eq!(windows().len(), 2);
+    let b_id = b.model.process.window_id.clone();
     close(&mut b);
     end(b);
-    assert_eq!(windows().len(), 1, "closed while a runs: gone");
+    assert_eq!(marked(true), std::slice::from_ref(&b_id));
+    // Not opened, nor told of, by one started while a runs.
+    let c = open(None);
+    assert!(c.model.process.window_id != b_id && c.model.process.windows_to_open.is_empty(), "closed: not opened again");
+    assert!(c.win.closed_windows.is_none());
+    end(c);
     let a_id = a.model.process.window_id.clone();
     close(&mut a);
     end(a);
-    assert_eq!(windows().len(), 1, "the last one stays");
-    let c = open(None);
+    assert_eq!(marked(false), std::slice::from_ref(&a_id), "the last one stays");
+    let mut c = open(None);
     assert_eq!((c.model.process.window_id.clone(), c.win.tabs.len()), (a_id, 2), "and comes back");
+    assert!(c.model.process.windows_to_open.is_empty() && c.win.closed_windows.is_some(), "it alone, the other told of");
+    // Opened again, in this weft.
+    c.reopen_closed(&b_id);
+    assert_eq!((c.others.len(), c.others[0].tabs.len(), marked(true).len(), windows().len()), (1, 1, 0, 1));
     end(c);
+    // Told of once: not at each start.
+    fresh("");
+    let mut a = open(None);
+    a.save_settings();
+    let mut b = open(None);
+    b.save_settings();
+    close(&mut a);
+    end(a);
+    close(&mut b);
+    end(b);
+    for told in [true, false] {
+        let mut c = open(None);
+        assert_eq!((c.win.closed_windows.is_some(), marked(true).len()), (told, 1));
+        close(&mut c);
+        end(c);
+    }
 
     // Ended at once: all of them come back.
     fresh("");
@@ -1873,7 +1903,8 @@ fn each_weft_is_a_window() {
         end(b);
         let c = open(None);
         assert!(c.model.process.windows_to_open.is_empty(), "{restore}: none to open besides");
-        assert_eq!(windows().len(), left, "{restore}: the others gone");
+        assert_eq!((marked(false).len(), marked(true).len()), (left, 2 - left), "{restore}: the others closed");
+        assert!(c.win.closed_windows.is_none(), "{restore}: as it was set, not told of");
         if restore == "last" {
             assert_eq!(c.model.process.window_id, b_id);
         }
@@ -8762,9 +8793,14 @@ fn editor_with_a_language_server(host: &str, profiles: serde_json::Value) {
     let grown = grown.unwrap();
     h.double_click(grown.max - egui::vec2(3.0, 3.0));
     // (Back on it, smaller now: off it, it goes after half a second, which
-    // a busy PC can take for these frames.)
+    // a busy PC can take for these frames: then shown again.)
     h.hover(rect.center());
     h.frames(3);
+    if h.app.win.lsp.shown.is_none() {
+        h.hover(other);
+        assert!(h.wait_for(20.0, |h| h.app.win.lsp.shown.as_ref().is_some_and(|s| s.rect.is_positive())), "shown again after the double click");
+        h.frames(3);
+    }
     assert!(h.app.model.settings.hover_size.is_none(), "a double click on the corner: the size that fits again");
     assert!(h.app.win.lsp.shown.as_ref().is_some_and(|s| (s.rect.size() - rect.size()).length() < 1.0), "as it was");
     // One side alone: that one follows, the other stays.
@@ -9763,7 +9799,7 @@ fn a_tab_moves_between_windows() {
     h.shown = Some(no);
     h.frames(2);
     // A file opened there goes to its editor, not the main window's.
-    let dir = std::env::temp_dir().join(format!("weft-windows-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("weft-tab-moves-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("w.txt"), "in the other window\n").unwrap();
@@ -9869,7 +9905,8 @@ fn windows_come_back_with_weft() {
     assert!(h.app.others.iter().all(|w| w.tabs.len() == 1), "a tab each");
     assert!(h.app.others[1].editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path == path), "its file, in that window");
     assert!(h.app.win.editor.tabs.iter().map(|t| &h.app.model.docs[t.doc]).all(|f| f.path != path), "not in the main one");
-    // One closed: it does not come back.
+    // One closed: it does not come back by itself; it is in the list,
+    // shown as weft starts, and opened from it.
     let no = h.app.others[0].win_no;
     h.shown = Some(no);
     h.close_window();
@@ -9878,4 +9915,30 @@ fn windows_come_back_with_weft() {
     assert_eq!(h.app.others.len(), 1);
     h.restart();
     assert_eq!(h.app.others.len(), 1, "the closed one gone");
+    assert!(h.shows("Closed windows") && h.shows("1 tab"), "{:?}", h.texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+    let at = h.at_exact("Open");
+    h.click(at);
+    assert_eq!((h.app.others.len(), h.app.others[1].tabs.len()), (2, 1), "opened again");
+    assert!(h.app.win.closed_windows.is_none(), "no other: the list closed");
+    h.restart();
+    assert!(h.app.others.len() == 2 && h.app.win.closed_windows.is_none());
+    // Two closed: all at once.
+    for _ in 0..2 {
+        h.shown = Some(h.app.others[0].win_no);
+        h.close_window();
+        h.frames(2);
+        h.shown = None;
+    }
+    h.command("closed_windows");
+    h.click_text("Open all");
+    assert!(h.app.others.len() == 2 && h.app.others.iter().any(|w| w.editor.tabs.iter().any(|t| h.app.model.docs[t.doc].path == path)), "with its file");
+    // Forgotten: nothing to open.
+    h.shown = Some(h.app.others[0].win_no);
+    h.close_window();
+    h.frames(2);
+    h.shown = None;
+    h.command("closed_windows");
+    h.click_text("Forget");
+    h.frames(2);
+    assert!(h.shows("no closed windows") && h.app.others.len() == 1);
 }

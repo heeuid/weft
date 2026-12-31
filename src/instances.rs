@@ -10,9 +10,12 @@
 //!   "restore_windows" setting: all of them, the last one, or none); it
 //!   takes the most recent itself, and the others are opened by more
 //!   wefts (main starts them).
-//! - weft closes while another runs: its window is gone from state.json
-//!   (as a window closed in a browser); the last one to close stays, to
-//!   come back. A crash or a system shut down at once leaves them all.
+//! - weft closes while another runs: its window is marked closed and
+//!   does not come back by itself (as a window closed in a browser); the
+//!   last one to close does. A crash or a system shut down at once leaves
+//!   them all open.
+//! - the windows closed (a weft's, or one of a weft's own: window.rs) are
+//!   kept in state.json, to be opened again from "Closed windows…".
 //! - weft restarts: the new weft is told the window (WEFT_WINDOW) and
 //!   waits for the old one to let go of it.
 //!
@@ -169,6 +172,139 @@ pub struct Claim {
     pub had_state: bool,
     /// The window wanted was not to be had (another weft took it).
     pub missed: bool,
+    /// Windows were closed since a first weft last started: to be told of.
+    pub closed: bool,
+}
+
+/// When a window kept in state.json was closed.
+const CLOSED: &str = "closed_at";
+/// Shown in "Closed windows" as weft started, since.
+const TOLD: &str = "closed_told";
+/// This many closed windows are kept, and those with shells still held on
+/// hosts besides: nothing else would tell of them.
+pub const MOST_CLOSED: usize = 10;
+
+fn closed_at(window: &Value) -> Option<f64> {
+    window.get(CLOSED).and_then(|t| t.as_f64())
+}
+
+fn mark_closed(windows: &mut Windows, id: &str) {
+    if let Some(Value::Object(w)) = windows.get_mut(id) {
+        w.insert(CLOSED.into(), Value::from(now_secs()));
+        w.remove(TOLD);
+    }
+    let mut old: Vec<(f64, String)> = windows.iter().filter_map(|(id, w)| Some((closed_at(w)?, id.clone()))).collect();
+    old.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, id) in old.into_iter().skip(MOST_CLOSED) {
+        let mut its = Vec::new();
+        shells_of(&windows[&id], &mut its);
+        if its.is_empty() {
+            windows.remove(&id);
+        }
+    }
+}
+
+/// Not opened, as the setting has it: in the list, told of only if it has
+/// shells on hosts (else at each start).
+fn not_opened(windows: &mut Windows, id: &str) {
+    mark_closed(windows, id);
+    let mut its = Vec::new();
+    windows.get(id).iter().for_each(|w| shells_of(w, &mut its));
+    if let Some(Value::Object(w)) = windows.get_mut(id).filter(|_| its.is_empty()) {
+        w.insert(TOLD.into(), Value::from(true));
+    }
+}
+
+/// A window closed and kept.
+#[derive(Clone, Debug)]
+pub struct Closed {
+    pub id: String,
+    pub at: f64,
+    /// Its place in state.json.
+    pub state: Value,
+}
+
+/// A closed window's place, and the shells (host, name) shown elsewhere.
+pub type Taken = (Value, Vec<(String, String)>);
+
+/// The windows closed and kept, the last closed first.
+pub fn closed(data: &DataDir) -> std::io::Result<Vec<Closed>> {
+    let mut all: Vec<Closed> = read(data)?.0.into_iter().filter_map(|(id, state)| Some(Closed { id, at: closed_at(&state)?, state })).collect();
+    all.sort_by(|a, b| b.at.total_cmp(&a.at));
+    Ok(all)
+}
+
+/// A window of the weft `me`, that goes on, closed: kept, and that weft's
+/// place written without it, in one go (another weft never sees both).
+pub fn add_closed(data: &DataDir, state: Value, me: &str, mut place: Map<String, Value>) -> std::io::Result<()> {
+    let _held = state_lock(data);
+    let (mut windows, _, _) = read(data)?;
+    let id = new_id();
+    windows.insert(id.clone(), state);
+    mark_closed(&mut windows, &id);
+    place.insert("at".into(), Value::from(now_secs()));
+    windows.insert(me.to_string(), Value::Object(place));
+    write(data, &windows)
+}
+
+/// A window closed taken out, to be opened again (by one weft only) or
+/// forgotten: its place, and the shells other wefts than `me` show by now
+/// (what `me` shows it knows better: its place here is seconds old).
+pub fn take_closed(data: &DataDir, id: &str, me: &str) -> std::io::Result<Option<Taken>> {
+    let _held = state_lock(data);
+    let (mut windows, _, _) = read(data)?;
+    if windows.get(id).and_then(closed_at).is_none() {
+        return Ok(None);
+    }
+    let window = windows.remove(id);
+    write(data, &windows)?;
+    let mut shown = Vec::new();
+    windows.iter().filter(|(id, w)| *id != me && closed_at(w).is_none()).for_each(|(_, w)| shells_of(w, &mut shown));
+    Ok(window.map(|w| (w, shown)))
+}
+
+/// The terminals of these shells taken out of a window's place in
+/// state.json. False: nothing is left of it.
+pub fn keep_unshown(window: &mut Value, shown: &[(String, String)]) -> bool {
+    fn node(v: &Value, shown: &[(String, String)]) -> Option<Value> {
+        if let (Some(a), Some(b)) = (v.get("a"), v.get("b")) {
+            return match (node(a, shown), node(b, shown)) {
+                (Some(a), Some(b)) => {
+                    let mut v = v.clone();
+                    (v["a"], v["b"]) = (a, b);
+                    Some(v)
+                }
+                (a, b) => a.or(b),
+            };
+        }
+        let mut its = Vec::new();
+        shells_of(v, &mut its);
+        (!its.iter().any(|s| shown.contains(s))).then(|| v.clone())
+    }
+    let mut its = Vec::new();
+    shells_of(window, &mut its);
+    if !its.iter().any(|s| shown.contains(s)) {
+        return true;
+    }
+    let mut left = window["open"]["files"].as_array().is_some_and(|f| !f.is_empty());
+    if let Some(Value::Array(tabs)) = window.get_mut("session") {
+        *tabs = tabs
+            .iter()
+            .filter_map(|t| {
+                let mut kept = node(t, shown)?;
+                if let Some(name) = t.get("name") {
+                    kept["name"] = name.clone();
+                }
+                Some(kept)
+            })
+            .collect();
+        left |= !tabs.is_empty();
+    }
+    if let Some(Value::Array(more)) = window.get_mut("more") {
+        more.retain_mut(|w| keep_unshown(w, shown));
+        left |= !more.is_empty();
+    }
+    left
 }
 
 /// How long a window being opened by another weft (started for it) is
@@ -194,7 +330,7 @@ fn claim_waiting(data: &DataDir, wanted: Option<&str>, reopen: bool, restore: &s
     let missed = wanted.is_some() && wanted_lock.is_none();
     // Started to open a window another weft took: nothing more (it ends).
     if missed && reopen {
-        return Claim { id: new_id(), lock: None, state: None, others: Vec::new(), had_state: true, missed };
+        return Claim { id: new_id(), lock: None, state: None, others: Vec::new(), had_state: true, missed, closed: false };
     }
     let _held = state_lock(data);
     // Not to be read just now: a new window, nothing written over it.
@@ -213,7 +349,7 @@ fn claim_waiting(data: &DataDir, wanted: Option<&str>, reopen: bool, restore: &s
     // known, so it is left as it is (to come back) and this is a new one.
     let wanted_lock = match wanted_lock {
         Some(w) if readable => Some(w),
-        Some(_) if reopen => return Claim { id: new_id(), lock: None, state: None, others: Vec::new(), had_state: true, missed: true },
+        Some(_) if reopen => return Claim { id: new_id(), lock: None, state: None, others: Vec::new(), had_state: true, missed: true, closed: false },
         _ => None,
     };
     if let Some((id, lock)) = wanted_lock {
@@ -221,8 +357,9 @@ fn claim_waiting(data: &DataDir, wanted: Option<&str>, reopen: bool, restore: &s
         if changed && readable {
             let _ = write(data, &windows);
         }
-        return Claim { id, lock: Some(lock), state, others: Vec::new(), had_state, missed: false };
+        return Claim { id, lock: Some(lock), state, others: Vec::new(), had_state, missed: false, closed: false };
     }
+    let first = !others_running(data, "");
     // The windows no weft has open (nor is opening), the most recent first.
     let now = now_secs();
     // (Left to a weft being started for it: for a while, and only while
@@ -233,7 +370,7 @@ fn claim_waiting(data: &DataDir, wanted: Option<&str>, reopen: bool, restore: &s
         until && by.unwrap_or(true)
     };
     let at = |id: &str| windows.get(id).and_then(|v| v.get("at")).and_then(|a| a.as_f64()).unwrap_or(0.0);
-    let candidates: Vec<String> = windows.iter().filter(|(_, v)| !opening(v)).map(|(id, _)| id.clone()).collect();
+    let candidates: Vec<String> = windows.iter().filter(|(_, v)| !opening(v) && closed_at(v).is_none()).map(|(id, _)| id.clone()).collect();
     let mut free: Vec<(String, f64, File)> = candidates.iter().filter_map(|id| take(data, id).map(|f| (id.clone(), at(id), f))).collect();
     // One let go of a moment ago may still look held (a process being
     // started anywhere holds a copy of its lock until it runs its program):
@@ -258,12 +395,12 @@ fn claim_waiting(data: &DataDir, wanted: Option<&str>, reopen: bool, restore: &s
     for (i, (id, _, lock)) in free.into_iter().enumerate() {
         match (i, restore) {
             (_, "none") => {
-                windows.remove(&id);
+                not_opened(&mut windows, &id);
                 changed = true;
             }
             (0, _) => mine = Some((id, lock)),
             (_, "last") => {
-                windows.remove(&id);
+                not_opened(&mut windows, &id);
                 changed = true;
             }
             // Let go of for the weft started for it; left to it a while.
@@ -276,18 +413,23 @@ fn claim_waiting(data: &DataDir, wanted: Option<&str>, reopen: bool, restore: &s
             }
         }
     }
+    let mut closed = false;
+    for w in windows.values_mut().filter(|w| first && closed_at(w).is_some() && w.get(TOLD).is_none()) {
+        w[TOLD] = Value::from(true);
+        (closed, changed) = (true, true);
+    }
     if changed && readable {
         let _ = write(data, &windows);
     }
     match mine {
         Some((id, lock)) => {
             let state = windows.get(&id).and_then(|v| v.as_object().cloned());
-            Claim { id, lock: Some(lock), state, others, had_state, missed }
+            Claim { id, lock: Some(lock), state, others, had_state, missed, closed }
         }
         None => {
             let id = new_id();
             let lock = take(data, &id);
-            Claim { id, lock, state: None, others, had_state, missed }
+            Claim { id, lock, state: None, others, had_state, missed, closed }
         }
     }
 }
@@ -333,8 +475,8 @@ fn clear_stale_locks(data: &DataDir, windows: &Windows) {
 /// building it first takes minutes.
 pub const HANDING_OVER: f64 = 600.0;
 
-/// weft closing: its window gone from state.json if another weft runs
-/// (closed, as a window is), kept if this is the last one (to come back);
+/// weft closing: its window marked closed if another weft runs (kept in
+/// "Closed windows…"), left as it is if this is the last one (to come back);
 /// `handing_over` (a restart, the process id of the weft or launcher it
 /// started): kept, and left to the new weft for a while, as long as that
 /// process runs (a launcher whose build failed: free at once). Its window's `lock`
@@ -359,14 +501,68 @@ fn decide(data: &DataDir, id: &str, handing_over: Option<u32>) {
     if !others_running(data, id) {
         return;
     }
-    if windows.remove(id).is_some() {
+    if windows.contains_key(id) {
+        mark_closed(&mut windows, id);
         let _ = write(data, &windows);
+    }
+}
+
+/// The shells held on hosts in a window's place in state.json.
+pub fn shells_of(v: &Value, out: &mut Vec<(String, String)>) {
+    match v {
+        Value::Object(m) => {
+            if let (Some(host), Some(name)) = (m.get("host").and_then(|h| h.as_str()), m.get("held").and_then(|h| h.as_str())) {
+                out.push((host.to_string(), name.to_string()));
+            }
+            m.values().for_each(|v| shells_of(v, out));
+        }
+        Value::Array(a) => a.iter().for_each(|v| shells_of(v, out)),
+        _ => {}
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shell is shown by one window: a window opened again comes without
+    /// those another has by then. Ten closed are kept, and those with
+    /// shells on hosts; one is taken once.
+    #[test]
+    fn closed_windows_are_kept() {
+        let pane = |held: &str| serde_json::json!({"t": "Pane", "host": "srv", "cwd": null, "held": held});
+        let shell = |n: &str| ("srv".to_string(), n.to_string());
+        let mut two = serde_json::json!({"t": "Split", "vertical": true, "ratio": 0.5, "a": pane("w-1"), "b": pane("w-2")});
+        two["name"] = "mine".into();
+        let mut w = serde_json::json!({"session": [two, pane("w-3")]});
+        assert!(keep_unshown(&mut w, &[shell("w-9")]) && w["session"].as_array().unwrap().len() == 2);
+        assert!(keep_unshown(&mut w, &[shell("w-1"), shell("w-3")]));
+        let mut its = pane("w-2");
+        its["name"] = "mine".into();
+        assert_eq!(w["session"], serde_json::json!([its]));
+        let mut files = w.clone();
+        files["open"] = serde_json::json!({"files": [{"host": "srv", "path": "/a"}]});
+        assert!(keep_unshown(&mut files, &[shell("w-2")]), "its files are");
+        assert!(!keep_unshown(&mut w, &[shell("w-2")]), "nothing left");
+
+        let dir = std::env::temp_dir().join(format!("weft-closed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = DataDir::at(&dir);
+        let add = |w: Value| add_closed(&data, w, "me", serde_json::json!({"session": []}).as_object().unwrap().clone());
+        save(&data, "open", serde_json::json!({"session": [pane("w-1")]}).as_object().unwrap().clone()).unwrap();
+        add(serde_json::json!({"session": [pane("w-1"), pane("w-2")]})).unwrap();
+        for n in 0..MOST_CLOSED + 3 {
+            add(serde_json::json!({"n": n})).unwrap();
+        }
+        let all = closed(&data).unwrap();
+        assert_eq!(all.len(), MOST_CLOSED + 1);
+        assert_eq!(all[0].state["n"], MOST_CLOSED + 2, "the last closed first");
+        let (window, shown) = take_closed(&data, &all.last().unwrap().id, "me").unwrap().unwrap();
+        assert_eq!((window["session"].as_array().unwrap().len(), shown), (2, vec![shell("w-1")]));
+        assert!(take_closed(&data, &all.last().unwrap().id, "me").unwrap().is_none(), "once");
+        assert!(take_closed(&data, "open", "me").unwrap().is_none(), "not one that is open");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A window whose lock looks held for a moment (a process being started
     /// anywhere holds a copy of it until it runs its program) is still taken:
@@ -401,7 +597,7 @@ mod tests {
                 assert_eq!(c.id, "bbb", "the most recent, though held a moment");
                 assert_eq!(c.others, ["aaa"], "the other opened too");
             } else {
-                assert!(left.is_empty(), "none: both let go of, not one left behind: {left:?}");
+                assert!(left.values().all(|w| closed_at(w).is_some()), "none: both closed, not one left behind: {left:?}");
             }
             drop(c);
             let _ = std::fs::remove_dir_all(&dir);

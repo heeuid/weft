@@ -101,8 +101,9 @@ pub struct AppModel {
 pub struct HeldData {
     /// Hosts it was said of that they do not hold a terminal, and why.
     pub not_said: HashSet<(String, String)>,
-    /// Closed here while their hosts were opening them: ended once open.
-    pub closing: HashMap<u64, String>,
+    /// Closed here while their hosts were opening them: let go of once
+    /// open, and ended or not.
+    pub closing: HashMap<u64, (String, bool)>,
     /// Hosts whose held terminals wait for them.
     pub retry: HashMap<String, crate::held::Retry>,
     /// The shells each host holds, as last asked, or why none can be.

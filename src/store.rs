@@ -306,6 +306,23 @@ impl App {
     /// This weft's place in state.json (its main window's, the others in
     /// it), when it changed (or `always`). Whether state.json has it now.
     pub fn save_state(&mut self, always: bool) -> bool {
+        let place = self.state_place();
+        let text = serde_json::to_string(&place).unwrap_or_default();
+        if always || text != self.model.prefs.state_written {
+            match crate::instances::save(&self.model.data, &self.model.process.window_id, place) {
+                Ok(()) => self.model.prefs.state_written = text,
+                Err(e) => {
+                    self.model.data.log(&format!("state.json: {e}"));
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// This weft's place in state.json, as it is now (its windows closing
+    /// left out).
+    pub fn state_place(&mut self) -> Map<String, Value> {
         let more = self.more_windows_state();
         let main = if self.win.win_no == 0 {
             state_text(&self.model.settings, &self.win.state)
@@ -320,17 +337,7 @@ impl App {
         if !more.is_empty() {
             place.insert("more".into(), Value::Array(more));
         }
-        let text = serde_json::to_string(&place).unwrap_or_default();
-        if always || text != self.model.prefs.state_written {
-            match crate::instances::save(&self.model.data, &self.model.process.window_id, place) {
-                Ok(()) => self.model.prefs.state_written = text,
-                Err(e) => {
-                    self.model.data.log(&format!("state.json: {e}"));
-                    return false;
-                }
-            }
-        }
-        true
+        place
     }
 
     /// The settings changed since weft last read or wrote settings.json,

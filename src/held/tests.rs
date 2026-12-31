@@ -67,6 +67,7 @@ for raw in inp:
                 say({"event": "term", "sid": sid, "end": "detached (from session x)", "gone": False, "opened": True}); break
             if cmd == "behind":
                 say({"event": "term", "sid": sid, "end": "too far behind", "gone": False, "opened": True}); break
+            if cmd == "hang": break
             if cmd == "exit":
                 os.remove(scr(name)); say({"event": "term", "sid": sid, "end": "", "gone": True, "opened": True}); break
             if cmd == "die":
@@ -412,6 +413,9 @@ fn a_host_without_tmux_gets_an_ordinary_terminal() {
         assert_eq!((asked(&dir, "term_open").len(), said(&h, "tmux is not installed")), (n, 1));
     }
     std::fs::write(dir.join("down"), "u@far: Permission denied (password).").unwrap();
+    // (Not tried once more as a terminal gets in: that came among the
+    // tries counted below, now and then.)
+    h.app.model.agent_retried.insert("far".into());
     h.app.reconnect("far");
     h.app.new_tab("far", None);
     assert!(h.wait_for(20.0, |h| text(h).contains("PLAIN")), "{}", text(&h));
@@ -426,6 +430,112 @@ fn a_host_without_tmux_gets_an_ordinary_terminal() {
     h.app.new_tab("local", None);
     h.frames(2);
     assert!(h.app.held_light().is_none() && !h.has("tmux"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A window of this weft closed: its shell goes on, back with the window
+/// from "Closed windows…", or ended as it is forgotten. Its last tab
+/// closed is a tab closed: the shell ended, no window kept.
+#[test]
+fn a_closed_windows_shells_go_on() {
+    let (mut h, dir) = harness("window", json!({"confirm_running": true}));
+    assert!(h.wait_for(20.0, at_prompt));
+    h.app.new_tab("far", None);
+    assert!(h.wait_for(20.0, at_prompt));
+    let name = pane(&h).hold.as_ref().unwrap().name.clone();
+    let its = dir.join(format!("{name}.scr"));
+    let close = |h: &mut Harness| {
+        h.shown = Some(h.app.others[0].win_no);
+        h.close_window();
+        h.frames(2);
+        h.shown = None;
+        assert!(h.app.others.is_empty(), "closed, nothing asked");
+    };
+    let kept = |h: &Harness| crate::instances::closed(&h.app.model.data).unwrap();
+    let shown = |h: &Harness| h.app.held_shown().iter().filter(|s| s.1 == name).count();
+    let back = |h: &Harness| h.app.others.first().and_then(|w| h.app.model.panes.get(&w.tabs[0].active)).and_then(|p| p.hold.as_ref()).map(|k| (k.name.clone(), k.state == HeldState::Open));
+    run(&mut h, "hang");
+    let id = h.app.active_pane_id().unwrap();
+    assert!(h.wait_for(10.0, |h| h.app.running_in(id).is_some()));
+    h.app.move_tab(1, None);
+    h.frames(2);
+    close(&mut h);
+    assert!(its.exists() && h.app.model.notices.found("its 1 remote shell goes on", false).count() == 1);
+    // For another weft it is closed, and not open too, from then on.
+    let id = kept(&h)[0].id.clone();
+    let state = h.dir.join("state.json");
+    let was = std::fs::read_to_string(&state).unwrap();
+    let (_, open_now) = crate::instances::take_closed(&h.app.model.data, &id, "another").unwrap().unwrap();
+    assert!(!open_now.iter().any(|s| s.1 == name), "{open_now:?}");
+    std::fs::write(&state, was).unwrap();
+    h.app.list_held("far");
+    assert!(h.wait_for(10.0, |h| matches!(h.app.model.held.there.get("far"), Some(Ok(all)) if all.iter().any(|t| t.name == name && t.kept))));
+    // Told of as weft starts, and opened again: the same shell.
+    h.restart();
+    assert!(h.app.others.is_empty() && h.shows("1 remote shell left running"));
+    let at = h.at_exact("Open");
+    h.click(at);
+    assert!(h.wait_for(20.0, |h| back(h) == Some((name.clone(), true))), "the same shell: {:?}", back(&h));
+    assert!(kept(&h).is_empty());
+    // Closed as it is being opened: let go of once it is.
+    let sid = {
+        let id = h.app.others[0].tabs[0].active;
+        let k = h.app.model.panes.get_mut(&id).unwrap().hold.as_mut().unwrap();
+        k.state = HeldState::Opening;
+        k.sid
+    };
+    close(&mut h);
+    h.app.held_event("far", json!({"sid": sid, "open": {}}));
+    let let_go = || asked(&dir, "term_close").iter().filter(|r| r["sid"] == sid && r["kill"] == false).count();
+    assert!(h.wait_for(10.0, |_| let_go() == 2), "{:?}", asked(&dir, "term_close"));
+    // Its shell opened elsewhere since: shown there only.
+    h.app.open_held("far", &name);
+    assert!(h.wait_for(20.0, |h| pane(h).hold.as_ref().is_some_and(|k| k.state == HeldState::Open)));
+    let id = kept(&h)[0].id.clone();
+    h.app.reopen_closed(&id);
+    assert!(h.app.others.is_empty() && kept(&h).is_empty() && h.app.model.notices.found("open in another window by now", false).count() == 1);
+    // A window whose last tab is closed: that shell is ended.
+    h.app.new_tab("far", None);
+    assert!(h.wait_for(20.0, at_prompt));
+    let p = pane(&h);
+    let (id, last) = (p.id, dir.join(format!("{}.scr", p.hold.as_ref().unwrap().name)));
+    assert!(last.exists());
+    h.app.move_tab(2, None);
+    h.frames(2);
+    h.app.with_win(0, |a| a.close_pane(id));
+    assert!(h.wait_for(10.0, |h| h.app.others.is_empty() && !last.exists()), "ended with its tab");
+    assert!(kept(&h).is_empty());
+    // Not to be kept: it stays open, its shell shown.
+    h.app.move_tab(1, None);
+    h.frames(2);
+    h.app.save_settings();
+    let state = h.dir.join("state.json");
+    let aside = h.dir.join("aside");
+    std::fs::rename(&state, &aside).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    h.shown = Some(h.app.others[0].win_no);
+    h.close_window();
+    h.frames(2);
+    h.shown = None;
+    assert!(h.app.others.len() == 1 && shown(&h) == 1, "it stays");
+    assert_eq!(h.app.model.notices.found("The window stays open", true).count(), 1);
+    std::fs::remove_dir(&state).unwrap();
+    std::fs::rename(&aside, &state).unwrap();
+    // Forgotten: its shell ended, at a second press; its host away: left.
+    close(&mut h);
+    let id = kept(&h)[0].id.clone();
+    let state = h.dir.join("state.json");
+    let text = std::fs::read_to_string(&state).unwrap();
+    let was = std::mem::replace(&mut h.app.model.conns.get_mut("far").unwrap().status, ConnStatus::Failed("away".into()));
+    h.app.forget_closed(&id);
+    assert!(kept(&h).is_empty() && its.exists() && h.app.model.notices.found("the shells the window had there may go on", false).count() == 1);
+    h.app.model.conns.get_mut("far").unwrap().status = was;
+    std::fs::write(&state, text).unwrap();
+    h.command("closed_windows");
+    h.click_text("Forget");
+    assert!(kept(&h).len() == 1 && its.exists());
+    h.click_text("End 1 shell: press again");
+    assert!(h.wait_for(10.0, |h| kept(h).is_empty() && !its.exists()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -450,7 +560,24 @@ fn shells_left_on_a_host_are_listed() {
     std::fs::write(dir.join("w-more.scr"), "$ ").unwrap();
     h.app.list_held("far");
     assert!(h.wait_for(10.0, |h| h.has("End")));
-    h.frames(5);
+    // Its tables use the window's width, whatever it was before: a folder
+    // that fits is whole, nothing is a word wide.
+    let size = std::mem::replace(&mut h.size, egui::vec2(1500.0, 1600.0));
+    h.frames(8);
+    for by in [0.0, 300.0, -350.0, 250.0] {
+        let edge = |h: &Harness| h.ctx.memory(|m| m.area_rect(egui::Id::new("Shells"))).unwrap();
+        // (Tall too: the rows looked at are not under its edge.)
+        let at = edge(&h).right_bottom() - egui::vec2(1.0, 1.0);
+        h.drag(at, at + egui::vec2(by, if by == 0.0 { 400.0 } else { 0.0 }));
+        h.frames(8);
+        let w = edge(&h);
+        assert!(h.has("/w"), "{by}: the folder whole");
+        let missing = h.find("the w* helper").unwrap();
+        assert!(missing.height() < 20.0 || missing.width() > w.width() * 0.25, "{by}: {missing:?} in {w:?}");
+        assert!(h.find("works as a plain").or(h.find("local (macOS, Linux), remote")).unwrap().right() <= w.right(), "{by}: in the window");
+    }
+    h.size = size;
+    h.frames(8);
     let at = h.at_exact("End");
     h.click(at);
     assert!(h.wait_for(10.0, |_| !dir.join("w-more.scr").exists()));
@@ -519,6 +646,14 @@ fn a_terminal_held_by_a_real_tmux() {
     let said = there.trim().trim_start_matches("tmux ").to_string();
     let tip = |h: &Harness| h.app.held_light().unwrap().1;
     assert!(tip(&h).starts_with(&format!("In tmux {said} on far\n")), "{there}: {}", tip(&h));
+    // What a list of processes shows of it is short, and what the shell
+    // was started with is not left in it, nor in what tmux gives others.
+    let ps = std::process::Command::new("ps").args(["-ax", "-o", "command="]).output().unwrap().stdout;
+    let ps = String::from_utf8_lossy(&ps).to_string();
+    let its: Vec<&str> = ps.lines().filter(|l| l.contains("tmux") && l.contains(&pane(&h).hold.as_ref().unwrap().name)).collect();
+    assert!(!its.is_empty() && its.iter().all(|l| l.len() < 2500), "{its:?}");
+    run(&mut h, "echo left[$(env | grep -c WEFT_CMD)$(command tmux -L weft show-environment -g | grep -c WEFT_CMD)$(command tmux -L weft show-environment | grep -c WEFT_CMD=)]");
+    assert!(h.wait_for(10.0, |h| text(h).contains("left[000]") && ready(h)), "{}", text(&h));
     // A `tmux` typed there is the user's, not weft's.
     run(&mut h, "echo in[$TMUX$TMUX_PANE$TERM_PROGRAM]");
     assert!(h.wait_for(10.0, |h| text(h).contains("in[]") && ready(h)), "{}", text(&h));
@@ -542,7 +677,7 @@ fn a_terminal_held_by_a_real_tmux() {
     assert!(h.wait_for(30.0, ready), "back: {}", text(&h));
     assert_eq!(text(&h).trim_end(), was.trim_end(), "its text as it was");
     assert!(tip(&h).contains(&said), "one gone back to: {}", tip(&h));
-    assert_eq!(pane(&h).term.blocks.iter().filter(|b| b.exit == Some(0)).count(), 3);
+    assert_eq!(pane(&h).term.blocks.iter().filter(|b| b.exit == Some(0)).count(), 4);
     run(&mut h, "echo still$x");
     assert!(h.wait_for(10.0, |h| text(h).contains("still41") && ready(h)), "the same shell: {}", text(&h));
     // Its tmux meddled with by hand: the session renamed, the window split.

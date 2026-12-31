@@ -154,7 +154,7 @@ impl App {
                         if here.iter().any(|h| !h) {
                             acts_w = acts_w.max(100.0);
                         }
-                        if all.iter().zip(&here).any(|(t, here)| t.attached && !here) {
+                        if all.iter().zip(&here).any(|(t, here)| (t.attached || t.kept) && !here) {
                             acts_w = 110.0 + widest(ui, ["open in another weft"], 11.5);
                         }
                         let room = (ui.available_width() - command_w - when_w - acts_w - 3.0 * 12.0 - 8.0).max(80.0);
@@ -178,6 +178,8 @@ impl App {
                                     }
                                     if t.attached {
                                         ui.label(dim("open in another weft"));
+                                    } else if t.kept {
+                                        ui.label(dim("in a closed window")).on_hover_text("Closed windows\u{2026} (the palette) opens that window again, with this shell");
                                     }
                                 });
                                 ui.end_row();
@@ -188,7 +190,7 @@ impl App {
                         if idle.len() > 1 {
                             let armed = w.end_all.is_some_and(|t| t.elapsed() < ARMED);
                             let label = if armed { format!("End {} shells: press again", idle.len()) } else { format!("End all {} not open", idle.len()) };
-                            if ui.small_button(label).on_hover_text("The shells no weft shows now, and what runs in them, are ended").clicked() {
+                            if ui.small_button(label).on_hover_text("The shells no weft shows now, those of closed windows too, and what runs in them, are ended").clicked() {
                                 if armed {
                                     end = idle.into_iter().cloned().collect();
                                 } else {

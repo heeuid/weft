@@ -24,6 +24,8 @@ pub(crate) enum Cmd {
     CursorStyle,
     MarkdownBreaks,
     NewWindow,
+    /// "Closed windows…": those kept, to be opened again.
+    ClosedWindows,
     TabToNewWindow,
     RenameTab,
     NewTab,
@@ -118,6 +120,7 @@ pub(crate) enum Cmd {
 pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::NewTab, "new_tab", "New tab (same host)", &["Ctrl+Shift+T"]),
     (Cmd::NewWindow, "new_window", "New window (a terminal of this PC)", &[]),
+    (Cmd::ClosedWindows, "closed_windows", "Closed windows\u{2026} (open one again, with its tabs)", &[]),
     (Cmd::TabToNewWindow, "tab_to_new_window", "Move this tab to a new window", &[]),
     (Cmd::RenameTab, "rename_tab", "Rename this tab (empty: its host and folder again)", &[]),
     (Cmd::Connect, "connect", "Connect to host…", &["Ctrl+Shift+N"]),
@@ -311,6 +314,7 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
     match c {
         Cmd::NewTab
         | Cmd::NewWindow
+        | Cmd::ClosedWindows
         | Cmd::TabToNewWindow
         | Cmd::RenameTab
         | Cmd::Connect
@@ -405,6 +409,7 @@ pub(in crate::ui_panels) fn seen_in_terminal(c: Cmd) -> bool {
         | Cmd::TabList
         | Cmd::CloseTab
         | Cmd::NewWindow
+        | Cmd::ClosedWindows
         | Cmd::TabToNewWindow
         | Cmd::Connect
         | Cmd::Serial
@@ -531,6 +536,9 @@ impl App {
                 self.new_tab(&host, cwd);
             }
             Cmd::NewWindow => self.open_window(),
+            Cmd::ClosedWindows => {
+                self.win.closed_windows.get_or_insert_default();
+            }
             // (Focus mode has no tab bar: nothing, not a list that opens
             // by itself once it is left.)
             Cmd::TabList => self.open_tab_list(),

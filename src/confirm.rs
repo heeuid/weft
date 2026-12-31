@@ -185,8 +185,8 @@ impl App {
         let unsaved: Vec<(String, String)> = if self.model.settings.confirm_unsaved { self.quit_files(restart).filter(|f| self.unsaved(f)).map(|f| (f.host.clone(), f.path.clone())).collect() } else { Vec::new() };
         let mut ids: Vec<usize> = if all { self.model.panes.keys().copied().collect() } else { self.window_panes() };
         ids.sort();
-        if all && ask != Ask::EndQuit {
-            // (A shell its host holds goes on when weft closes.)
+        if ask != Ask::EndQuit {
+            // (A shell its host holds goes on when a window closes.)
             ids.retain(|id| !self.model.panes.get(id).is_some_and(|p| p.hold.as_ref().is_some_and(|h| h.is_kept())));
         }
         let running: Vec<String> = if self.model.settings.confirm_running { ids.iter().filter_map(|id| self.running_in(*id)).collect() } else { Vec::new() };

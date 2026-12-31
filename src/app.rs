@@ -336,6 +336,10 @@ impl App {
         if let Some(more) = loaded.window.state.as_ref().and_then(|s| s.get("more")).and_then(|m| m.as_array()) {
             app.restore_windows(more);
         }
+        // Others were closed before it: shown, to be opened again.
+        if loaded.window.closed {
+            app.win.closed_windows = Some(Default::default());
+        }
         // settings.json not valid: the defaults for now (the tabs come back
         // all the same, from state.json), the file kept as it is.
         if let Some((text, e)) = settings_bad {

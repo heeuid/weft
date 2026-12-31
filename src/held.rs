@@ -183,6 +183,8 @@ pub struct HeldThere {
     pub since: u64,
     /// Some weft shows it now.
     pub attached: bool,
+    /// It is a closed window's ("Closed windows…").
+    pub kept: bool,
     pub command: String,
     pub cwd: String,
 }
@@ -347,7 +349,7 @@ impl App {
             (HeldState::Opening, Some(ConnStatus::Ready)) if !h.back => {
                 let most = 2 * PATIENCE;
                 if h.since.elapsed() >= most {
-                    self.model.held.closing.insert(h.sid, h.name.clone());
+                    self.model.held.closing.insert(h.sid, (h.name.clone(), true));
                     self.held_not(id, "tmux there does not answer");
                 } else {
                     self.model.ctx.request_repaint_after(most.saturating_sub(h.since.elapsed()));
@@ -531,7 +533,7 @@ impl App {
                 }
             } else {
                 // (No answer in time, say: made after all, it is ended.)
-                self.model.held.closing.insert(sid, h.name.clone());
+                self.model.held.closing.insert(sid, (h.name.clone(), true));
                 self.held_not(id, &err);
             }
         } else if let Some(why) = r["none"].as_str() {
@@ -576,9 +578,9 @@ impl App {
     /// What a host's agent says of one ("term" events).
     pub fn held_event(&mut self, host: &str, r: Value) {
         let Some(sid) = r["sid"].as_u64() else { return };
-        if let (true, Some(name)) = (r.get("open").is_some(), self.model.held.closing.remove(&sid)) {
+        if let (true, Some((name, kill))) = (r.get("open").is_some(), self.model.held.closing.remove(&sid)) {
             // Closed as it was being opened.
-            self.request(host, Op::TermClose { sid, name, kill: true, idle: false }, Pending::Told);
+            self.request(host, Op::TermClose { sid, name, kill, idle: false }, Pending::Told);
             return;
         }
         let Some((&id, p)) = self.model.panes.iter_mut().find(|(_, p)| p.host == host && p.hold.as_ref().is_some_and(|h| h.sid == sid)) else { return };
@@ -675,7 +677,7 @@ impl App {
         }
         let _ = std::fs::remove_file(kept_path(&self.model.data, &h.name));
         if h.state == HeldState::Opening {
-            self.model.held.closing.insert(h.sid, h.name.clone());
+            self.model.held.closing.insert(h.sid, (h.name.clone(), true));
         }
         if self.model.conns.get(&p.host).is_some_and(|c| c.status == ConnStatus::Ready) {
             self.request(&p.host.clone(), Op::TermClose { sid: h.sid, name: h.name.clone(), kill: true, idle: false }, Pending::Told);
@@ -692,18 +694,46 @@ impl App {
     }
 
     pub fn on_held_list(&mut self, host: &str, ok: bool, r: &Value, err: String) {
+        let mut kept = Vec::new();
+        crate::instances::closed(&self.model.data).unwrap_or_default().iter().for_each(|w| crate::instances::shells_of(&w.state, &mut kept));
         let list = match (ok, r["none"].as_str(), r["terms"].as_array()) {
             (true, None, Some(all)) => Ok(all
                 .iter()
                 .map(|t| {
                     let s = |k: &str| t[k].as_str().unwrap_or("").to_string();
-                    HeldThere { name: s("name"), since: t["since"].as_u64().unwrap_or(0), attached: t["attached"] == true, command: s("command"), cwd: s("cwd") }
+                    HeldThere { name: s("name"), since: t["since"].as_u64().unwrap_or(0), attached: t["attached"] == true, kept: kept.contains(&(host.to_string(), s("name"))), command: s("command"), cwd: s("cwd") }
                 })
                 .collect()),
             (true, Some(why), _) => Err(why.to_string()),
             _ => Err(err),
         };
         self.model.held.there.insert(host.to_string(), list);
+    }
+
+    /// App's window closes: the shells its terminals have on their hosts
+    /// let go of, not ended. How many.
+    pub fn leave_held(&mut self) -> usize {
+        let mut left = 0;
+        for id in self.window_panes() {
+            let Some(p) = self.model.panes.get_mut(&id) else { continue };
+            let Some(h) = p.hold.as_mut().filter(|h| h.is_kept()) else { continue };
+            // (Not this pane's any more: closing it does not end it.)
+            h.moved = true;
+            left += 1;
+            let (host, sid, name) = (p.host.clone(), h.sid, h.name.clone());
+            if h.state == HeldState::Opening {
+                self.model.held.closing.insert(sid, (name.clone(), false));
+            }
+            if self.model.conns.get(&host).is_some_and(|c| c.status == ConnStatus::Ready) {
+                self.request(&host, Op::TermClose { sid, name, kill: false, idle: false }, Pending::Told);
+            }
+        }
+        left
+    }
+
+    /// The shells (host, name) the panes of weft's windows show.
+    pub fn held_shown(&self) -> Vec<(String, String)> {
+        self.model.panes.values().filter_map(|p| p.hold.as_ref().filter(|h| !h.moved).map(|h| (p.host.clone(), h.name.clone()))).collect()
     }
 
     /// Whether a pane here shows it, or waits to.
@@ -752,7 +782,7 @@ impl App {
             let Some(p) = self.model.panes.get_mut(id) else { continue };
             let Some(h) = p.hold.as_mut() else { continue };
             if h.state == HeldState::Opening {
-                self.model.held.closing.insert(h.sid, h.name.clone());
+                self.model.held.closing.insert(h.sid, (h.name.clone(), true));
             }
             // (Its end is not that of a tab: the tab is there again, with a
             // new shell, when weft is.)

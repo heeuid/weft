@@ -139,6 +139,7 @@ pub struct WindowView {
     pub toasts: Vec<Toast>,
     /// "Notifications…", while open.
     pub notices_window: Option<crate::notices::NoticesView>,
+    pub closed_windows: Option<crate::closed_windows::ClosedView>,
     pub palette: Option<PaletteState>,
     pub connect: Option<ConnectState>,
     /// Theme picker popup, anchored below the button (rect) that opened it.
@@ -265,6 +266,7 @@ impl WindowView {
             actions: Vec::new(),
             toasts: Vec::new(),
             notices_window: None,
+            closed_windows: None,
             palette: None,
             connect: None,
             theme_menu: None,
@@ -428,13 +430,13 @@ impl App {
         let mut out: Vec<(u64, serde_json::Value)> = Vec::new();
         let me = self.win.win_no;
         for i in 0..self.others.len() {
-            if self.others[i].win_no == 0 {
+            if self.others[i].win_no == 0 || self.others[i].window_closed {
                 continue;
             }
             let v = self.with_win(i, |a| a.window_state());
             out.push((self.others[i].win_no, v));
         }
-        if me != 0 {
+        if me != 0 && !self.win.window_closed {
             out.push((me, self.window_state()));
         }
         out.sort_by_key(|o| o.0);
@@ -442,7 +444,7 @@ impl App {
     }
 
     /// App's window (another than the main one) as kept in state.json.
-    fn window_state(&mut self) -> serde_json::Value {
+    pub(crate) fn window_state(&mut self) -> serde_json::Value {
         self.snapshot_window();
         let mut m = serde_json::from_str::<serde_json::Value>(&crate::store::state_text(&self.model.settings, &self.win.state)).unwrap_or_default();
         let (outer, inner) = self.model.ctx.input_for(self.win.viewport, |i| (i.viewport().outer_rect, i.viewport().inner_rect));
@@ -569,17 +571,26 @@ impl App {
 
     /// The windows closed (their last tab gone, or closed) let go of, with
     /// their tabs' sessions and the search they ran (its host stops it:
-    /// its answer would go to no window).
+    /// its answer would go to no window). One closed with its tabs is kept
+    /// ("Closed windows…"), and its shells held on hosts go on.
     pub fn draw_windows_closed(&mut self) {
         let closing = self.others.iter().any(|w| w.window_closed);
         while let Some(i) = self.others.iter().position(|w| w.window_closed) {
-            self.with_win(i, |a| {
+            let closes = self.with_win(i, |a| {
+                // (Not to be kept: it stays open, said in it.)
+                if !a.win.tabs.is_empty() && !a.keep_closed() {
+                    a.win.window_closed = false;
+                    return false;
+                }
                 a.grep_stop();
                 for id in a.window_panes() {
                     a.close_pane(id);
                 }
+                true
             });
-            self.others.remove(i);
+            if closes {
+                self.others.remove(i);
+            }
         }
         // Their files no other window shows let go of too (a memo's last
         // keys written first: memos save themselves, nothing asked).

@@ -30,14 +30,15 @@ pub enum Tool {
     Shells,
     Settings,
     Notices,
+    Closed,
     Help,
 }
 
 impl Tool {
     /// Every one, in the order Esc closes them: the smaller ones (opened
     /// from the others) first, Settings and Help last.
-    pub const ALL: [Tool; 13] =
-        [Tool::DisplayTest, Tool::Serial, Tool::Fonts, Tool::Memos, Tool::Keys, Tool::Privacy, Tool::SerialLog, Tool::Python, Tool::Graphics, Tool::Shells, Tool::Notices, Tool::Settings, Tool::Help];
+    pub const ALL: [Tool; 14] =
+        [Tool::DisplayTest, Tool::Serial, Tool::Fonts, Tool::Memos, Tool::Keys, Tool::Privacy, Tool::SerialLog, Tool::Python, Tool::Graphics, Tool::Shells, Tool::Notices, Tool::Closed, Tool::Settings, Tool::Help];
 
     /// Its title: its window's, and its egui id (`widgets::dialog`).
     pub fn title(self) -> &'static str {
@@ -54,6 +55,7 @@ impl Tool {
             Tool::Shells => "Shells",
             Tool::Settings => "Settings",
             Tool::Notices => "Notifications",
+            Tool::Closed => "Closed windows",
             Tool::Help => "Help",
         }
     }
@@ -89,6 +91,7 @@ impl Tool {
             Cmd::Graphics => Tool::Graphics,
             Cmd::DisplayTest => Tool::DisplayTest,
             Cmd::Notices => Tool::Notices,
+            Cmd::ClosedWindows => Tool::Closed,
             Cmd::Serial => Tool::Serial,
             Cmd::SerialLog => Tool::SerialLog,
             _ => return None,
@@ -120,6 +123,7 @@ impl App {
             Tool::Shells => self.model.shells.window.is_some(),
             Tool::Settings => self.model.settings_window.is_some(),
             Tool::Notices => self.win.notices_window.is_some(),
+            Tool::Closed => self.win.closed_windows.is_some(),
             Tool::Help => self.win.help.is_some(),
         }
     }
@@ -307,6 +311,7 @@ impl App {
                 }
             }
             Tool::Notices => self.win.notices_window = None,
+            Tool::Closed => self.win.closed_windows = None,
             Tool::Help => self.win.help = None,
         }
     }

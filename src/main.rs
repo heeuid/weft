@@ -53,6 +53,7 @@ mod version;
 mod widgets;
 mod model;
 mod notices;
+mod closed_windows;
 mod window;
 mod x11;
 #[cfg(not(any(windows, target_os = "macos")))]

@@ -101,6 +101,7 @@ impl App {
         self.ui_help(ctx, None);
         self.ui_memo_picker(ctx);
         self.ui_notices_window(ctx);
+        self.ui_closed_windows(ctx);
         self.ui_keys_window(ctx, None);
         self.ui_serial_dialog(ctx);
         self.ui_serial_log(ctx, None);
@@ -149,7 +150,8 @@ impl App {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
         if ctx.input(|i| i.viewport().close_requested()) && self.win.win_no != 0 {
-            // Another window: it alone, its tabs' sessions closed with it.
+            // Another window: it alone, its tabs' sessions closed with it
+            // (the shells hosts hold go on, the window is kept: window.rs).
             if self.may_quit(false) {
                 self.win.window_closed = true;
             } else {
