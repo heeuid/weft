@@ -51,7 +51,7 @@ impl App {
                     *chosen = Some(spec.to_string());
                 }
             };
-            ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+            ScrollArea::vertical().max_height(300.0).min_scrolled_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
                 ui.label(RichText::new("Built in (Nerd Fonts)").size(11.5).color(theme::text_dim()));
                 for (spec, name, _) in theme::BUILTIN_FONTS {
                     if shown(name) {

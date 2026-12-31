@@ -509,7 +509,7 @@ impl App {
                             }
                         });
                     });
-                    egui::ScrollArea::vertical().max_height(screen.height() * 0.5).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(screen.height() * 0.5).min_scrolled_height(screen.height() * 0.5).show(ui, |ui| {
                         for t in &self.model.transfers {
                             ui.add_space(4.0);
                             let (frac, color) = match &t.state {
@@ -614,6 +614,39 @@ fn cursor_in_window(ctx: &egui::Context) -> Option<egui::Pos2> {
 
 #[cfg(test)]
 mod tests {
+    /// More copies started once the list is there: it grows with them (it
+    /// kept the height it came with, and two were seen).
+    #[test]
+    fn the_list_of_copies_grows() {
+        let mut h = crate::testkit::Harness::new(serde_json::json!({}));
+        let add = |h: &mut crate::testkit::Harness, n: u64| {
+            h.app.model.transfers.push(super::Transfer {
+                id: n,
+                src_host: "local".into(),
+                src_path: format!("/a/copy-{n}"),
+                dst_host: "local".into(),
+                dst_dir: "/b".into(),
+                name: format!("copy-{n}"),
+                is_dir: false,
+                items: Vec::new(),
+                file: 0,
+                off: 0,
+                total: 0,
+                done: 0,
+                state: super::State::Failed("no".into()),
+                busy: false,
+                named: true,
+                started: std::time::Instant::now(),
+                ended: None,
+            });
+            h.frames(3);
+        };
+        (1..=6).for_each(|n| add(&mut h, n));
+        for n in 1..=6 {
+            assert!(h.shows(&format!("copy-{n}")), "{n}: {:?}", h.texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+        }
+    }
+
     /// The hint beside a dragged file leaves the folder row under the
     /// pointer readable, and stays in the window.
     #[test]

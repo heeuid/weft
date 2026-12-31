@@ -84,7 +84,7 @@ fn branches(ui: &mut Ui, h: &mut History) -> bool {
         let keyed = keys.response.has_focus();
         let tf = crate::find::TextFilter::new(&h.ref_query);
         let mut n = 0;
-        ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        ScrollArea::vertical().max_height(360.0).min_scrolled_height(360.0).show(ui, |ui| {
             if h.known.is_empty() {
                 ui.label(RichText::new("no branches yet").size(12.0).color(theme::text_faint()));
             }

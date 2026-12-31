@@ -7942,8 +7942,12 @@ fn diff_tab_finds_selects_and_copies() {
     assert!(h.wait_for(2.0, |h| !h.has("row 001")), "moved by the middle button: {:?}", texts(&h));
     h.app.model.settings.diff.drag_scrolls = true;
     h.frames(2);
-    let (a, b) = (h.find("row 020").unwrap().center(), h.find("row 030").unwrap().center());
-    h.drag(a, b);
+    // (Twice: once may stop short of the top, by the rows' height.)
+    for _ in 0..2 {
+        let rows: Vec<egui::Pos2> = h.texts.iter().filter(|t| t.0.starts_with("row ")).map(|t| t.1.center()).collect();
+        h.drag(rows[1], rows[rows.len() - 2]);
+        h.frames(2);
+    }
     assert!(h.wait_for(2.0, |h| h.has("row 001")), "moved back by the left button: {:?}", texts(&h));
     h.copied = None;
     h.key(Key::C, Modifiers::CTRL);
@@ -8802,7 +8806,7 @@ fn editor_with_a_language_server(host: &str, profiles: serde_json::Value) {
         h.frames(3);
     }
     assert!(h.app.model.settings.hover_size.is_none(), "a double click on the corner: the size that fits again");
-    assert!(h.app.win.lsp.shown.as_ref().is_some_and(|s| (s.rect.size() - rect.size()).length() < 1.0), "as it was");
+    assert!(h.app.win.lsp.shown.as_ref().is_some_and(|s| (s.rect.size() - rect.size()).length() < 1.0), "as it was: {rect:?} -> {:?}", h.app.win.lsp.shown.as_ref().map(|s| s.rect));
     // One side alone: that one follows, the other stays.
     let r0 = h.app.win.lsp.shown.as_ref().unwrap().rect;
     h.drag(egui::pos2(r0.right() - 2.0, r0.top() + 4.0), egui::pos2(r0.right() + 58.0, r0.top() + 4.0));

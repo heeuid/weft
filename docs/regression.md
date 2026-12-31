@@ -416,6 +416,7 @@ What the numbers don't show:
 | Show in the tree of a file far down a long folder: its folders opened, it selected and scrolled into view (it was selected out of sight); Search's Show in Files too | `regress::show_in_the_tree_scrolls_to_it`, `regress::the_search_tab_finds_text_in_files` |
 | The filter's name list, nearest first: at the limit a folder next to the root is kept however big a deep one is; a link to a folder is gone into, a link back up not gone round; local and agent alike | `host::tests::tree_lists_the_nearest_first_and_through_links` |
 | Transfer ops; any host to any host; no overwrite | `host::tests::transfer_ops_copy_a_folder_in_chunks`, `transfer::tests::*` |
+| The list of copies grows as more start (it kept the height it came with) | `transfer::tests::the_list_of_copies_grows` |
 | History search | `ui_panels::side::history::tests::history_search` |
 | The Files filter: fuzzy and regex (said when it can't be read), a click selects, a double click or Enter opens, the menu copies the path and shows the file in the tree | `regress::the_files_filter_finds_names` |
 | The Search tab (from the » menu of a narrow panel): matches by file, ignore case, a click opens at the line, the menus copy path:line and the line, and show the file in Files | `regress::the_search_tab_finds_text_in_files` |

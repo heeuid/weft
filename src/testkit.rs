@@ -90,6 +90,9 @@ impl Harness {
         let mut app = App::new_in(ctx.clone(), crate::host::DataDir::at(&dir));
         // As main does: the fonts the settings name (not only the default).
         app.apply_fonts();
+        // And its text sizes: else they came in the middle of a test, as
+        // another one changed the theme (one for the whole process).
+        crate::theme::apply(&ctx, crate::theme::active());
         let mut h = Harness { app, ctx, dir, size: vec2(1200.0, 800.0), texts: Vec::new(), icons: Vec::new(), shapes: Vec::new(), scale: 1.0, textures: Default::default(), copied: None, window: Vec::new(), window_log: Vec::new(), close_window: false, shown: None, held: Modifiers::NONE, now: 0.0, pointer: pos2(600.0, 400.0), native_scale: 1.0 };
         h.frames(3);
         h
