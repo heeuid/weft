@@ -133,14 +133,21 @@ impl App {
         pane.not_held = None;
         // (One whose shell is there still goes back to it: Enter.)
         let there = pane.hold.take().filter(|h| h.back).map(|h| h.name);
-        if there.is_some() || (self.holds(&pane.host) && !self.x11_not_held(&pane.host)) {
+        let refused = if there.is_some() || !self.holds(&pane.host) {
+            None
+        } else if self.x11_not_held(&pane.host) {
+            Some("X11 forwarding is on for this host".to_string())
+        } else {
+            self.agent_failed(&pane.host)
+        };
+        if there.is_some() || (self.holds(&pane.host) && refused.is_none()) {
             pane.start_over(pane.term.cols, pane.term.rows, self.model.settings.guess_blocks);
             pane.clear_with_esc = false;
             pane.lang = self.profile(&pane.host).shell_lang();
             self.start_held(pane, there);
         } else {
-            if self.holds(&pane.host) {
-                self.say_not_held(pane, "X11 forwarding is on for this host");
+            if let Some(why) = refused {
+                self.say_not_held(pane, &why);
             }
             self.start_plain(pane);
         }

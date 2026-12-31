@@ -76,6 +76,12 @@ impl Harness {
             for (k, v) in s {
                 b.insert(k.clone(), v.clone());
             }
+            // (Where a real tmux may be, its hosts' terminals end with weft
+            // unless a test says else: it is not to be used by all of them.)
+            if cfg!(unix) {
+                let names: Vec<Value> = b["profiles"].as_array().into_iter().flatten().map(|p| p["name"].clone()).collect();
+                b.entry("end_shells").or_insert(Value::Array(names));
+            }
         }
         std::fs::write(dir.join("settings.json"), base.to_string()).unwrap();
         let ctx = egui::Context::default();

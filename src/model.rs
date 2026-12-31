@@ -107,6 +107,12 @@ pub struct HeldData {
     pub retry: HashMap<String, crate::held::Retry>,
     /// The shells each host holds, as last asked, or why none can be.
     pub there: HashMap<String, Result<Vec<crate::held::HeldThere>, String>>,
+    /// weft closes once these are ended there.
+    pub quitting: Option<crate::held::Quitting>,
+    /// Hosts whose agent was waited for in vain: not again for each tab.
+    pub slow: HashSet<String>,
+    /// How long a new terminal waits for the agent (tests; else held.rs's).
+    pub patience: Option<std::time::Duration>,
 }
 
 /// Files dragged out of the window and back (crate::dragout).
@@ -173,8 +179,6 @@ pub struct ProcessData {
 
 /// Has a newer weft appeared since this one started (restart.rs)?
 pub struct UpdateData {
-    /// When this weft started, and whether a newer one has appeared since
-    /// (see restart.rs).
     pub started_at: std::time::SystemTime,
     pub ready: bool,
     pub checked: Instant,
@@ -186,7 +190,7 @@ pub struct UpdateData {
 /// The keys in force (see rebuild_keys).
 #[derive(Default)]
 pub struct KeyData {
-    /// Keys in force per command (see rebuild_keys).
+    /// Each command's.
     pub map: Vec<(crate::ui_panels::Cmd, Vec<crate::keys::Shortcut>)>,
     /// The keys a terminal's program gets (each command's, see rebuild_keys)
     /// instead of weft: who gets it, by key.
@@ -228,9 +232,11 @@ pub struct ShellData {
 /// The hosts' folders, as last listed.
 #[derive(Default)]
 pub struct FilesData {
+    /// What is in each (host, folder), and those being asked for.
     pub listed: HashMap<(String, String), DirListing>,
     pub listing: HashSet<(String, String)>,
-    /// File filter: name lists per (host, root), and the last result.
+    /// File filter: every name under each (host, root), and those being
+    /// asked for.
     pub names: HashMap<(String, String), FindIndex>,
     pub naming: HashSet<(String, String)>,
 }

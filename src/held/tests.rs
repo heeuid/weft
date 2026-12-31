@@ -28,7 +28,7 @@ def out(sid, name, s):
     with open(scr(name), "a", newline="") as f: f.write(s)
     say({"event": "term", "sid": sid, "out": b64(s)})
 with open(os.path.join(d, "starts"), "a") as f: f.write("x")
-if os.path.exists(os.path.join(d, "slow")): time.sleep(1.5)
+if os.path.exists(os.path.join(d, "slow")): time.sleep(float(open(os.path.join(d, "slow")).read() or 1.5))
 if os.path.exists(os.path.join(d, "down")):
     sys.stderr.write(open(os.path.join(d, "down")).read()); sys.exit(255)
 say({"id": 0, "ok": True, "event": "ready", "home": "/home/u", "user": "u", "host": "h", "os": "linux", "pid": 1})
@@ -64,7 +64,9 @@ for raw in inp:
             cmd, typed[sid] = typed[sid], ""
             out(sid, name, "\r\n\x1b]133;C\x07")
             if cmd == "taken":
-                say({"event": "term", "sid": sid, "end": "", "gone": False, "opened": True}); break
+                say({"event": "term", "sid": sid, "end": "detached (from session x)", "gone": False, "opened": True}); break
+            if cmd == "behind":
+                say({"event": "term", "sid": sid, "end": "too far behind", "gone": False, "opened": True}); break
             if cmd == "exit":
                 os.remove(scr(name)); say({"event": "term", "sid": sid, "end": "", "gone": True, "opened": True}); break
             if cmd == "die":
@@ -72,10 +74,14 @@ for raw in inp:
                 os._exit(3)
             out(sid, name, "ran " + cmd + "\r\n\x1b]133;D;0\x07" + PROMPT)
     elif op == "term_close":
+        if os.path.exists(os.path.join(d, "noclose")):
+            say({"id": r["id"], "ok": False, "error": "tmux did not end it"}); continue
+        if r["idle"] and os.path.exists(scr(r["name"]) + ".att"):
+            say({"id": r["id"], "ok": True, "attached": True}); continue
         if r["kill"] and os.path.exists(scr(r["name"])): os.remove(scr(r["name"]))
         say({"id": r["id"], "ok": True})
     elif op == "term_list":
-        say({"id": r["id"], "ok": True, "terms": [{"name": f[:-4], "since": 1700000000, "attached": False, "pid": 1, "command": "sleeper", "cwd": "/w"} for f in sorted(os.listdir(d)) if f.endswith(".scr")]})
+        say({"id": r["id"], "ok": True, "terms": [{"name": f[:-4], "since": 1700000000, "attached": os.path.exists(scr(f[:-4]) + ".att") and not os.path.exists(os.path.join(d, "stale")), "pid": 1, "command": "sleeper", "cwd": "/w"} for f in sorted(os.listdir(d)) if f.endswith(".scr")]})
     elif "id" in r:
         say({"id": r["id"], "ok": False, "error": "not here"})
 "#;
@@ -88,7 +94,7 @@ fn harness(name: &str, more: Value) -> (Harness, PathBuf) {
     std::fs::write(&script, HOST).unwrap();
     let pty = "print('PLAIN', flush=True)\nimport time\ntime.sleep(60)";
     let prof = json!({"name": "far", "kind": "custom", "pty": [py(), "-u", "-c", pty], "agent": [py(), "-u", script.display().to_string(), dir.display().to_string()]});
-    let mut set = json!({"profiles": [prof], "session": [{"t": "Pane", "host": "far", "cwd": null}], "keep_shells": ["far"]});
+    let mut set = json!({"profiles": [prof], "session": [{"t": "Pane", "host": "far", "cwd": null}], "end_shells": []});
     for (k, v) in more.as_object().unwrap() {
         set[k] = v.clone();
     }
@@ -113,7 +119,8 @@ fn run(h: &mut Harness, cmd: &str) {
 
 fn asked(dir: &Path, op: &str) -> Vec<Value> {
     let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
-    log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|v| v["op"] == op).collect()
+    // (Its last line may be half written yet.)
+    log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["op"] == op).collect()
 }
 
 fn at_prompt(h: &Harness) -> bool {
@@ -241,6 +248,7 @@ fn a_shell_another_weft_has_is_left_to_it() {
     let name = pane(&h).hold.as_ref().unwrap().name.clone();
     run(&mut h, "taken");
     assert!(h.wait_for(10.0, |h| text(h).contains("opened in another weft") && pane(h).exited));
+    assert!(h.app.held_light().unwrap().1.contains("open in another weft now"));
     h.restart();
     assert!(h.wait_for(20.0, at_prompt));
     assert_ne!(pane(&h).hold.as_ref().unwrap().name, name, "a shell of its own");
@@ -254,10 +262,116 @@ fn a_shell_another_weft_has_is_left_to_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// "Close weft and end its remote terminals": asked where something runs,
+/// ended there, then closed; the tabs open with new shells. Not while the
+/// host is away. Closed as usual they go on.
+#[test]
+fn weft_closes_and_ends_what_it_holds() {
+    let (mut h, dir) = harness("endquit", json!({}));
+    assert!(h.wait_for(20.0, at_prompt));
+    h.app.new_tab("far", None);
+    assert!(h.wait_for(20.0, at_prompt));
+    let shells = || std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "scr")).count();
+    assert_eq!(shells(), 2);
+    h.restart();
+    assert!(h.wait_for(20.0, at_prompt) && shells() == 2, "closed as usual: they go on");
+    assert!(h.wait_for(20.0, |h| h.app.held_open().len() == 2));
+    // The host away: said, nothing done.
+    std::fs::write(dir.join("down"), "no route").unwrap();
+    run(&mut h, "die");
+    assert!(h.wait_for(20.0, |h| matches!(h.app.model.conns["far"].status, ConnStatus::Failed(_))));
+    h.app.run_command_id("end_shells_and_quit");
+    assert!(h.app.model.held.quitting.is_none() && h.app.win.toasts.iter().any(|t| t.text.contains("far is not connected")));
+    std::fs::remove_file(dir.join("down")).unwrap();
+    h.app.reconnect("far");
+    assert!(h.wait_for(20.0, |h| h.app.model.panes.values().all(|p| p.hold.as_ref().is_some_and(|h| h.state == HeldState::Open))));
+    // One that is not ended: said, weft stays, and it is there to go on.
+    std::fs::write(dir.join("noclose"), "").unwrap();
+    h.window_log.clear();
+    h.app.run_command_id("end_shells_and_quit");
+    assert!(h.wait_for(20.0, |h| h.app.win.toasts.iter().any(|t| t.text.contains("weft stays open: 2 remote shells were not ended"))));
+    assert!(!h.window_log.iter().any(|c| matches!(c, egui::ViewportCommand::Close)) && !h.app.model.quit_confirmed);
+    assert!(h.wait_for(20.0, at_prompt), "{}", text(&h));
+    run(&mut h, "after");
+    assert!(h.wait_for(10.0, |h| text(h).contains("ran after") && at_prompt(h)), "{}", text(&h));
+    std::fs::remove_file(dir.join("noclose")).unwrap();
+    // Something runs: asked first; Cancel ends nothing.
+    let id = h.app.active_pane_id().unwrap();
+    let p = h.app.model.panes.get_mut(&id).unwrap();
+    p.term.feed(&mut p.parser, b"\x1b[?1049h");
+    h.app.run_command_id("end_shells_and_quit");
+    h.frames(3);
+    assert!(h.shows("End the remote terminals and close weft?") && h.shows("a full-screen program"));
+    h.click(h.at("Cancel (Esc)"));
+    h.frames(3);
+    assert!(h.app.model.held.quitting.is_none() && !h.app.model.quit_confirmed);
+    assert_eq!(shells(), 2, "not yet");
+    let closes = asked(&dir, "term_close").len();
+    h.app.run_command_id("end_shells_and_quit");
+    h.frames(3);
+    h.window_log.clear();
+    h.click(h.at("End and close anyway"));
+    assert!(h.wait_for(20.0, |h| h.window_log.iter().any(|c| matches!(c, egui::ViewportCommand::Close))));
+    assert_eq!((shells(), asked(&dir, "term_close").len()), (0, closes + 2));
+    h.restart();
+    assert!(h.wait_for(20.0, at_prompt), "{}", text(&h));
+    assert!(h.app.win.tabs.len() == 2 && !text(&h).contains("had ended"), "its tabs, new shells: {}", text(&h));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What is typed while a new terminal is waited for is not lost where it
+/// becomes an ordinary one: no tmux there, or an agent slow to come (said,
+/// waited for once).
+#[test]
+fn typed_while_a_terminal_is_waited_for() {
+    let pty = "import sys\nprint('PLAIN', flush=True)\nfor l in sys.stdin: print('GOT ' + l.strip(), flush=True)";
+    let (mut h, dir) = harness("typed", json!({"session": []}));
+    for p in h.app.model.settings.profiles.iter_mut().filter(|p| p.name == "far") {
+        if let crate::host::HostKind::Custom { pty: a, .. } = &mut p.kind {
+            *a = vec![py().to_string(), "-u".into(), "-c".into(), pty.into()];
+        }
+    }
+    std::fs::write(dir.join("none"), "").unwrap();
+    h.app.model.notices.read();
+    h.app.new_tab("far", None);
+    run(&mut h, "early");
+    assert!(h.wait_for(20.0, |h| text(h).contains("GOT early")), "{}", text(&h));
+    assert!(h.app.model.notices.unread().is_none(), "nothing new to go and see");
+    std::fs::write(dir.join("slow"), "60").unwrap();
+    h.app.model.held.patience = Some(std::time::Duration::from_secs(3));
+    h.app.reconnect("far");
+    h.app.new_tab("far", None);
+    run(&mut h, "slow one");
+    assert!(h.wait_for(2.9, |h| text(h).contains("connecting to far")), "{}", text(&h));
+    assert!(h.wait_for(20.0, |h| text(h).contains("GOT slow one")), "{}", text(&h));
+    let at = std::time::Instant::now();
+    h.app.new_tab("far", None);
+    assert!(h.wait_for(20.0, |h| text(h).contains("PLAIN")) && at.elapsed().as_secs_f32() < 2.5, "not waited for again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Its link to tmux broken (output faster than the line is): the same
+/// shell again, not taken for another weft's.
+#[test]
+fn a_broken_link_to_a_held_shell_is_made_again() {
+    let (mut h, dir) = harness("behind", json!({}));
+    assert!(h.wait_for(20.0, at_prompt));
+    let name = pane(&h).hold.as_ref().unwrap().name.clone();
+    // At once after it opened: not over and over.
+    run(&mut h, "behind");
+    assert!(h.wait_for(10.0, |h| pane(h).exited && text(h).contains("Enter goes back to it")), "{}", text(&h));
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.wait_for(20.0, |h| pane(h).hold.as_ref().is_some_and(|h| h.state == HeldState::Open && h.name == name && !h.moved)));
+    assert!(h.wait_for(6.0, |h| pane(h).hold.as_ref().unwrap().since.elapsed().as_secs() >= 5));
+    run(&mut h, "behind");
+    assert!(h.wait_for(20.0, |h| asked(&dir, "term_open").len() == 3 && !pane(h).exited && pane(h).hold.as_ref().is_some_and(|h| h.state == HeldState::Open && h.name == name && !h.moved)), "{}", text(&h));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The shell chosen for the host ends as it starts: its login shell.
 #[test]
 fn a_chosen_shell_that_does_not_start_when_held() {
-    let (mut h, dir) = harness("quits", json!({"keep_shells": [], "remote_shells": {"far": "broken"}}));
+    let (mut h, dir) = harness("quits", json!({"end_shells": ["far", "x"], "remote_shells": {"far": "broken"}}));
     std::fs::write(dir.join("quits"), "").unwrap();
     h.app.set_holds("far", true);
     h.app.new_tab("far", None);
@@ -271,13 +385,13 @@ fn a_chosen_shell_that_does_not_start_when_held() {
 /// whose agent cannot get in: the same, there to log in.
 #[test]
 fn a_host_without_tmux_gets_an_ordinary_terminal() {
-    let (mut h, dir) = harness("none", json!({"keep_shells": []}));
+    let (mut h, dir) = harness("none", json!({"end_shells": ["far", "x"]}));
     assert!(h.wait_for(20.0, |h| text(h).contains("PLAIN")), "off: as it was");
     assert!(asked(&dir, "term_open").is_empty());
     let x11: crate::host::Profile = serde_json::from_value(json!({"name": "x", "kind": "ssh", "target": "x", "x11": true})).unwrap();
     h.app.model.settings.profiles.push(x11);
     assert!(h.app.x11_not_held("x") && !h.app.x11_not_held("far"));
-    let said = |h: &Harness, what: &str| h.app.win.toasts.iter().filter(|t| t.text.contains("this terminal ends when weft closes") && t.text.contains(what)).count();
+    let said = |h: &Harness, what: &str| h.app.model.notices.found("", false).filter(|n| n.text.contains("its terminals end when weft closes") && n.text.contains(what)).count();
     assert_eq!(said(&h, ""), 0, "off: nothing said");
     h.frames(2);
     assert_eq!(h.app.held_light().unwrap().0, HeldLight::Off);
@@ -294,7 +408,7 @@ fn a_host_without_tmux_gets_an_ordinary_terminal() {
         assert!(h.wait_for(20.0, |h| text(h).contains("PLAIN")), "{}", text(&h));
         assert!(pane(&h).hold.is_none());
         let (light, why) = h.app.held_light().unwrap();
-        assert!(light == HeldLight::Refused && why.contains("tmux is not installed"), "{why}");
+        assert!(light == HeldLight::Off && why.contains("tmux is not installed"), "{why}");
         assert_eq!((asked(&dir, "term_open").len(), said(&h, "tmux is not installed")), (n, 1));
     }
     std::fs::write(dir.join("down"), "u@far: Permission denied (password).").unwrap();
@@ -302,6 +416,12 @@ fn a_host_without_tmux_gets_an_ordinary_terminal() {
     h.app.new_tab("far", None);
     assert!(h.wait_for(20.0, |h| text(h).contains("PLAIN")), "{}", text(&h));
     assert_eq!(said(&h, "not let in there yet"), 1, "another reason: said too");
+    // The next one: at once, the host not knocked at again.
+    let tries = || std::fs::read_to_string(dir.join("starts")).unwrap().len();
+    let was = tries();
+    h.app.new_tab("far", None);
+    assert!(h.wait_for(20.0, |h| text(h).contains("PLAIN")), "{}", text(&h));
+    assert_eq!(tries(), was);
     // This PC's terminals: nothing to say.
     h.app.new_tab("local", None);
     h.frames(2);
@@ -335,6 +455,33 @@ fn shells_left_on_a_host_are_listed() {
     h.click(at);
     assert!(h.wait_for(10.0, |_| !dir.join("w-more.scr").exists()));
     assert!(dir.join("w-left.scr").exists());
+    // Those no weft shows, all at once: at a second press.
+    for n in ["w-a.scr", "w-b.scr"] {
+        std::fs::write(dir.join(n), "$ ").unwrap();
+    }
+    h.app.list_held("far");
+    assert!(h.wait_for(10.0, |h| h.has("End all 2 not open")));
+    h.frames(5);
+    h.click(h.at_exact("End all 2 not open"));
+    h.frames(3);
+    assert!(dir.join("w-a.scr").exists(), "not yet");
+    h.click(h.at_exact("End 2 shells: press again"));
+    assert!(h.wait_for(10.0, |_| !dir.join("w-a.scr").exists() && !dir.join("w-b.scr").exists()));
+    assert!(dir.join("w-left.scr").exists(), "open here: left");
+    // One another weft took up since the list was read: left to it.
+    std::fs::write(dir.join("stale"), "").unwrap();
+    for n in ["w-c.scr", "w-d.scr", "w-d.scr.att"] {
+        std::fs::write(dir.join(n), "$ ").unwrap();
+    }
+    h.app.list_held("far");
+    assert!(h.wait_for(10.0, |h| h.has("End all 2 not open")));
+    h.frames(5);
+    h.click(h.at_exact("End all 2 not open"));
+    h.frames(3);
+    h.click(h.at_exact("End 2 shells: press again"));
+    assert!(h.wait_for(10.0, |_| !dir.join("w-c.scr").exists()));
+    h.frames(10);
+    assert!(dir.join("w-d.scr").exists(), "in use");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -346,6 +493,7 @@ fn shells_left_on_a_host_are_listed() {
 fn a_terminal_held_by_a_real_tmux() {
     let there = std::process::Command::new("tmux").arg("-V").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     if there.is_empty() {
+        assert!(std::env::var_os("CI").is_none(), "CI has a tmux (ci.yml)");
         eprintln!("no tmux here: not tried");
         return;
     }
@@ -362,8 +510,10 @@ fn a_terminal_held_by_a_real_tmux() {
     }
     let _ended = Ended(dir.clone());
     let env = format!("TMUX_TMPDIR={}", dir.display());
-    let host = json!({"name": "far", "kind": "custom", "pty": ["env", env, "sh", "-c"], "agent": ["env", env, "sh", "-c"]});
-    let mut h = Harness::new(json!({"profiles": [host], "session": [{"t": "Pane", "host": "far", "cwd": null}], "keep_shells": ["far"], "remote_shells": {"far": "bash"}}));
+    std::fs::write(dir.join("key1"), "KEY1").unwrap();
+    let keys = format!("SSH_AUTH_SOCK={}/key1", dir.display());
+    let host = json!({"name": "far", "kind": "custom", "pty": ["env", env, "sh", "-c"], "agent": ["env", env, keys, "sh", "-c"]});
+    let mut h = Harness::new(json!({"profiles": [host], "session": [{"t": "Pane", "host": "far", "cwd": null}], "end_shells": [], "remote_shells": {"far": "bash"}}));
     let ready = |h: &Harness| pane(h).hold.as_ref().is_some_and(|h| h.state == HeldState::Open) && pane(h).term.at_prompt();
     assert!(h.wait_for(30.0, ready), "{there}: {}", text(&h));
     let said = there.trim().trim_start_matches("tmux ").to_string();
@@ -395,6 +545,42 @@ fn a_terminal_held_by_a_real_tmux() {
     assert_eq!(pane(&h).term.blocks.iter().filter(|b| b.exit == Some(0)).count(), 3);
     run(&mut h, "echo still$x");
     assert!(h.wait_for(10.0, |h| text(h).contains("still41") && ready(h)), "the same shell: {}", text(&h));
+    // Its tmux meddled with by hand: the session renamed, the window split.
+    let tm = |args: &[&str]| assert!(std::process::Command::new("tmux").args(["-L", "weft"]).args(args).env("TMUX_TMPDIR", &dir).status().unwrap().success(), "{args:?}");
+    let name = pane(&h).hold.as_ref().unwrap().name.clone();
+    tm(&["rename-session", "-t", &name, "theirs"]);
+    run(&mut h, "echo renamed$x");
+    assert!(h.wait_for(10.0, |h| text(h).contains("renamed41") && ready(h)), "typed in it still: {}", text(&h));
+    tm(&["split-window", "-t", "theirs", "echo THEIRS; sleep 1000"]);
+    run(&mut h, "echo split$x");
+    assert!(h.wait_for(10.0, |h| text(h).contains("split41") && ready(h)), "{}", text(&h));
+    h.restart();
+    assert!(h.wait_for(30.0, ready), "found again: {}", text(&h));
+    run(&mut h, "echo found$x");
+    assert!(h.wait_for(10.0, |h| text(h).contains("found41") && ready(h)), "the same shell: {}", text(&h));
+    assert!(!text(&h).contains("THEIRS"), "not the other's: {}", text(&h));
+    // The ssh agent of the connection there is now, by a name that stays.
+    run(&mut h, "echo key[$SSH_AUTH_SOCK][$(cat $SSH_AUTH_SOCK)]");
+    assert!(h.wait_for(10.0, |h| text(h).contains("weft-ssh-auth][KEY1]") && ready(h)), "{}", text(&h));
+    let link = std::fs::read_dir(&dir).unwrap().flatten().map(|d| d.path().join("weft-ssh-auth")).find(|p| p.is_symlink()).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(dir.join("gone"), &link).unwrap();
+    h.restart();
+    assert!(h.wait_for(30.0, ready), "{}", text(&h));
+    run(&mut h, "echo again[$(cat $SSH_AUTH_SOCK)]");
+    assert!(h.wait_for(10.0, |h| text(h).contains("again[KEY1]") && ready(h)), "{}", text(&h));
+    // Its shell ends, the other's goes on: ended all the same.
+    let first = h.app.active_pane_id().unwrap();
+    run(&mut h, "exit");
+    assert!(h.wait_for(10.0, |h| h.app.model.panes.get(&first).is_none_or(|p| p.exited)), "{}", text(&h));
+    tm(&["kill-server"]);
+    h.app.new_tab("far", None);
+    if h.app.model.panes.contains_key(&first) {
+        h.app.close_pane(first);
+    }
+    assert!(h.wait_for(30.0, ready), "{}", text(&h));
+    run(&mut h, "echo still41");
+    assert!(h.wait_for(10.0, |h| text(h).contains("still41") && ready(h)), "{}", text(&h));
     // A full screen program, and the shell's screen under it.
     run(&mut h, "printf '\\033[?1049h\\033[2J\\033[HFULL'; sleep 1000; printf '\\033[?1049l'");
     assert!(h.wait_for(10.0, |h| pane(h).term.alt_active));

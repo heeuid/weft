@@ -96,6 +96,7 @@ pub(crate) enum Cmd {
     /// X11 forwarding on/off for the active tab's ssh host (new tabs).
     X11,
     KeepShells,
+    EndShellsAndQuit,
     /// Move the active pane's border: (panes side by side, toward the
     /// right or down).
     Resize(bool, bool),
@@ -123,6 +124,7 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::Serial, "serial", "Serial console… (UART: a COM port here or a /dev/tty port on the session's host)", &[]),
     (Cmd::SerialLog, "serial_log", "Serial console log: what each serial console sent and was sent, with times (text or raw, input / output, search)", &[]),
     (Cmd::KeepShells, "keep_shells", "Terminals on this host go on when weft or the connection ends: on/off (tmux there; new tabs)", &[]),
+    (Cmd::EndShellsAndQuit, "end_shells_and_quit", "Close weft and end its remote terminals (closed as usual, they go on there)", &[]),
     (Cmd::X11, "x11", "X11 forwarding on/off for this host (GUI programs there show here; new tabs)", &[]),
     (Cmd::SplitRight, "split_right", "Split right", &["Ctrl+Shift+D"]),
     (Cmd::SplitDown, "split_down", "Split down", &["Ctrl+Shift+E"]),
@@ -316,6 +318,7 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
         | Cmd::SerialLog
         | Cmd::X11
         | Cmd::KeepShells
+        | Cmd::EndShellsAndQuit
         | Cmd::SplitRight
         | Cmd::SplitDown
         | Cmd::ClosePane
@@ -408,6 +411,7 @@ pub(in crate::ui_panels) fn seen_in_terminal(c: Cmd) -> bool {
         | Cmd::SerialLog
         | Cmd::X11
         | Cmd::KeepShells
+        | Cmd::EndShellsAndQuit
         | Cmd::MinimizeWindows
         | Cmd::RestoreWindows
         | Cmd::Copy
@@ -603,6 +607,7 @@ impl App {
                 self.open_serial_log(host.as_deref())
             }
             Cmd::KeepShells => self.toggle_keep_shells(),
+            Cmd::EndShellsAndQuit => self.end_held_and_quit(),
             Cmd::X11 => self.toggle_x11(),
             Cmd::PanelSplit(region, right) => {
                 let focus = if region == Region::Side { self.win.side_focus } else { self.win.editor_focus };

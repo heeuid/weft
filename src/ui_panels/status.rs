@@ -112,13 +112,14 @@ impl App {
                     }
                     cut(ui, host.clone(), theme::text());
                     // Lit: the terminal in front is in tmux; struck out: not.
-                    if let Some((light, tip)) = self.held_light() {
+                    // (Not over what is at the right, in a narrow window.)
+                    let room = ui.available_width() >= text_width(ui.painter(), "tmux", egui::FontId::proportional(11.5));
+                    if let Some((light, tip)) = self.held_light().filter(|_| room) {
                         use crate::held::HeldLight;
                         let text = match light {
                             HeldLight::On => small("tmux".into(), theme::success()),
                             HeldLight::Waiting => small("tmux".into(), theme::warn()),
                             HeldLight::Off => small("tmux".into(), theme::text_faint()).strikethrough(),
-                            HeldLight::Refused => small("tmux".into(), theme::warn()).strikethrough(),
                         };
                         if ui.add(egui::Button::new(text).frame(false)).on_hover_text(tip).clicked() {
                             self.run_cmd(Cmd::Shells);

@@ -103,7 +103,7 @@ pub enum Op {
         rows: Option<u16>,
     },
     /// Let go of it; `kill`: its shell ended too.
-    TermClose { sid: u64, name: String, kill: bool },
+    TermClose { sid: u64, name: String, kill: bool, idle: bool },
     /// The terminals held there, by any weft.
     TermList {},
     /// Lines of files: path -> line numbers (1-based).

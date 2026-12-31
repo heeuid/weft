@@ -1844,7 +1844,7 @@ class _TermTurn:
         self.lock.acquire()
         try:
             import fcntl
-            d = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", "tmux-%d" % os.getuid())
+            d = _term_dir()
             try:
                 os.mkdir(d, 0o700)
             except OSError:
@@ -1891,13 +1891,64 @@ def _tmux(sock):
     return [prog, "-u", "-L", sock or "weft", "-f", "/dev/null"], None
 
 
+def _term_dir():
+    """tmux's own folder of sockets."""
+    return os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", "tmux-%d" % os.getuid())
+
+
+def _term_keys():
+    """The ssh agent forwarded to this connection, by a name that stays: a
+    shell held outlives the connection it began on. (A link beside tmux's
+    socket, to the one there is now; it goes with a restart, as tmux.)"""
+    now = os.environ.get("SSH_AUTH_SOCK")
+    if not now:
+        return None
+    link = os.path.join(_term_dir(), "weft-ssh-auth")
+    try:
+        if now != link and os.path.exists(now) and not (os.path.islink(link) and os.readlink(link) == now):
+            new = "%s.%d" % (link, os.getpid())
+            os.symlink(now, new)
+            os.rename(new, link)
+        return link if os.path.exists(link) else now
+    except OSError:
+        return now
+
+
 def _term_env():
-    """A shell held outlives this agent: nothing of an outer tmux in it."""
-    return {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+    """A shell held outlives this agent: nothing of an outer tmux in it,
+    and the ssh agent as `_term_keys` names it."""
+    env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+    keys = _term_keys()
+    if keys:
+        env["SSH_AUTH_SOCK"] = keys
+    return env
 
 
 def _term_run(base, *args):
     return subprocess.run(base + list(args), env=_term_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+
+
+def _term_find(base, name):
+    """The tmux pane (its number, for as long as it lives) of the terminal
+    `name`, by the mark weft put on it: its session may have been renamed,
+    its window split, by hand."""
+    for last in (False, True):
+        p = _term_run(base, "list-panes", "-a", "-F", "#{pane_id} #{@weft}")
+        # (Asked just as tmux ends, with its last shell: once more.)
+        if last or not (b"server exited" in p.stderr or b"lost server" in p.stderr):
+            break
+        time.sleep(0.2)
+    if p.returncode:
+        # No tmux there: none. Anything else is not known: not "ended".
+        said = p.stderr.decode("utf-8", "replace").strip()
+        if "no server running" in said or "no sessions" in said or ("error connecting" in said and "No such file" in said):
+            return None
+        raise ValueError("tmux: %s" % (said or p.returncode))
+    for line in p.stdout.decode("utf-8", "replace").splitlines():
+        pane, _, mark = line.partition(" ")
+        if mark == name:
+            return pane
+    return None
 
 
 def _term_unescape(data):
@@ -1947,7 +1998,7 @@ def _term_opened(lines, nonce, new):
     res = {"new": new, "meta": dict((k, int(v)) for k, v in zip(_TERM_META, meta) if v.isdigit())}
     # (The one that runs there: after an upgrade not the one installed.)
     if len(meta) > len(_TERM_META):
-        res["version"] = meta[len(_TERM_META)]
+        res["version"], res["pane"] = meta[len(_TERM_META)], meta[-1]
     if not new:
         if "pane_pid" in res["meta"]:
             res["idle"] = _term_idle(res["meta"]["pane_pid"])
@@ -1957,7 +2008,7 @@ def _term_opened(lines, nonce, new):
     return res
 
 
-def _term_pump(sid, base, name, proc, nonce, new, settled):
+def _term_pump(sid, base, name, proc, q, target, nonce, new, settled):
     buf, block, first, at = bytearray(), None, [], 0
     why = ""
     while True:
@@ -1986,16 +2037,29 @@ def _term_pump(sid, base, name, proc, nonce, new, settled):
                         why = b" ".join(first[at:]).decode("utf-8", "replace") or "tmux refused"
                         proc.kill()
                     block = None
-                elif first is not None:
+                elif first is None:
+                    if line.startswith(b"can't find pane"):
+                        # Its shell ended, in a window someone split: the
+                        # session goes on with the other's.
+                        proc.kill()
+                else:
                     first.append(line)
                     if line == nonce + b"done":
-                        send({"event": "term", "sid": sid, "open": _term_opened(first, nonce, new)})
+                        opened = _term_opened(first, nonce, new)
+                        target[0] = opened.get("pane") or target[0]
+                        send({"event": "term", "sid": sid, "open": opened})
                         first = None
                         settled.set()
             elif line.startswith(b"%begin "):
                 block, at = line[7:], len(first or [])
             elif line.startswith(b"%output "):
-                out += _term_unescape(line.split(b" ", 2)[2])
+                # (Not that of a pane someone split off beside it.)
+                _, pane, data = line.split(b" ", 2)
+                if first is not None or pane == target[0].encode("ascii"):
+                    out += _term_unescape(data)
+            elif line.startswith((b"%layout-change", b"%window-close", b"%unlinked-window-close")):
+                if first is None:
+                    q.put(("has-session -t %s\n" % target[0]).encode("ascii"))
             elif line.startswith(b"%exit"):
                 why = why or line[6:].decode("utf-8", "replace")
             elif first is not None and line and not line.startswith(b"%"):
@@ -2009,8 +2073,8 @@ def _term_pump(sid, base, name, proc, nonce, new, settled):
     try:
         if new and first is not None:
             _term_run(base, "kill-session", "-t", "=" + name)
-        gone = _term_run(base, "has-session", "-t", "=" + name).returncode != 0
-    except (OSError, subprocess.TimeoutExpired):
+        gone = _term_find(base, name) is None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         gone = False
     # Not opened at all (its shell gone meanwhile, tmux refused): said so.
     send({"event": "term", "sid": sid, "end": why, "gone": gone, "opened": first is None})
@@ -2033,12 +2097,13 @@ def _term_open(req, base):
     import queue
     sid, name = req["sid"], req["name"]
     cols, rows = str(int(req["cols"])), str(int(req["rows"]))
-    new = _term_run(base, "has-session", "-t", "=" + name).returncode != 0
+    there = _term_find(base, name)
+    new = there is None
     if new and req.get("only"):
         return {"gone": True}
     nonce = b"@" + binascii.hexlify(os.urandom(12)) + b"@"
-    n, pane = nonce.decode("ascii"), "=%s:" % name
-    meta = n + "meta " + "|".join("#{%s}" % k for k in _TERM_META + ("version",))
+    n, pane = nonce.decode("ascii"), there or "=%s:" % name
+    meta = n + "meta " + "|".join("#{%s}" % k for k in _TERM_META + ("version", "pane_id"))
     if new:
         # One command line: the shell's first bytes come to this client.
         chain = []
@@ -2052,7 +2117,7 @@ def _term_open(req, base):
         # Set before there is a session, that option ends tmux 3.4.)
         # (tmux's own name for itself out of the shell: there a `tmux` typed
         # is the user's, not this one.)
-        chain += ["sh", "-c", "unset TMUX TMUX_PANE TERM_PROGRAM TERM_PROGRAM_VERSION; " + req["cmd"], ";", "resize-window", "-t", pane, "-x", cols, "-y", rows, ";", "display-message", "-p", "-t", pane, meta, ";", "display-message", "-p", n + "done"]
+        chain += ["sh", "-c", "unset TMUX TMUX_PANE TERM_PROGRAM TERM_PROGRAM_VERSION; " + req["cmd"], ";", "set-option", "-p", "-t", pane, "@weft", name, ";", "resize-window", "-t", pane, "-x", cols, "-y", rows, ";", "display-message", "-p", "-t", pane, meta, ";", "display-message", "-p", n + "done"]
     else:
         # Sized, attached and read in one go: what comes after is new.
         def grab(what, *args):
@@ -2062,21 +2127,21 @@ def _term_open(req, base):
         # screen, and its cursor, as big as it was until that ends. weft
         # shows it at that size, and then sizes both.)
         chain = [] if info == b"1" else ["resize-window", "-t", pane, "-x", cols, "-y", rows, ";"]
-        chain += ["attach-session", "-d", "-t", "=" + name,
+        chain += ["attach-session", "-d", "-t", pane,
                  ";", "display-message", "-p", "-t", pane, meta, ";", "display-message", "-p", "-t", pane, n + "cwd #{pane_current_path}"] + grab("history", "-S", "-", "-E", "-1")
         if info == b"1":
             chain += grab("main", "-a", "-q")
         chain += grab("screen") + [";", "display-message", "-p", n + "done"]
     proc = subprocess.Popen(_args(base[:1] + ["-C"] + base[1:] + chain), env=_term_env(), cwd=os.path.expanduser("~"), stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-    q = queue.Queue()
+    q, target = queue.Queue(), [pane]
     with _terms_lock:
         old = _terms.pop(sid, None)
-        _terms[sid] = (proc, q, base, name)
+        _terms[sid] = (proc, q, base, target)
     if old:
         old[1].put(None)
     settled = threading.Event()
-    for fn, args in ((_lsp_writer, (proc, q)), (_term_pump, (sid, base, name, proc, nonce, new, settled))):
+    for fn, args in ((_lsp_writer, (proc, q)), (_term_pump, (sid, base, name, proc, q, target, nonce, new, settled))):
         threading.Thread(target=fn, args=args, daemon=True).start()
     if not settled.wait(20):
         proc.kill()
@@ -2091,10 +2156,13 @@ def term_send(req):
         t = _terms.get(req.get("sid"))
     if not t:
         return
-    pane = "=%s:" % t[3]
+    pane = t[3][0]
     if "cols" in req:
         t[1].put(("resize-window -t %s -x %d -y %d\n" % (pane, int(req["cols"]), int(req["rows"]))).encode("ascii"))
     data = base64.b64decode(req.get("data") or "")
+    if b"\r" in data:
+        # (Another weft's connection had the link, and is gone.)
+        _term_keys()
     for i in range(0, len(data), 1024):
         keys = " ".join("%02x" % b for b in bytearray(data[i:i + 1024]))
         t[1].put(("send-keys -t %s -H %s\n" % (pane, keys)).encode("ascii"))
@@ -2102,7 +2170,8 @@ def term_send(req):
 
 def op_term_close(req):
     """The terminal let go; `kill`: its shell ended too (by its name: one
-    left behind has no sid)."""
+    left behind has no sid); `idle`: not one some weft shows. Said when it
+    could not be."""
     with _terms_lock:
         t = _terms.pop(req.get("sid"), None)
     if t:
@@ -2112,7 +2181,16 @@ def op_term_close(req):
         if base:
             _term_name(req["name"])
             with _TermTurn():
-                _term_run(base, "kill-session", "-t", "=" + req["name"])
+                pane = _term_find(base, req["name"])
+                if pane and req.get("idle") and _term_run(base, "display-message", "-p", "-t", pane, "#{session_attached}").stdout.strip() not in (b"", b"0"):
+                    return {"attached": True}
+                if pane:
+                    # (Its pane: one split off beside it is not weft's.)
+                    _term_run(base, "kill-pane", "-t", pane)
+                    if _term_find(base, req["name"]):
+                        raise ValueError("tmux did not end it")
+        elif req.get("sid") is not None:
+            raise ValueError(why)
     return {}
 
 
@@ -2121,11 +2199,11 @@ def op_term_list(req):
     base, why = _tmux(req.get("sock"))
     if not base:
         return {"none": why}
-    p = _term_run(base, "list-sessions", "-F", "#{session_name}|#{session_created}|#{session_attached}|#{pane_pid}|#{pane_current_command}|#{pane_current_path}")
+    p = _term_run(base, "list-panes", "-a", "-F", "#{@weft}|#{session_created}|#{session_attached}|#{pane_pid}|#{pane_current_command}|#{pane_current_path}")
     out = []
     for line in p.stdout.decode("utf-8", "replace").splitlines():
         v = line.split("|", 5)
-        if len(v) == 6 and all(c.isalnum() or c in "-_" for c in v[0]):
+        if len(v) == 6 and v[0] and all(c.isalnum() or c in "-_" for c in v[0]):
             out.append({"name": v[0], "since": int(v[1] or 0), "attached": v[2] != "0", "pid": int(v[3] or 0), "command": v[4], "cwd": v[5]})
     return {"terms": out}
 

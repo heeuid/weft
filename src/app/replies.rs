@@ -38,6 +38,8 @@ pub enum Pending {
     /// The shells a host holds; one of them ended (the list again).
     TermList,
     HeldEnded,
+    /// One of those ended before weft closes.
+    HeldQuit { pane: usize },
     /// Asked for, whatever came of it (the log has it).
     Told,
     /// A path typed in the Files filter (crate::app::GoTo).
@@ -173,6 +175,7 @@ impl App {
             Pending::TermOpen { pane, sid } => self.on_held_open(pane, sid, ok, &r, err),
             Pending::Told => {}
             Pending::HeldEnded => self.list_held(host),
+            Pending::HeldQuit { pane } => self.on_held_quit(pane, ok, err),
             Pending::TermList => self.on_held_list(host, ok, &r, err),
             Pending::WidgetFiles { pane, id } => self.on_widget_files(host, pane, id, ok, &r, err),
             Pending::DiffDoc { id, asking } => self.on_diff(id, asking, ok, &r, err),

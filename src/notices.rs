@@ -30,12 +30,26 @@ impl Notices {
             None => self.list.push_back(Notice { text: text.to_string(), kind, at, times: 1 }),
         }
         if self.list.len() > Self::MOST {
-            self.list.pop_front();
+            // (An error is not pushed out by what a program keeps saying.)
+            let i = self.list.iter().position(|n| n.kind != ToastKind::Error).unwrap_or(0);
+            self.list.remove(i);
         }
         // ("Saved" and the like: nothing to go back for.)
         if kind == ToastKind::Error || (kind == ToastKind::Info && self.unread.is_none()) {
             self.unread = Some(kind);
         }
+    }
+
+    /// Kept, not marked as something new: what is so each time.
+    pub fn note(&mut self, text: &str, at: f64) {
+        let unread = self.unread;
+        self.add(text, ToastKind::Info, at);
+        self.unread = unread;
+    }
+
+    /// What was said beginning so is not so any more.
+    pub fn forget(&mut self, begins: &str) {
+        self.list.retain(|n| !n.text.starts_with(begins));
     }
 
     pub fn unread(&self) -> Option<ToastKind> {
@@ -103,6 +117,12 @@ mod tests {
             n.add(&i.to_string(), ToastKind::Info, 5.0);
         }
         assert_eq!(n.found("", false).count(), Notices::MOST);
+        assert_eq!(n.found("", true).count(), 1, "the error still there");
+        n.read();
+        n.note("so each time", 6.0);
+        assert!(n.unread().is_none() && n.found("so each", false).count() == 1);
+        n.forget("so each");
+        assert_eq!(n.found("so each", false).count(), 0);
         n.clear();
         assert!(n.is_empty() && n.unread().is_none());
     }

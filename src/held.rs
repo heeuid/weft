@@ -53,6 +53,23 @@ pub struct Hold {
     version: Option<String>,
     /// What was last said of its host not being there.
     said: Said,
+    /// When it was asked for; once open, when it was opened.
+    since: Instant,
+    /// It is written in it that its host is waited for.
+    told: bool,
+}
+
+/// How long a new terminal waits for its host's agent before it is an
+/// ordinary one.
+const PATIENCE: Duration = Duration::from_secs(15);
+
+/// Shells being ended as weft closes (their panes); `failed`: why, too.
+pub struct Quitting {
+    since: Instant,
+    asked: Vec<usize>,
+    done: Vec<usize>,
+    failed: Vec<(usize, String)>,
+    lost: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,8 +107,6 @@ pub enum HeldLight {
     On,
     Waiting,
     Off,
-    /// It was asked for, and is not.
-    Refused,
 }
 
 /// Tries at a host whose connection was lost: one count for all of its
@@ -105,6 +120,23 @@ pub struct Retry {
 /// and over, some lock out who does.
 fn turned_away(why: &str) -> bool {
     ["Permission denied", "Too many authentication failures", "Host key verification failed", "REMOTE HOST IDENTIFICATION"].iter().any(|w| why.contains(w))
+}
+
+/// How Notifications say it of a host.
+pub fn not_held_said(host: &str) -> String {
+    format!("{host}: its terminals end when weft closes or the connection is lost: ")
+}
+
+const NOT_YET: &str = "weft's agent is not there yet; those opened once it is go on";
+
+/// Why a terminal is not held where weft's agent does not run.
+fn no_agent(why: &str) -> String {
+    let why = first_line(why);
+    if turned_away(why) {
+        format!("weft's agent is not let in there yet ({why}); those opened once it is go on")
+    } else {
+        format!("weft's agent is not running there ({why})")
+    }
 }
 
 /// Where what weft knows of one is written down while it is held.
@@ -196,7 +228,7 @@ impl App {
 
     /// Whether terminals on `host` are asked to be held there.
     pub fn holds(&self, host: &str) -> bool {
-        self.model.settings.keep_shells.iter().any(|h| h == host) && self.can_hold(host)
+        !self.model.settings.end_shells.iter().any(|h| h == host) && self.can_hold(host)
     }
 
     /// Whether they cannot be for its X11 forwarding: that is the ssh's of
@@ -214,12 +246,22 @@ impl App {
 
     /// Terminals opened on `host` from now on are held there, or not.
     pub fn set_holds(&mut self, host: &str, on: bool) {
-        let keep = &mut self.model.settings.keep_shells;
-        keep.retain(|h| h != host);
-        if on {
-            keep.push(host.to_string());
+        let end = &mut self.model.settings.end_shells;
+        end.retain(|h| h != host);
+        if !on {
+            end.push(host.to_string());
         }
         self.model.held.not_said.retain(|(h, _)| h != host);
+    }
+
+    /// Its agent was tried and is not there: why no terminal is held (a new
+    /// one does not wait for another try, nor knock there again).
+    pub fn agent_failed(&self, host: &str) -> Option<String> {
+        match self.model.conns.get(host).map(|c| &c.status) {
+            Some(ConnStatus::Failed(why)) => Some(no_agent(why)),
+            Some(ConnStatus::Ready) => None,
+            _ => self.model.held.slow.contains(host).then(|| NOT_YET.to_string()),
+        }
     }
 
     /// Start `pane` as one held on its host: `name`, there already, or new.
@@ -234,7 +276,7 @@ impl App {
         // (What tells a refused ssh command or shell from others: none here.)
         pane.boot_ran = true;
         pane.started_shell = None;
-        pane.hold = Some(Hold { name, sid: 0, state: HeldState::Waiting, back, ends, kept: None, written: None, moved: false, size: None, version: None, said: Said::Nothing });
+        pane.hold = Some(Hold { name, sid: 0, state: HeldState::Waiting, back, ends, kept: None, written: None, moved: false, size: None, version: None, said: Said::Nothing, since: Instant::now(), told: false });
         if matches!(self.model.conns.get(&pane.host).map(|c| &c.status), Some(ConnStatus::Failed(_))) {
             self.reconnect(&pane.host.clone());
         }
@@ -243,6 +285,7 @@ impl App {
     /// Each frame, before and after the panes are drawn: what they were
     /// typed goes to their hosts, those waiting are opened.
     pub fn held_tick(&mut self) {
+        self.quit_once_ended();
         let ids: Vec<usize> = self.model.panes.iter().filter(|(_, p)| p.hold.is_some()).map(|(id, _)| *id).collect();
         for id in ids {
             self.held_pane_tick(id);
@@ -281,8 +324,34 @@ impl App {
             (HeldState::Waiting, Some(ConnStatus::Failed(why))) => {
                 // Its login may need the user (a password, a code): an
                 // ordinary terminal, as it was, where they are typed.
-                let why = first_line(&why);
-                self.held_not(id, &if turned_away(why) { format!("weft's agent is not let in there yet ({why}); those opened once it is go on") } else { format!("weft's agent is not running there ({why})") });
+                self.held_not(id, &no_agent(&why));
+            }
+            // (A host slow to let weft's agent in: not waited for long.)
+            (HeldState::Waiting, _) if !h.back => {
+                const QUIET: Duration = Duration::from_millis(1500);
+                let waited = h.since.elapsed();
+                let most = self.model.held.patience.unwrap_or(PATIENCE);
+                if waited >= most {
+                    self.model.held.slow.insert(p.host.clone());
+                    self.held_not(id, NOT_YET);
+                } else if waited >= QUIET && !h.told {
+                    h.told = true;
+                    let text = format!("connecting to {}: what is typed waits for it", p.host);
+                    note(p, &text);
+                    self.model.ctx.request_repaint_after(most - waited);
+                } else {
+                    self.model.ctx.request_repaint_after(if h.told { most } else { QUIET.min(most) }.saturating_sub(waited));
+                }
+            }
+            // (tmux there does not answer.)
+            (HeldState::Opening, Some(ConnStatus::Ready)) if !h.back => {
+                let most = 2 * PATIENCE;
+                if h.since.elapsed() >= most {
+                    self.model.held.closing.insert(h.sid, h.name.clone());
+                    self.held_not(id, "tmux there does not answer");
+                } else {
+                    self.model.ctx.request_repaint_after(most.saturating_sub(h.since.elapsed()));
+                }
             }
             (HeldState::Waiting, _) | (HeldState::Opening, Some(ConnStatus::Ready)) => {}
             (HeldState::Open, Some(ConnStatus::Ready)) => self.held_pass_on(id),
@@ -292,6 +361,11 @@ impl App {
 
     /// The link is gone, the shell goes on.
     fn held_lost(&mut self, id: usize) {
+        self.held_let_go(id, "the connection was lost: the shell goes on there, and comes back with it");
+    }
+
+    /// Taken up again as soon as its host is there, `said` in it meanwhile.
+    fn held_let_go(&mut self, id: usize, said: &str) {
         let Some(p) = self.model.panes.get_mut(&id) else { return };
         catch_up(p);
         let kept = p.term.keep();
@@ -302,8 +376,8 @@ impl App {
             h.kept = Some(kept);
         }
         (h.state, h.back, h.said) = (HeldState::Waiting, true, Said::Nothing);
-        note(p, "the connection was lost: the shell goes on there, and comes back with it");
-        self.model.data.log(&format!("pane {id} [{}]: its connection lost, held there", p.host));
+        note(p, said);
+        self.model.data.log(&format!("pane {id} [{}]: {said}", p.host));
     }
 
     /// Its host is there: the terminal asked for.
@@ -311,8 +385,16 @@ impl App {
         let Some(host) = self.model.panes.get(&id).map(|p| p.host.clone()) else { return };
         let shell = self.shell_choice(&host);
         self.model.held.retry.remove(&host);
+        self.model.held.slow.remove(&host);
         let Some(p) = self.model.panes.get_mut(&id) else { return };
         let Some(h) = p.hold.as_mut() else { return };
+        if std::mem::take(&mut h.told) {
+            // (That it was waited for is not a line of the shell's.)
+            let guesses = p.term.show_guesses;
+            p.term = crate::term::Term::new(p.term.cols, p.term.rows);
+            p.term.show_guesses = guesses;
+            p.parser = vte::Parser::new();
+        }
         h.sid = NEXT_SID.fetch_add(1, Ordering::Relaxed);
         h.state = HeldState::Opening;
         let sid = h.sid;
@@ -348,7 +430,7 @@ impl App {
         if h.said != say && h.said != Said::Stopped {
             h.said = say;
             let how = match say {
-                Said::Stopped if why.contains("Permission denied") => "it asks for a password. The shell goes on there; Enter tries again",
+                Said::Stopped if why.contains("Permission denied") => "it asks for a password or a code. The shell goes on there. Give the password in the status bar (password\u{2026}), or log in in a new tab of this host; Enter tries again",
                 Said::Stopped => "the shell goes on there. Enter tries again",
                 _ => "trying again until it is there (Enter: now)",
             };
@@ -384,7 +466,8 @@ impl App {
         let (id, host) = (p.id, p.host.as_str());
         self.model.data.log(&format!("pane {id} [{host}] not held there: {why}"));
         if self.model.held.not_said.insert((host.to_string(), why.to_string())) {
-            self.toast(format!("{host}: this terminal ends when weft closes or the connection is lost: {why}"), ToastKind::Info);
+            // (Not in the corner: it is so each time weft starts, unasked.)
+            self.model.notices.note(&format!("{}{why}", not_held_said(host)), crate::records::now());
         }
     }
 
@@ -395,7 +478,9 @@ impl App {
         let p = self.active_pane().filter(|p| self.can_hold(&p.host))?;
         let host = &p.host;
         Some(match &p.hold {
-            _ if p.exited => (HeldLight::Off, "This terminal has ended.".into()),
+            None if p.exited => (HeldLight::Off, "This terminal has ended.".into()),
+            Some(h) if p.exited && h.moved => (HeldLight::Off, format!("In tmux on {host}, open in another weft now\nEnter brings it here.")),
+            Some(_) if p.exited => (HeldLight::Off, format!("Not connected to its shell, which may still be in tmux on {host}\nEnter tries again.")),
             Some(h) if h.state == HeldState::Open => {
                 let version = h.version.as_deref().map(|v| format!(" {v}")).unwrap_or_default();
                 (HeldLight::On, format!("In tmux{version} on {host}\nThis terminal goes on when weft closes or the connection is lost."))
@@ -403,8 +488,9 @@ impl App {
             Some(h) if h.back => (HeldLight::Waiting, format!("In tmux on {host}: waiting for the connection\nIts shell goes on there.")),
             Some(_) => (HeldLight::Waiting, "Opening in tmux".into()),
             None => match &p.not_held {
-                Some(why) => (HeldLight::Refused, format!("Not in tmux: {why}\n{ENDS}")),
-                None if self.holds(host) => (HeldLight::Off, format!("Not in tmux: opened before it was turned on for {host} (Restart terminal puts it there)\n{ENDS}")),
+                Some(why) => (HeldLight::Off, format!("Not in tmux: {why}\n{ENDS}")),
+                None if self.x11_not_held(host) => (HeldLight::Off, format!("Not in tmux: X11 forwarding is on for {host}\n{ENDS}")),
+                None if self.holds(host) => (HeldLight::Off, format!("Not in tmux: opened before it was turned on for {host} (a new terminal will be)\n{ENDS}")),
                 None => (HeldLight::Off, format!("Not in tmux: it is turned off for {host} (click to turn it on)\n{ENDS}")),
             },
         })
@@ -414,9 +500,20 @@ impl App {
     fn held_not(&mut self, id: usize, why: &str) {
         let Some(mut p) = self.model.panes.remove(&id) else { return };
         self.say_not_held(&mut p, why);
-        p.hold = None;
+        let mut typed: Vec<u8> = Vec::new();
+        if let Some(h) = p.hold.take() {
+            typed.extend(h.ends.asked.try_iter().flat_map(|a| match a {
+                Asked::Keys(k) => k,
+                Asked::Size(..) => Vec::new(),
+            }));
+        }
         p.pty = None;
         self.start_plain(&mut p);
+        // Typed while it was waited for: as typed ahead of any ssh.
+        if let Some(pty) = p.pty.as_mut().filter(|_| !typed.is_empty()) {
+            pty.write(&typed);
+            p.lines_sent += typed.iter().filter(|b| **b == b'\r').count() as u32;
+        }
         self.model.panes.insert(id, p);
     }
 
@@ -481,7 +578,7 @@ impl App {
         let Some(sid) = r["sid"].as_u64() else { return };
         if let (true, Some(name)) = (r.get("open").is_some(), self.model.held.closing.remove(&sid)) {
             // Closed as it was being opened.
-            self.request(host, Op::TermClose { sid, name, kill: true }, Pending::Told);
+            self.request(host, Op::TermClose { sid, name, kill: true, idle: false }, Pending::Told);
             return;
         }
         let Some((&id, p)) = self.model.panes.iter_mut().find(|(_, p)| p.host == host && p.hold.as_ref().is_some_and(|h| h.sid == sid)) else { return };
@@ -493,6 +590,7 @@ impl App {
                 h.drop_keys();
             }
             h.state = HeldState::Open;
+            h.since = Instant::now();
             h.version = open["version"].as_str().filter(|v| !v.is_empty()).map(str::to_string);
             if open["new"] != true {
                 // As it is now, not as weft last saw it.
@@ -535,6 +633,15 @@ impl App {
                     }
                     self.held_ends(id, None, false)
                 }
+                // Its link to tmux broke (output faster than the line is:
+                // "too far behind"), its shell is there: taken up again.
+                (false, true) if !why.starts_with("detached") => {
+                    if self.model.panes.get(&id).and_then(|p| p.hold.as_ref()).is_some_and(|h| h.since.elapsed() < Duration::from_secs(5)) {
+                        self.held_ends(id, Some(&format!("its link to the shell broke ({why}); the shell goes on there: Enter goes back to it")), true);
+                    } else {
+                        self.held_lost(id);
+                    }
+                }
                 (false, true) => {
                     self.held_ends(id, Some("opened in another weft: Enter brings it here"), true);
                     if let Some(h) = self.model.panes.get_mut(&id).and_then(|p| p.hold.as_mut()) {
@@ -571,7 +678,7 @@ impl App {
             self.model.held.closing.insert(h.sid, h.name.clone());
         }
         if self.model.conns.get(&p.host).is_some_and(|c| c.status == ConnStatus::Ready) {
-            self.request(&p.host.clone(), Op::TermClose { sid: h.sid, name: h.name.clone(), kill: true }, Pending::Told);
+            self.request(&p.host.clone(), Op::TermClose { sid: h.sid, name: h.name.clone(), kill: true, idle: false }, Pending::Told);
         } else {
             self.toast(format!("{} is not connected: the shell closed here goes on there", p.host), ToastKind::Info);
         }
@@ -610,10 +717,121 @@ impl App {
         self.show_in_new_tab(id);
     }
 
-    /// One left there, ended.
-    pub fn end_held(&mut self, host: &str, name: &str) {
+    /// The terminals here whose shells go on without weft.
+    pub fn held_open(&self) -> Vec<usize> {
+        let mut ids: Vec<usize> = self.model.panes.iter().filter(|(_, p)| p.hold.as_ref().is_some_and(|h| !h.moved && (h.back || h.state != HeldState::Waiting))).map(|(id, _)| *id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// Close weft, and end the shells its terminals have on their hosts.
+    /// Not while one cannot be reached: it would go on, unseen.
+    pub fn end_held_and_quit(&mut self) {
+        if self.model.held.quitting.is_none() && !self.held_host_away() {
+            self.quit_ending_held();
+        }
+    }
+
+    fn held_host_away(&mut self) -> bool {
+        let away = |p: &Pane| self.model.conns.get(&p.host).is_none_or(|c| c.status != ConnStatus::Ready);
+        let Some(host) = self.held_open().iter().map(|id| &self.model.panes[id]).find(|p| away(p)).map(|p| p.host.clone()) else { return false };
+        self.toast(format!("{host} is not connected: its shells cannot be ended now. Connect again first, or close weft as usual and end them later in Shells\u{2026}"), ToastKind::Error);
+        true
+    }
+
+    /// Asked and answered: ended, and weft closes once the hosts say so.
+    /// `lost`: the files whose changes are to be lost, as answered.
+    pub fn end_all_held(&mut self, lost: Vec<(String, String)>) {
+        // (Gone while it was asked.)
+        if self.model.held.quitting.is_some() || self.held_host_away() {
+            return;
+        }
+        let ids = self.held_open();
+        let mut q = Quitting { since: Instant::now(), asked: Vec::new(), done: Vec::new(), failed: Vec::new(), lost };
+        for id in &ids {
+            let Some(p) = self.model.panes.get_mut(id) else { continue };
+            let Some(h) = p.hold.as_mut() else { continue };
+            if h.state == HeldState::Opening {
+                self.model.held.closing.insert(h.sid, h.name.clone());
+            }
+            // (Its end is not that of a tab: the tab is there again, with a
+            // new shell, when weft is.)
+            q.asked.push(*id);
+            h.sid = 0;
+            let (host, name) = (p.host.clone(), h.name.clone());
+            self.request(&host, Op::TermClose { sid: 0, name, kill: true, idle: false }, Pending::HeldQuit { pane: *id });
+        }
+        if !ids.is_empty() {
+            self.toast(format!("ending {} remote shell{}\u{2026}", ids.len(), if ids.len() == 1 { "" } else { "s" }), ToastKind::Info);
+        }
+        self.model.held.quitting = Some(q);
+    }
+
+    pub fn on_held_quit(&mut self, pane: usize, ok: bool, err: String) {
+        let Some(q) = self.model.held.quitting.as_mut() else {
+            // (Too late: weft stayed.)
+            if ok {
+                self.held_ends(pane, None, false);
+            }
+            return;
+        };
+        let Some(i) = q.asked.iter().position(|a| *a == pane) else { return };
+        q.asked.remove(i);
+        let Some(p) = self.model.panes.get_mut(&pane) else { return };
+        let Some(h) = p.hold.as_mut() else { return };
+        if ok {
+            // (Not to be gone back to.)
+            h.moved = true;
+            let _ = std::fs::remove_file(kept_path(&self.model.data, &h.name));
+            q.done.push(pane);
+        } else {
+            q.failed.push((pane, format!("{}: {}", p.host, first_line(&err))));
+        }
+    }
+
+    /// Those asked to end have: weft closes. One that has not: it stays.
+    fn quit_once_ended(&mut self) {
+        const MOST: Duration = Duration::from_secs(8);
+        let Some(q) = self.model.held.quitting.as_ref() else { return };
+        if !q.asked.is_empty() && q.since.elapsed() < MOST {
+            self.model.ctx.request_repaint_after(MOST.saturating_sub(q.since.elapsed()));
+            return;
+        }
+        let Some(mut q) = self.model.held.quitting.take() else { return };
+        for pane in q.asked {
+            let Some(p) = self.model.panes.get(&pane) else { continue };
+            q.failed.push((pane, format!("{}: no answer", p.host)));
+        }
+        // Changed since the question about files was answered: asked.
+        let changed: Vec<_> = self.unsaved_for(&crate::confirm::Ask::EndQuit).into_iter().filter(|f| !q.lost.contains(f)).collect();
+        if q.failed.is_empty() && changed.is_empty() {
+            self.model.quit_confirmed = true;
+            self.model.ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            return;
+        }
+        for id in q.done {
+            self.held_ends(id, Some("ended"), false);
+        }
+        if q.failed.is_empty() {
+            self.ask_quit_over(changed);
+        } else {
+            let n = q.failed.len();
+            let mut why: Vec<String> = Vec::new();
+            for (id, w) in q.failed {
+                // (What it did meanwhile was not taken in: as it is now.)
+                self.held_let_go(id, "not ended: back to it");
+                if !why.contains(&w) {
+                    why.push(w);
+                }
+            }
+            self.toast(format!("weft stays open: {n} remote shell{} not ended ({})", if n == 1 { " was" } else { "s were" }, why.join("; ")), ToastKind::Error);
+        }
+    }
+
+    /// One left there, ended (`idle`: unless some weft shows it by now).
+    pub fn end_held(&mut self, host: &str, name: &str, idle: bool) {
         let _ = std::fs::remove_file(kept_path(&self.model.data, name));
-        self.request(host, Op::TermClose { sid: 0, name: name.to_string(), kill: true }, Pending::HeldEnded);
+        self.request(host, Op::TermClose { sid: 0, name: name.to_string(), kill: true, idle }, Pending::HeldEnded);
         if let Some(Ok(all)) = self.model.held.there.get_mut(host) {
             all.retain(|t| t.name != name);
         }

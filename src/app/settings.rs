@@ -258,10 +258,10 @@ pub struct Settings {
     /// integration. Off: a guess can be wrong, so none is shown or kept.
     #[serde(default)]
     pub guess_blocks: bool,
-    /// Hosts whose terminals go on when weft or the connection ends (held
-    /// there by tmux: held.rs).
+    /// Hosts whose terminals end with weft or the connection. Those of the
+    /// others go on where they can (held there by tmux: held.rs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub keep_shells: Vec<String>,
+    pub end_shells: Vec<String>,
     /// The help's language: "ko", "en", or "" for the system's.
     #[serde(default)]
     pub help_language: String,
@@ -368,6 +368,6 @@ impl Default for Settings {
                 },
             });
         }
-        Settings { font_size: d_font(), ui_scale: 1.0, profiles, show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), history_mode: None, palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, right_click: d_right_click(), console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), hover_size: None, remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, keep_shells: Vec::new(), help_language: String::new(), lsp: Default::default(), restore_windows: d_restore() }
+        Settings { font_size: d_font(), ui_scale: 1.0, profiles, show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), history_mode: None, palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, right_click: d_right_click(), console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), hover_size: None, remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, end_shells: Vec::new(), help_language: String::new(), lsp: Default::default(), restore_windows: d_restore() }
     }
 }

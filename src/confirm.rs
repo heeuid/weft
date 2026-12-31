@@ -16,6 +16,15 @@ pub enum Ask {
     Panes(Vec<usize>),
     /// Close weft, or restart it.
     Quit { restart: bool },
+    /// Close weft, and end the shells it has on other hosts (held.rs).
+    EndQuit,
+}
+
+impl Ask {
+    /// All of weft closes, from whichever window it was asked.
+    fn everywhere(&self) -> bool {
+        matches!(self, Ask::EndQuit | Ask::Quit { restart: true })
+    }
 }
 
 pub struct Confirm {
@@ -138,6 +147,24 @@ impl App {
     }
 
     pub fn may_quit(&mut self, restart: bool) -> bool {
+        self.may_close(Ask::Quit { restart })
+    }
+
+    /// The same, the shells on other hosts to be ended with it.
+    pub fn quit_ending_held(&mut self) {
+        if self.may_close(Ask::EndQuit) {
+            self.carry_out(Ask::EndQuit);
+        }
+    }
+
+    /// Files changed since closing weft was answered: asked about.
+    pub fn ask_quit_over(&mut self, files: Vec<(String, String)>) {
+        self.win.confirm = Some(Confirm::new(Ask::Quit { restart: false }, files, Vec::new()));
+        self.win.focus_term = false;
+    }
+
+    fn may_close(&mut self, ask: Ask) -> bool {
+        let restart = ask.everywhere();
         // Memos written now: one that can't be is asked about.
         self.flush_memos();
         if self.model.quit_confirmed {
@@ -151,14 +178,14 @@ impl App {
         let saving: Vec<(String, String)> = self.quit_files(restart).filter(|f| f.saving).map(|f| (f.host.clone(), f.path.clone())).collect();
         if !saving.is_empty() {
             if self.win.after_save.is_none() {
-                self.win.after_save = Some(AfterSave { ask: Ask::Quit { restart }, files: saving, asked: false });
+                self.win.after_save = Some(AfterSave { ask, files: saving, asked: false });
             }
             return false;
         }
         let unsaved: Vec<(String, String)> = if self.model.settings.confirm_unsaved { self.quit_files(restart).filter(|f| self.unsaved(f)).map(|f| (f.host.clone(), f.path.clone())).collect() } else { Vec::new() };
         let mut ids: Vec<usize> = if all { self.model.panes.keys().copied().collect() } else { self.window_panes() };
         ids.sort();
-        if all {
+        if all && ask != Ask::EndQuit {
             // (A shell its host holds goes on when weft closes.)
             ids.retain(|id| !self.model.panes.get(id).is_some_and(|p| p.hold.as_ref().is_some_and(|h| h.is_kept())));
         }
@@ -166,7 +193,7 @@ impl App {
         if unsaved.is_empty() && running.is_empty() {
             return true;
         }
-        self.win.confirm = Some(Confirm::new(Ask::Quit { restart }, unsaved, running));
+        self.win.confirm = Some(Confirm::new(ask, unsaved, running));
         self.win.focus_term = false;
         false
     }
@@ -185,6 +212,10 @@ impl App {
                         self.close_pane(id);
                     }
                 }
+            }
+            Ask::EndQuit => {
+                let lost = self.unsaved_for(&Ask::EndQuit);
+                self.end_all_held(lost);
             }
             Ask::Quit { restart } if !self.quits_all(restart) => self.win.window_closed = true,
             Ask::Quit { restart } => {
@@ -215,10 +246,9 @@ impl App {
         // The saves took a while and something else was changed meanwhile:
         // that is asked about, not closed with the rest. (What was running
         // was shown and accepted with the first question.)
-        if let (false, Ask::Quit { restart }) = (wait.asked, &wait.ask) {
+        if let (false, Ask::Quit { .. } | Ask::EndQuit) = (wait.asked, &wait.ask) {
             // Only waited for saves under way: now ask what there is to ask.
-            let restart = *restart;
-            if self.may_quit(restart) {
+            if self.may_close(wait.ask.clone()) {
                 self.carry_out(wait.ask);
             }
             return;
@@ -233,7 +263,7 @@ impl App {
     }
 
     /// The files with unsaved changes that this would close, now.
-    fn unsaved_for(&self, ask: &Ask) -> Vec<(String, String)> {
+    pub fn unsaved_for(&self, ask: &Ask) -> Vec<(String, String)> {
         if !self.model.settings.confirm_unsaved {
             return Vec::new();
         }
@@ -243,7 +273,7 @@ impl App {
                 None => Vec::new(),
             },
             Ask::Panes(_) => Vec::new(),
-            Ask::Quit { restart } => self.quit_files(*restart).filter(|f| self.unsaved(f)).map(|f| (f.host.clone(), f.path.clone())).collect(),
+            Ask::Quit { .. } | Ask::EndQuit => self.quit_files(ask.everywhere()).filter(|f| self.unsaved(f)).map(|f| (f.host.clone(), f.path.clone())).collect(),
         }
     }
 
@@ -319,6 +349,7 @@ impl App {
             Ask::Quit { restart: false } if self.win.win_no != 0 => ("Close this window?", "Close"),
             Ask::Quit { restart: false } => ("Close weft?", "Close"),
             Ask::Quit { restart: true } => ("Restart weft?", "Restart"),
+            Ask::EndQuit => ("End the remote terminals and close weft?", "End and close"),
         };
         let (mut ask_unsaved, mut ask_running) = (self.model.settings.confirm_unsaved, self.model.settings.confirm_running);
         crate::widgets::dialog(ctx, title, vec2(440.0, 200.0)).question().open(&mut open).resizable(false).show(ctx, |ui| {

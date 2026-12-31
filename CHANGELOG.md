@@ -8,15 +8,17 @@ when things are fixed or what is there made better.
 ## Unreleased
 
 Added
-- **Remote terminals can go on without weft.** Turned on for a host
-  ("Shells…" or the palette, off at first), its terminals keep running
-  when weft closes or the connection drops, and come back as they were:
+- **Remote terminals go on without weft**, where the host has tmux 3.0 or
+  newer. They keep running when weft closes or the connection drops, and
+  come back as they were ("Shells…" or the palette turns it off for a
+  host, for the terminals opened from then on):
   the same shell, what it did meanwhile, the scrollback, a full screen
-  program, the command blocks. tmux (3.0 or newer) holds them there; none
+  program, the command blocks. tmux holds them there; none
   of its own screen or keys is seen, and your tmux sessions are left
   alone. "tmux" in the status bar tells whether the terminal in front is
   held (struck out: not); on hover, by which tmux, or why not. Closing a
-  tab ends its shell; those left are listed in "Shells…".
+  tab ends its shell; "Close weft and end its remote terminals" in the
+  palette ends them all; those left are listed in "Shells…".
 - **Notifications**: the messages weft shows in the corner can be read
   again: the bell at the right end of the status bar (marked when there
   are new ones), or "Notifications…" in the command palette.

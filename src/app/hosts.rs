@@ -14,6 +14,8 @@ pub struct ShellsWindow {
     /// The host's terminals go on when weft or the connection ends
     /// (held.rs). None: it cannot hold any (no remote Linux or macOS).
     pub keep: Option<bool>,
+    /// "End all" was pressed once, then.
+    pub end_all: Option<Instant>,
     /// This computer's choices as they were when the window opened: only
     /// what is changed here is saved (a local shell set elsewhere while it
     /// was open was put back).
@@ -259,6 +261,8 @@ impl App {
             self.model.settings.profiles.push(p);
         }
         self.save_settings();
+        // (Said while its shell was not known.)
+        self.model.notices.forget(&crate::held::not_held_said(host));
         // The connection keeps its own copy of the profile.
         let marked = self.profile(host);
         if let Some(c) = self.model.conns.get_mut(host) {

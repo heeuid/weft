@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// "End all" waits this long for its second press.
+const ARMED: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl App {
     /// "Shells…" opens for the host of the terminal that has the keyboard.
     pub fn open_shells_window(&mut self) {
@@ -13,7 +16,7 @@ impl App {
             self.model.held.there.remove(h);
             self.list_held(h);
         }
-        self.model.shells.window = Some(ShellsWindow { host, remote, was: Some((local, unix.clone())), unix, local, keep });
+        self.model.shells.window = Some(ShellsWindow { host, remote, was: Some((local, unix.clone())), unix, local, keep, end_all: None });
     }
 
     /// The choices of "Shells…" are kept: used from the next terminal.
@@ -59,7 +62,7 @@ impl App {
         // still shown as before, and a second Save put that back.
         w.local = self.model.settings.local_shell;
         w.unix = self.model.settings.unix_shell.clone();
-        self.toast("saved: used from the next terminal opened (Restart terminal: this one)", crate::app::ToastKind::Info);
+        self.toast("saved: used from the next terminal opened", crate::app::ToastKind::Info);
     }
 
     /// "Shells…": what weft has in each shell (all of its integration, part
@@ -72,6 +75,8 @@ impl App {
         let mut save = false;
         // One left on the host: opened, or ended.
         let mut left: Option<(String, bool)> = None;
+        let mut end: Vec<String> = Vec::new();
+        let mut again = false;
         let list = w.host.as_ref().and_then(|h| self.model.held.there.get(h)).cloned();
         let x11 = w.host.as_ref().is_some_and(|h| self.x11_not_held(h));
         let here: Vec<bool> = match (&w.host, &list) {
@@ -164,6 +169,22 @@ impl App {
                                 ui.end_row();
                             }
                         });
+                        // Those no weft shows.
+                        let idle: Vec<&String> = all.iter().zip(&here).filter(|(t, here)| !**here && !t.attached).map(|(t, _)| &t.name).collect();
+                        if idle.len() > 1 {
+                            let armed = w.end_all.is_some_and(|t| t.elapsed() < ARMED);
+                            let label = if armed { format!("End {} shells: press again", idle.len()) } else { format!("End all {} not open", idle.len()) };
+                            if ui.small_button(label).on_hover_text("The shells no weft shows now, and what runs in them, are ended").clicked() {
+                                if armed {
+                                    end = idle.into_iter().cloned().collect();
+                                } else {
+                                    // (Which they are now, too.)
+                                    again = true;
+                                    ui.ctx().request_repaint_after(ARMED);
+                                }
+                                w.end_all = (!armed).then(std::time::Instant::now);
+                            }
+                        }
                     }
                     Some(Err(why)) if w.keep == Some(true) => {
                         ui.label(dim(&format!("None can be held there: {why}")));
@@ -216,7 +237,15 @@ impl App {
             if show {
                 self.open_held(h, &name);
             } else {
-                self.end_held(h, &name);
+                self.end_held(h, &name, false);
+            }
+        }
+        if let Some(h) = &w.host {
+            if again {
+                self.list_held(h);
+            }
+            for name in end {
+                self.end_held(h, &name, true);
             }
         }
         if open {
