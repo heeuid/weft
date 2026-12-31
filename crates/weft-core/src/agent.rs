@@ -80,6 +80,32 @@ pub enum Op {
     LspStart { sid: u64, root: String, cmds: Vec<Vec<String>> },
     LspSend { sid: u64, msg: Value },
     LspStop { sid: u64 },
+    /// A terminal held there (by tmux): the one of this name, or (`only`:
+    /// not) a new one running `cmd`. Then "term" events with its `sid`.
+    TermOpen {
+        sid: u64,
+        name: String,
+        cols: u16,
+        rows: u16,
+        only: bool,
+        /// Lines of scrollback kept there.
+        history: u32,
+        cmd: String,
+    },
+    /// What is typed in it (base64), or its size. No answer (`Conn::tell`).
+    TermSend {
+        sid: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        data: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cols: Option<u16>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rows: Option<u16>,
+    },
+    /// Let go of it; `kill`: its shell ended too.
+    TermClose { sid: u64, name: String, kill: bool },
+    /// The terminals held there, by any weft.
+    TermList {},
     /// Lines of files: path -> line numbers (1-based).
     Lines { files: BTreeMap<String, Vec<u32>> },
     SerialPorts,

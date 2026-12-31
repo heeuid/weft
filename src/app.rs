@@ -748,6 +748,10 @@ pub struct Settings {
     /// integration. Off: a guess can be wrong, so none is shown or kept.
     #[serde(default)]
     pub guess_blocks: bool,
+    /// Hosts whose terminals go on when weft or the connection ends (held
+    /// there by tmux: held.rs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_shells: Vec<String>,
     /// The help's language: "ko", "en", or "" for the system's.
     #[serde(default)]
     pub help_language: String,
@@ -890,7 +894,7 @@ impl Default for Settings {
                 },
             });
         }
-        Settings { font_size: d_font(), ui_scale: 1.0, profiles, show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), history_mode: None, palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, right_click: d_right_click(), console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), hover_size: None, remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, help_language: String::new(), lsp: Default::default(), restore_windows: d_restore() }
+        Settings { font_size: d_font(), ui_scale: 1.0, profiles, show_hidden: false, show_ignored: true, find_mode: d_palette_mode(), history_mode: None, palette_mode: d_palette_mode(), cursor_style: Default::default(), local_shell: Default::default(), mermaid: Default::default(), follow_cwd: true, theme: d_theme(), theme_dark: d_theme_dark(), theme_light: d_theme_light(), markdown_breaks: false, term_font: d_font_file(), icon_font: d_icon_font(), records: Default::default(), passwords: Default::default(), keys: Default::default(), confirm_unsaved: true, confirm_running: true, confirm_paste: true, right_click: d_right_click(), console_host: String::new(), renderer: String::new(), search: Default::default(), diff: Default::default(), hover_size: None, remote_python: d_pythons(), remote_shells: Default::default(), unix_shell: String::new(), guess_blocks: false, keep_shells: Vec::new(), help_language: String::new(), lsp: Default::default(), restore_windows: d_restore() }
     }
 }
 
@@ -903,6 +907,9 @@ pub struct ShellsWindow {
     pub remote: String,
     pub unix: String,
     pub local: host::LocalShell,
+    /// The host's terminals go on when weft or the connection ends
+    /// (held.rs). None: it cannot hold any (no remote Linux or macOS).
+    pub keep: Option<bool>,
     /// This computer's choices as they were when the window opened: only
     /// what is changed here is saved (a local shell set elsewhere while it
     /// was open was put back).
@@ -982,7 +989,13 @@ pub struct SavedTab {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "t")]
 pub enum SavedNode {
-    Pane { host: String, cwd: Option<String> },
+    Pane {
+        host: String,
+        cwd: Option<String>,
+        /// The name of the shell its host holds (held.rs).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held: Option<String>,
+    },
     Split { vertical: bool, ratio: f32, a: Box<SavedNode>, b: Box<SavedNode> },
 }
 
@@ -1443,6 +1456,10 @@ pub struct Pane {
     pub term: Term,
     pub parser: vte::Parser,
     pub pty: Option<Pty>,
+    /// Its shell is held on its host (held.rs).
+    pub hold: Option<crate::held::Hold>,
+    /// Asked to be held, it is not: why.
+    pub not_held: Option<String>,
     pub exited: bool,
     /// Ended before its shell started: when to see why (what it said
     /// comes in a moment after the process ends, on Windows' console).
@@ -1484,7 +1501,7 @@ pub struct Pane {
 }
 
 impl Pane {
-    fn new(id: usize, host: &str, cwd: Option<String>) -> Pane {
+    pub(crate) fn new(id: usize, host: &str, cwd: Option<String>) -> Pane {
         Pane {
             sync: Default::default(),
             shell_pid: None,
@@ -1511,6 +1528,8 @@ impl Pane {
             term: Term::new(100, 30),
             parser: vte::Parser::new(),
             pty: None,
+            hold: None,
+            not_held: None,
             exited: false,
             judge_at: None,
             spawn_error: None,
@@ -1542,6 +1561,37 @@ impl Pane {
             text_top: 0.0,
             flash_block: None,
         }
+    }
+
+    /// As a terminal just started: an empty screen, nothing seen of its
+    /// shell yet.
+    pub fn start_over(&mut self, cols: usize, rows: usize, guesses: bool) {
+        self.term = Term::new(cols, rows);
+        self.term.show_guesses = guesses;
+        self.injected = false;
+        self.shell_pid = None;
+        self.boot_ran = false;
+        self.interrupted = false;
+        self.started_at = Instant::now();
+        self.exec_refused = false;
+        // This start's first output and prompt are yet to come (kept from
+        // the last start, a chosen shell that ended at once after a restart
+        // was never judged: no fallback to the login shell).
+        self.seen = (false, false);
+        self.menu_seen = false;
+        self.clear_key = false;
+        self.lines_sent = 0;
+        self.booted = None;
+        self.send_at = None;
+        self.parser = vte::Parser::new();
+        self.widgets.clear();
+        self.hist_seen = 0;
+        // Its blocks are counted from 1 again: Records took the first ones
+        // of a terminal started again for seen; and an end still to be
+        // judged was judged against the new process.
+        self.rec_seen = 0;
+        self.rec_cwd = None;
+        self.judge_at = None;
     }
 
     /// For showing (a folder's name from a Mac as syllables: `shown`).
@@ -2135,7 +2185,8 @@ impl Pending {
             Pending::GitDone { .. } | Pending::Grep(_) | Pending::FileOp { .. } | Pending::Lsp(_) | Pending::Xfer { step: crate::transfer::Step::Walk, .. } => return None,
             // A whole file over a slow link, a big tree or work tree.
             Pending::Open { .. } | Pending::Save { .. } | Pending::Tree { .. } | Pending::GitStatus { .. } | Pending::Xfer { .. } => 120,
-            Pending::GitLog { .. } | Pending::DiffDoc { .. } => 60,
+            // (Several at once are opened one after another.)
+            Pending::GitLog { .. } | Pending::DiffDoc { .. } | Pending::TermOpen { .. } => 60,
             _ => 30,
         };
         Some(Duration::from_secs(secs))
@@ -2154,6 +2205,13 @@ impl Pending {
 pub enum Pending {
     /// An editor file's time on disk (is it still the one opened?).
     EditorStat { path: String, generation: u64 },
+    /// A terminal held on its host, opened (held.rs).
+    TermOpen { pane: usize, sid: u64 },
+    /// The shells a host holds; one of them ended (the list again).
+    TermList,
+    HeldEnded,
+    /// Asked for, whatever came of it (the log has it).
+    Told,
     /// A path typed in the Files filter (crate::app::GoTo).
     GoTo { path: String },
     List { path: String },
@@ -2429,6 +2487,10 @@ impl App {
                 history: HashMap::new(),
                 ssh_hosts: host::ssh_config_hosts(),
                 agent_retried: HashSet::new(),
+                held_not_said: HashSet::new(),
+                held_closing: HashMap::new(),
+                held_retry: HashMap::new(),
+                held_there: HashMap::new(),
                 auth_prompt: None,
                 find_index: HashMap::new(),
                 find_inflight: HashSet::new(),
@@ -2629,8 +2691,9 @@ impl App {
             // A serial console is not opened again by itself: opening one
             // resets many boards (Arduino, ESP32), as the port list never
             // opens a port to look.
-            SavedNode::Pane { host, cwd } if matches!(self.profile(host).kind, HostKind::Serial { .. }) => Node::Leaf(self.spawn_pane_held(host, cwd.clone())),
-            SavedNode::Pane { host, cwd } => Node::Leaf(self.spawn_pane(host, cwd.clone())),
+            SavedNode::Pane { host, cwd, .. } if matches!(self.profile(host).kind, HostKind::Serial { .. }) => Node::Leaf(self.spawn_pane_held(host, cwd.clone())),
+            SavedNode::Pane { host, cwd, held: Some(name) } if self.can_hold(host) => Node::Leaf(self.spawn_pane_as(host, cwd.clone(), Some(name.clone()))),
+            SavedNode::Pane { host, cwd, .. } => Node::Leaf(self.spawn_pane(host, cwd.clone())),
             SavedNode::Split { vertical, ratio, a, b } => Node::Split {
                 vertical: *vertical,
                 ratio: *ratio,
@@ -2658,7 +2721,16 @@ impl App {
     /// shell's).
     const JUDGE_AFTER: Duration = Duration::from_millis(500);
     /// How soon a refusal (or a shell that did not start) ends the terminal.
-    const AT_ONCE: Duration = Duration::from_secs(20);
+    pub(crate) const AT_ONCE: Duration = Duration::from_secs(20);
+
+    /// The shell chosen for `host` did not start: its login shell, said once.
+    pub(crate) fn shell_choice_quit(&mut self, id: usize, host: &str, choice: &str, how: &str) {
+        if self.model.shell_choice_off.insert(host.to_string()) {
+            self.model.data.log(&format!("pane {id} [{host}]: the chosen shell {choice} {how} before its prompt; its login shell instead"));
+            self.toast(format!("{host}: the shell chosen for it, {choice}, did not start (it {how}): its login shell is used instead. Shells… (command palette) to choose another"), ToastKind::Info);
+        }
+        self.win.actions.push(Action::Restart(id));
+    }
 
     fn shell_failed(&mut self, id: usize, host: &str, code: Option<u32>, said: &str) {
         // No code: ended by a signal (stopped), not refused.
@@ -2681,11 +2753,7 @@ impl App {
         // as it starts, pwsh without libicu say, ends ssh with 255 too.)
         let lost = code == 255 && connection_lost(said);
         if let Some(choice) = chose.filter(|_| boot_ran && code != 0 && !lost) {
-            if self.model.shell_choice_off.insert(host.to_string()) {
-                self.model.data.log(&format!("pane {id} [{host}]: the chosen shell {choice} ended with {code} before its prompt; its login shell instead"));
-                self.toast(format!("{host}: the shell chosen for it, {choice}, did not start (it ended with code {code}): its login shell is used instead. Shells… (command palette) to choose another"), ToastKind::Info);
-            }
-            self.win.actions.push(Action::Restart(id));
+            self.shell_choice_quit(id, host, &choice, &format!("ended with code {code}"));
             return;
         }
         if boot_ran {
@@ -2854,7 +2922,7 @@ impl App {
         match n {
             Node::Leaf(id) => {
                 let p = &self.model.panes[id];
-                SavedNode::Pane { host: p.host.clone(), cwd: p.term.cwd.clone().or(p.initial_cwd.clone()) }
+                SavedNode::Pane { host: p.host.clone(), cwd: p.term.cwd.clone().or(p.initial_cwd.clone()), held: p.hold.as_ref().filter(|h| h.is_kept()).map(|h| h.name.clone()) }
             }
             Node::Split { vertical, ratio, a, b } => SavedNode::Split {
                 vertical: *vertical,
@@ -2884,6 +2952,7 @@ impl App {
         // person sets that changed (settings.json): store.rs.
         self.save_state(always);
         self.save_prefs();
+        self.write_held(always);
         self.model.last_save = Instant::now();
     }
 
@@ -2994,12 +3063,20 @@ impl App {
     // ---- panes & tabs ----------------------------------------------------------
 
     pub fn spawn_pane(&mut self, host: &str, cwd: Option<String>) -> usize {
+        self.spawn_pane_as(host, cwd, None)
+    }
+
+    /// `spawn_pane`, going back to the shell its host holds as `held`.
+    pub fn spawn_pane_as(&mut self, host: &str, cwd: Option<String>, held: Option<String>) -> usize {
         let id = self.model.next_pane;
         self.model.next_pane += 1;
         self.recheck_shell(host);
         self.ensure_conn(host);
         let mut pane = Pane::new(id, host, cwd);
-        self.start_pty(&mut pane);
+        match held {
+            Some(name) => self.start_held(&mut pane, Some(name)),
+            None => self.start_pty(&mut pane),
+        }
         self.model.panes.insert(id, pane);
         if !self.model.history.contains_key(host) {
             let hist = std::fs::read_to_string(self.model.data.path(&format!("history/{}.txt", host::safe_name(host))))
@@ -3021,8 +3098,28 @@ impl App {
         id
     }
 
-    fn start_pty(&mut self, pane: &mut Pane) {
+    /// Start its shell: held on its host where that is asked for.
+    pub fn start_pty(&mut self, pane: &mut Pane) {
         pane.held = false;
+        pane.not_held = None;
+        // (One whose shell is there still goes back to it: Enter.)
+        let there = pane.hold.take().filter(|h| h.back).map(|h| h.name);
+        if there.is_some() || (self.holds(&pane.host) && !self.x11_not_held(&pane.host)) {
+            pane.start_over(pane.term.cols, pane.term.rows, self.model.settings.guess_blocks);
+            pane.clear_with_esc = false;
+            pane.lang = self.profile(&pane.host).shell_lang();
+            self.start_held(pane, there);
+        } else {
+            if self.holds(&pane.host) {
+                self.say_not_held(pane, "X11 forwarding is on for this host");
+            }
+            self.start_plain(pane);
+        }
+    }
+
+    /// Its shell in a terminal of its own (ssh's, this PC's): it ends with
+    /// weft.
+    pub fn start_plain(&mut self, pane: &mut Pane) {
         let prof = self.profile(&pane.host);
         if let host::HostKind::Serial { via, port, baud } = prof.kind.clone() {
             self.start_serial(pane, &via, &port, baud);
@@ -3064,32 +3161,7 @@ impl App {
         let shown: Vec<String> =
             argv.iter().map(|a| if a.len() > 120 { format!("{}…({} bytes)", a.chars().take(60).collect::<String>(), a.len()) } else { a.clone() }).collect();
         self.model.data.log(&format!("pane {} [{}] spawn {:?}", pane.id, pane.host, shown));
-        pane.term = Term::new(pane.term.cols, pane.term.rows);
-        pane.term.show_guesses = self.model.settings.guess_blocks;
-        pane.injected = false;
-        pane.shell_pid = None;
-        pane.boot_ran = false;
-        pane.interrupted = false;
-        pane.started_at = Instant::now();
-        pane.exec_refused = false;
-        // This start's first output and prompt are yet to come (kept from
-        // the last start, a chosen shell that ended at once after a restart
-        // was never judged: no fallback to the login shell).
-        pane.seen = (false, false);
-        pane.menu_seen = false;
-        pane.clear_key = false;
-        pane.lines_sent = 0;
-        pane.booted = None;
-        pane.send_at = None;
-        pane.parser = vte::Parser::new();
-        pane.widgets.clear();
-        pane.hist_seen = 0;
-        // Its blocks are counted from 1 again: Records took the first ones
-        // of a terminal started again for seen; and an end still to be
-        // judged was judged against the new process.
-        pane.rec_seen = 0;
-        pane.rec_cwd = None;
-        pane.judge_at = None;
+        pane.start_over(pane.term.cols, pane.term.rows, self.model.settings.guess_blocks);
         match host::askpass_ready(&env).and_then(|_| Pty::spawn(&argv, local_cwd.as_deref(), &env, pane.term.cols as u16, pane.term.rows as u16, self.wake_term())) {
             Ok(p) => {
                 pane.pty = Some(p);
@@ -3206,6 +3278,10 @@ impl App {
 
     pub fn new_tab(&mut self, host: &str, cwd: Option<String>) {
         let id = self.spawn_pane(host, cwd);
+        self.show_in_new_tab(id);
+    }
+
+    pub fn show_in_new_tab(&mut self, id: usize) {
         self.win.tabs.push(Tab { root: Node::Leaf(id), active: id, zoomed: false, name: None });
         self.win.active_tab = self.win.tabs.len() - 1;
         self.show_region(Region::Terms);
@@ -3255,7 +3331,9 @@ impl App {
     }
 
     pub fn close_pane(&mut self, id: usize) {
-        self.model.panes.remove(&id);
+        if let Some(p) = self.model.panes.remove(&id) {
+            self.held_closed(&p);
+        }
         for ti in 0..self.win.tabs.len() {
             let mut leaves = Vec::new();
             self.win.tabs[ti].root.leaves(&mut leaves);
@@ -4039,7 +4117,7 @@ impl App {
                     if let (Some(l), false) = (pane.serial_log.as_mut(), replies.is_empty()) {
                         l.write(weft_core::serial_log::Dir::Tx, &replies);
                     }
-                    pty.write(&replies);
+                    pty.answer(&replies);
                     if pane.scroll > 0 {
                         pane.scroll += (pane.term.end_line() - before) as usize;
                     }
@@ -4175,6 +4253,8 @@ impl App {
             for r in resps {
                 if r["event"] == "lsp" {
                     self.lsp_remote_event(&h, r);
+                } else if r["event"] == "term" {
+                    self.held_event(&h, r);
                 } else {
                     self.handle_response(&h, r);
                 }
@@ -4572,6 +4652,10 @@ impl App {
         let err = r.get("error").and_then(|v| v.as_str()).unwrap_or("error").to_string();
         match pending {
             Pending::Xfer { t, step } => self.on_transfer(t, step, ok, &r, err),
+            Pending::TermOpen { pane, sid } => self.on_held_open(pane, sid, ok, &r, err),
+            Pending::Told => {}
+            Pending::HeldEnded => self.list_held(host),
+            Pending::TermList => self.on_held_list(host, ok, &r, err),
             Pending::WidgetFiles { pane, id } => {
                 if !ok {
                     self.model.data.log(&format!("pane {pane} [{host}]: wls: {err}"));

@@ -5,6 +5,8 @@
 //! command blocks (OSC 133) and inline GUI widgets (OSC 7777) can anchor to
 //! lines and scroll together with the text.
 
+pub mod kept;
+
 use base64::Engine;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};

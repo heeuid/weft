@@ -21,6 +21,7 @@ mod doccheck;
 mod structure;
 mod diffview;
 mod dragout;
+mod held;
 mod help;
 mod lsp_app;
 mod fileops;

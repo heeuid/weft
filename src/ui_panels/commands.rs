@@ -93,6 +93,7 @@ pub(crate) enum Cmd {
     SerialLog,
     /// X11 forwarding on/off for the active tab's ssh host (new tabs).
     X11,
+    KeepShells,
     /// Move the active pane's border: (panes side by side, toward the
     /// right or down).
     Resize(bool, bool),
@@ -119,6 +120,7 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::Connect, "connect", "Connect to host…", &["Ctrl+Shift+N"]),
     (Cmd::Serial, "serial", "Serial console… (UART: a COM port here or a /dev/tty port on the session's host)", &[]),
     (Cmd::SerialLog, "serial_log", "Serial console log: what each serial console sent and was sent, with times (text or raw, input / output, search)", &[]),
+    (Cmd::KeepShells, "keep_shells", "Terminals on this host go on when weft or the connection ends: on/off (tmux there; new tabs)", &[]),
     (Cmd::X11, "x11", "X11 forwarding on/off for this host (GUI programs there show here; new tabs)", &[]),
     (Cmd::SplitRight, "split_right", "Split right", &["Ctrl+Shift+D"]),
     (Cmd::SplitDown, "split_down", "Split down", &["Ctrl+Shift+E"]),
@@ -310,6 +312,7 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
         | Cmd::Serial
         | Cmd::SerialLog
         | Cmd::X11
+        | Cmd::KeepShells
         | Cmd::SplitRight
         | Cmd::SplitDown
         | Cmd::ClosePane
@@ -401,6 +404,7 @@ pub(in crate::ui_panels) fn seen_in_terminal(c: Cmd) -> bool {
         | Cmd::Serial
         | Cmd::SerialLog
         | Cmd::X11
+        | Cmd::KeepShells
         | Cmd::MinimizeWindows
         | Cmd::RestoreWindows
         | Cmd::Copy
@@ -652,6 +656,17 @@ impl App {
             Cmd::SerialLog => {
                 let host = pane.and_then(|id| self.model.panes.get(&id)).map(|p| p.host.clone()).filter(|h| matches!(self.profile(h).kind, HostKind::Serial { .. }));
                 self.open_serial_log(host.as_deref())
+            }
+            Cmd::KeepShells => {
+                let host = self.active_host();
+                if !self.can_hold(&host) {
+                    self.toast(format!("{host}: only a remote Linux or macOS host's terminals can go on without weft"), ToastKind::Info);
+                    return;
+                }
+                let on = !self.holds(&host);
+                self.set_holds(&host, on);
+                self.save_settings();
+                self.toast(if on && self.x11_not_held(&host) { format!("{host}: X11 forwarding is on for it, and a terminal with it ends with weft; turn it off for them to go on") } else if on { format!("{host}: terminals opened from now on go on when weft or the connection ends (it needs tmux there)") } else { format!("{host}: terminals opened from now on end with weft") }, ToastKind::Info);
             }
             Cmd::X11 => {
                 let host = self.active_host();

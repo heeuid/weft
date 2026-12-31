@@ -1071,7 +1071,7 @@ impl App {
                     p.pending_size = None;
                     p.sized = true;
                     // (A pty on Windows is ConPTY's: it paints its screen again.)
-                    p.term.conpty = cfg!(windows) && p.pty.is_some();
+                    p.term.conpty = cfg!(windows) && p.pty.as_ref().is_some_and(|t| !t.is_held());
                     p.term.resize(cols, rows);
                     if let Some(pty) = p.pty.as_ref() {
                         pty.resize(cols as u16, rows as u16);

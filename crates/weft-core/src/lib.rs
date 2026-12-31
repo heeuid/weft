@@ -12,6 +12,7 @@ pub mod gitblame;
 pub mod gitdiff;
 pub mod gitlog;
 pub mod gitrefs;
+pub mod held;
 pub mod host;
 pub mod lsp;
 pub mod pty;

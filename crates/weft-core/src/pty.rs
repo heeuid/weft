@@ -162,6 +162,17 @@ pub struct Pty {
     opened: (u16, u16),
     /// The process's exit code, once it has ended.
     code: Option<u32>,
+    /// Held on its host (crate::held): what is asked of it goes here.
+    held: Option<mpsc::Sender<crate::held::Asked>>,
+}
+
+/// The other end of a terminal held on its host: whoever has the
+/// connection to it passes what comes and what is asked.
+pub struct HeldEnds {
+    pub came: mpsc::Sender<Piece>,
+    pub asked: Receiver<crate::held::Asked>,
+    /// Set once it has ended.
+    pub ended: Arc<AtomicBool>,
 }
 
 /// A piece of what came: when (unix seconds), whether weft said it, the
@@ -236,6 +247,45 @@ fn has_cursor_report(bytes: &[u8]) -> bool {
 }
 
 impl Pty {
+    /// A terminal whose shell is held on its host: nothing runs here.
+    pub fn held() -> (Pty, HeldEnds) {
+        let (came, rx) = mpsc::channel();
+        let (tx, asked) = mpsc::channel();
+        let ended = Arc::new(AtomicBool::new(false));
+        let pty = Pty {
+            master: None,
+            writer: Box::new(std::io::sink()),
+            writing: None,
+            rx,
+            child: None,
+            tree: None,
+            exited: ended.clone(),
+            closed: Arc::new(AtomicBool::new(false)),
+            drain: Arc::new(AtomicBool::new(false)),
+            reported: true,
+            opened: (0, 0),
+            code: None,
+            held: Some(tx),
+        };
+        (pty, HeldEnds { came, asked, ended })
+    }
+
+    /// weft's terminal answering what a program in it asked (where the
+    /// cursor is, what it can do). Not a held one: tmux has answered, a
+    /// second answer would be typed at the shell. (But which modes there
+    /// are, `CSI ? n ; m $ y`, it does not.)
+    pub fn answer(&mut self, bytes: &[u8]) {
+        if self.held.is_none() {
+            return self.write(bytes);
+        }
+        let modes: Vec<u8> = bytes.split_inclusive(|b| *b == b'y').filter_map(|a| a.windows(3).rposition(|w| w == b"\x1b[?").map(|i| &a[i..])).filter(|a| a.ends_with(b"$y")).flatten().copied().collect();
+        self.write(&modes);
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
     pub fn spawn(
         argv: &[String],
         cwd: Option<&str>,
@@ -318,7 +368,7 @@ impl Pty {
                 wake();
             }
         });
-        Ok(Pty { master: Some(pair.master), writer, writing: Some(writing), rx, child: Some(child), tree, exited, closed: Arc::new(AtomicBool::new(false)), drain: Arc::new(AtomicBool::new(false)), reported: false, opened: (cols, rows), code: None })
+        Ok(Pty { master: Some(pair.master), writer, writing: Some(writing), rx, child: Some(child), tree, exited, closed: Arc::new(AtomicBool::new(false)), drain: Arc::new(AtomicBool::new(false)), reported: false, opened: (cols, rows), code: None, held: None })
     }
 
     /// A serial port (COM3, /dev/ttyUSB0) as the terminal's other end, opened
@@ -417,11 +467,15 @@ impl Pty {
             exited2.store(true, Ordering::SeqCst);
             wake();
         });
-        Ok(Pty { master: None, writer: Box::new(ChannelWriter(wtx)), writing: None, rx, child: None, tree: None, exited, closed, drain, reported: true, opened: (0, 0), code: None })
+        Ok(Pty { master: None, writer: Box::new(ChannelWriter(wtx)), writing: None, rx, child: None, tree: None, exited, closed, drain, reported: true, opened: (0, 0), code: None, held: None })
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
+            return;
+        }
+        if let Some(h) = &self.held {
+            let _ = h.send(crate::held::Asked::Keys(bytes.to_vec()));
             return;
         }
         if cfg!(windows) && !self.reported && has_cursor_report(bytes) {
@@ -441,6 +495,9 @@ impl Pty {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
+        if let Some(h) = &self.held {
+            let _ = h.send(crate::held::Asked::Size(cols, rows));
+        }
         if let Some(m) = self.master.as_ref() {
             let _ = m.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
         }
@@ -491,7 +548,7 @@ impl Pty {
     /// A serial port of this PC (no process behind it): it holds the port
     /// until dropped.
     pub fn is_port(&self) -> bool {
-        self.child.is_none() && self.master.is_none()
+        self.child.is_none() && self.master.is_none() && self.held.is_none()
     }
 
     pub fn exited(&mut self) -> bool {
@@ -918,6 +975,16 @@ fn mac_locale() -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// tmux answers what a held terminal's program asks, but the modes.
+    #[test]
+    fn a_held_terminal_answers_only_what_tmux_does_not() {
+        let (mut p, ends) = Pty::held();
+        p.answer(b"\x1b[?62;22c\x1b[?2026;2$y\x1b[3;1R");
+        p.write(b"a");
+        let got: Vec<_> = ends.asked.try_iter().collect();
+        assert_eq!(got, [crate::held::Asked::Keys(b"\x1b[?2026;2$y".to_vec()), crate::held::Asked::Keys(b"a".to_vec())]);
+    }
 
     /// The tests that open terminals take turns (those of other modules
     /// too): some here count this process's console hosts.

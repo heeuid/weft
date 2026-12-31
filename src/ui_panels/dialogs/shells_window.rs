@@ -8,7 +8,12 @@ impl App {
         let host = self.active_pane_id().and_then(|id| self.model.panes.get(&id)).map(|p| p.host.clone()).filter(|h| matches!(self.profile(h).kind, HostKind::Ssh { .. } | HostKind::Custom { .. }));
         let remote = host.as_ref().and_then(|h| self.model.settings.remote_shells.get(h)).cloned().unwrap_or_default();
         let (unix, local) = (self.model.settings.unix_shell.clone(), self.model.settings.local_shell);
-        self.model.shells_window = Some(ShellsWindow { host, remote, was: Some((local, unix.clone())), unix, local });
+        let keep = host.as_ref().filter(|h| self.can_hold(h)).map(|h| self.holds(h));
+        if let Some(h) = &host {
+            self.model.held_there.remove(h);
+            self.list_held(h);
+        }
+        self.model.shells_window = Some(ShellsWindow { host, remote, was: Some((local, unix.clone())), unix, local, keep });
     }
 
     /// The choices of "Shells…" are kept: used from the next terminal.
@@ -38,6 +43,9 @@ impl App {
             } else {
                 self.model.settings.remote_shells.insert(h.clone(), chosen.to_string());
             }
+            if let Some(keep) = w.keep.filter(|k| *k != self.holds(h)) {
+                self.set_holds(h, keep);
+            }
             // A new choice is tried again, and what is said of it said again.
             self.model.shell_choice_off.remove(h);
             self.model.shell_notes.retain(|n| !n.starts_with(&format!("{h}\n")));
@@ -62,6 +70,14 @@ impl App {
         let Some(mut w) = self.model.shells_window.take() else { return };
         let mut open = true;
         let mut save = false;
+        // One left on the host: opened, or ended.
+        let mut left: Option<(String, bool)> = None;
+        let list = w.host.as_ref().and_then(|h| self.model.held_there.get(h)).cloned();
+        let x11 = w.host.as_ref().is_some_and(|h| self.x11_not_held(h));
+        let here: Vec<bool> = match (&w.host, &list) {
+            (Some(h), Some(Ok(all))) => all.iter().map(|t| self.held_here(h, &t.name)).collect(),
+            _ => Vec::new(),
+        };
         let dim = |t: &str| RichText::new(t).size(11.5).color(theme::text_dim());
         // The shells offered at a click: those weft has something for.
         const QUICK: &[&str] = &["bash", "zsh", "fish", "nu", "pwsh", "ksh", "mksh", "dash"];
@@ -108,8 +124,51 @@ impl App {
                 ui.label(dim(
                     "A chosen shell that is not there, or does not start: the login shell is used instead, and weft says so. Used from the next terminal opened.",
                 ));
+                if let Some(keep) = w.keep.as_mut() {
+                    ui.checkbox(keep, "Its terminals go on when weft closes or the connection is lost");
+                    ui.label(dim(
+                        "Held there by tmux (3.0 or newer; its own screen and keys are not seen, and your tmux sessions are left alone). weft opened again, or the connection back: the same shell, with what it did meanwhile. Closing a terminal's tab ends its shell.",
+                    ));
+                    if x11 {
+                        ui.label(dim("Not while X11 forwarding is on for this host: a terminal with it ends with weft."));
+                    }
+                }
                 if ui.button("Save").clicked() {
                     save = true;
+                }
+                match &list {
+                    Some(Ok(all)) if !all.is_empty() => {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Held there now").strong());
+                        egui::Grid::new("shells_held").num_columns(4).striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
+                            for (t, here) in all.iter().zip(&here) {
+                                ui.label(RichText::new(&t.command).size(12.0));
+                                ui.add(egui::Label::new(dim(&t.cwd)).truncate());
+                                ui.label(dim(&crate::records::local_time(t.since as f64)));
+                                ui.horizontal(|ui| {
+                                    if *here {
+                                        ui.label(dim("open here"));
+                                        return;
+                                    }
+                                    let tip = if t.attached { "It is open in another weft: it moves here" } else { "In a new tab" };
+                                    if ui.small_button("Open").on_hover_text(tip).clicked() {
+                                        left = Some((t.name.clone(), true));
+                                    }
+                                    if ui.small_button("End").on_hover_text("The shell and what runs in it are ended").clicked() {
+                                        left = Some((t.name.clone(), false));
+                                    }
+                                    if t.attached {
+                                        ui.label(dim("open in another weft"));
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                    }
+                    Some(Err(why)) if w.keep == Some(true) => {
+                        ui.label(dim(&format!("None can be held there: {why}")));
+                    }
+                    _ => {}
                 }
                 ui.separator();
                 ui.label(dim(
@@ -152,6 +211,13 @@ impl App {
         });
         if save {
             self.save_shells(&mut w);
+        }
+        if let (Some(h), Some((name, show))) = (&w.host, left) {
+            if show {
+                self.open_held(h, &name);
+            } else {
+                self.end_held(h, &name);
+            }
         }
         if open {
             self.model.shells_window = Some(w);

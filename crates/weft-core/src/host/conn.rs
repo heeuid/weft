@@ -300,6 +300,17 @@ impl Conn {
         id
     }
 
+    /// What has no answer, sent: a held terminal's keys and size. Not in the
+    /// log (a password may be typed in one).
+    pub fn tell(&mut self, op: crate::agent::Op) {
+        if let Backend::Remote { stdin: Some(stdin), queued, .. } = &mut self.backend {
+            let line = op.to_value().to_string();
+            queued.fetch_add(line.len(), Ordering::Relaxed);
+            // (Its pipe gone is seen by what reads the answers.)
+            let _ = stdin.send((0, line));
+        }
+    }
+
     /// Bytes of requests not yet written to a remote agent (a slow link):
     /// what can wait (a language server's text) waits while it is large.
     pub fn backlog(&self) -> usize {
@@ -338,7 +349,10 @@ impl Conn {
                 while let Ok(msg) = rx.try_recv() {
                     match msg {
                         AgentMsg::Line(v) => {
-                            logs.push(format!("<- {}", truncate_for_log(&v.to_string())));
+                            // (What a held terminal shows is not for the log.)
+                            if v["event"] != "term" {
+                                logs.push(format!("<- {}", truncate_for_log(&v.to_string())));
+                            }
                             if v.get("event").and_then(|e| e.as_str()) == Some("ready") {
                                 self.status = ConnStatus::Ready;
                                 self.info = v;

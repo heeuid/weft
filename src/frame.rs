@@ -36,6 +36,7 @@ impl App {
             ctx.set_zoom_factor(self.model.settings.ui_scale);
         }
         self.poll();
+        self.held_tick();
         self.check_update();
     }
 
@@ -133,6 +134,8 @@ impl App {
         self.ui_toasts(ctx);
         self.ui_dock_drop(ctx);
         self.apply_actions();
+        // (What was typed in this frame goes now, not in the next.)
+        self.held_tick();
         for f in &mut self.win.editor.tabs {
             f.image.unload_hidden();
             f.pdf.unload_hidden();

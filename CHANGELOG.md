@@ -5,6 +5,19 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## Unreleased
+
+Added
+- **Remote terminals can go on without weft.** Turned on for a host
+  ("Shells…" or the palette, off at first), its terminals keep running
+  when weft closes or the connection drops, and come back as they were:
+  the same shell, what it did meanwhile, the scrollback, a full screen
+  program, the command blocks. tmux (3.0 or newer) holds them there; none
+  of its own screen or keys is seen, and your tmux sessions are left
+  alone. "tmux" in the status bar tells whether the terminal in front is
+  held (struck out: not); on hover, by which tmux, or why not. Closing a
+  tab ends its shell; those left are listed in "Shells…".
+
 ## 0.22.3
 
 Changed

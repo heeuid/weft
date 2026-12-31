@@ -193,7 +193,9 @@ const FEATURES_KO: &[(&str, &str)] = &[
     ),
     (
         "셸",
-        "로컬 셸은 Windows에서 PowerShell 7 / Windows PowerShell / cmd / nushell, macOS·Linux에서 로그인 셸이나 고른 셸입니다(팔레트 Shells…). \
+        "원격 터미널을 weft를 꺼도, 연결이 끊겨도 계속 돌게 할 수 있습니다(팔레트 Shells…의 체크, 호스트마다; 그 서버에 tmux 3.0 이상 필요). \
+         다시 켜거나 연결되면 같은 셸이 그동안 한 일과 함께 그대로 돌아옵니다. tmux 화면이나 키는 보이지 않습니다. 탭을 닫으면 그 셸은 끝나고, 남아 있는 셸은 Shells…에 나옵니다. \
+         로컬 셸은 Windows에서 PowerShell 7 / Windows PowerShell / cmd / nushell, macOS·Linux에서 로그인 셸이나 고른 셸입니다(팔레트 Shells…). \
          bash, zsh, fish, PowerShell은 셸 통합으로 명령 블록과 현재 폴더를 정확히 알고, 편집 모드(vi·emacs)와 상관없이 weft의 실행이 줄을 비웁니다. \
          그 밖의 셸은 추정합니다.",
     ),
@@ -335,7 +337,9 @@ const FEATURES_EN: &[(&str, &str)] = &[
     ),
     (
         "Shells",
-        "The local shell: PowerShell 7 / Windows PowerShell / cmd / nushell on Windows; the login shell or the one chosen on macOS and Linux \
+        "A remote host's terminals can go on when weft closes or the connection is lost (a checkbox in the palette's Shells…, for each host; it needs tmux 3.0 or newer there): \
+         they come back as the same shell, with what it did meanwhile. Nothing of tmux's own is seen. Closing a tab ends its shell; those left are listed in Shells…. \
+         The local shell: PowerShell 7 / Windows PowerShell / cmd / nushell on Windows; the login shell or the one chosen on macOS and Linux \
          (the palette's Shells…). bash, zsh, fish and PowerShell know weft's command blocks and the folder exactly through its integration, \
          and weft's runs empty the line in any editing mode (vi or emacs). Other shells are guessed.",
     ),

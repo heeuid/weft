@@ -110,7 +110,23 @@ impl App {
                         ui.label(small(label, theme::error())).on_hover_text(format!("{}\nRecord this terminal again to stop", t.path.display()));
                     }
                     cut(ui, host.clone(), theme::text());
+                    // Lit: the terminal in front is in tmux; struck out: not.
+                    if let Some((light, tip)) = self.held_light() {
+                        use crate::held::HeldLight;
+                        let text = match light {
+                            HeldLight::On => small("tmux".into(), theme::success()),
+                            HeldLight::Waiting => small("tmux".into(), theme::warn()),
+                            HeldLight::Off => small("tmux".into(), theme::text_faint()).strikethrough(),
+                            HeldLight::Refused => small("tmux".into(), theme::warn()).strikethrough(),
+                        };
+                        if ui.add(egui::Button::new(text).frame(false)).on_hover_text(tip).clicked() {
+                            self.run_cmd(Cmd::Shells);
+                        }
+                    }
                     let r = cut(ui, label, theme::text_dim());
+                    if status == ConnStatus::Ready && serial.is_none() && !self.profile(&host).is_local() {
+                        r.clone().on_hover_text("weft's helper runs on this host (Python, in memory only: no file of it is left there). Files, the editor, search, git and terminals kept in tmux work through it.");
+                    }
                     if let ConnStatus::Failed(why) = &status {
                         // (A password given, and terminals failed with it too: not said then.)
                         let note = if why.contains(crate::host::ASKPASS_BROKE) { "" } else { "\n\nWithout a password the agent only uses keys / ssh-agent. Terminals work regardless." };

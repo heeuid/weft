@@ -210,7 +210,11 @@ pub(in crate::host) const FIND_PY: &str = r#"PL=$(printf %s "$PY64" | base64 -d 
 pub(in crate::host) const AGENT_BOOT: &str = r#"case ${LC_ALL:-${LC_CTYPE:-$LANG}} in ''|C|POSIX) for l in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do if locale -a 2>/dev/null | grep -qx $l; then LC_ALL=$l; export LC_ALL; break; fi; done;; esac; exec "$P" -u -c "import sys;exec(sys.stdin.buffer.read(int(sys.stdin.buffer.readline())))""#;
 
 pub fn b64(s: &str) -> String {
-    base64::engine::general_purpose::STANDARD.encode(s.as_bytes())
+    b64_bytes(s.as_bytes())
+}
+
+pub fn b64_bytes(b: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(b)
 }
 
 /// Wrap a POSIX script so the command string contains no `"` or `\`: it

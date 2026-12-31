@@ -1809,6 +1809,327 @@ def lsp_stop_all():
         _lsp_end(proc, q, 1.0)
 
 
+# Terminals that outlive the connection: a shell held by tmux (a server of
+# weft's own, "-L weft", none of the user's sessions or settings), seen
+# through its control mode on pipes. weft gets the shell's bytes as they are
+# ({"event": "term", "sid": ..., "open"/"out"/"end": ...}) and draws them
+# itself: nothing of tmux's own shows.
+_terms = {}
+_terms_lock = threading.Lock()
+_TMUX_MIN = (3, 0)
+_TERM_META = ("cursor_x", "cursor_y", "alternate_on", "history_size", "pane_width", "pane_height", "cursor_flag", "insert_flag",
+              "keypad_cursor_flag", "keypad_flag", "wrap_flag", "origin_flag", "scroll_region_upper", "scroll_region_lower",
+              "mouse_standard_flag", "mouse_button_flag", "mouse_all_flag", "mouse_sgr_flag", "bracket_paste_flag", "pane_pid",
+              "alternate_saved_x", "alternate_saved_y")
+
+
+def _term_name(name):
+    """A session's name goes into tmux's command lines: only what weft makes."""
+    if not isinstance(name, str) or not name or len(name) > 100 or not all(c.isalnum() and ord(c) < 128 or c in "-_" for c in name):
+        raise ValueError("not a name of a terminal: %r" % (name,))
+    return name
+
+
+class _TermTurn:
+    """One terminal opened or ended at a time, by any weft's agent: two
+    control clients starting at once end tmux 3.3 to 3.5, and with it every
+    shell it holds. (The lock is on tmux's own socket folder: no file of
+    weft's; it goes with the agent that has it.)"""
+    lock = threading.Lock()
+
+    def __init__(self):
+        self.fd = None
+
+    def __enter__(self):
+        self.lock.acquire()
+        try:
+            import fcntl
+            d = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", "tmux-%d" % os.getuid())
+            try:
+                os.mkdir(d, 0o700)
+            except OSError:
+                pass
+            self.fd = os.open(d, os.O_RDONLY)
+            end = time.time() + 20
+            while time.time() < end:
+                try:
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(0.02)
+        except (ImportError, OSError):
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            os.close(self.fd)
+        self.lock.release()
+
+
+def _tmux(sock):
+    """tmux as weft runs it, or why it cannot be used."""
+    prog = None if os.name == "nt" else _lsp_which("tmux")
+    if not prog:
+        return None, "tmux is not installed there"
+    try:
+        said = subprocess.run([prog, "-V"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10).stdout.decode("utf-8", "replace").strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, "tmux does not run there: %s" % exc
+    num = said.split("-")[-1].split(" ")[-1]
+    parts = num.split(".")
+    major = "".join(c for c in parts[0] if c.isdigit())
+    minor = ""
+    for c in parts[1] if len(parts) > 1 else "":
+        if not c.isdigit():
+            break
+        minor += c
+    # (A development build says "tmux master": new enough. OpenBSD's own
+    # says its system's number: new enough since 6.6.)
+    if major and "openbsd" not in said and (int(major), int(minor or 0)) < _TMUX_MIN:
+        return None, "%s is too old there (%d.%d or newer is needed)" % ((said,) + _TMUX_MIN)
+    return [prog, "-u", "-L", sock or "weft", "-f", "/dev/null"], None
+
+
+def _term_env():
+    """A shell held outlives this agent: nothing of an outer tmux in it."""
+    return {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+
+
+def _term_run(base, *args):
+    return subprocess.run(base + list(args), env=_term_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+
+
+def _term_unescape(data):
+    """%output's text: below a space, and a backslash, in octal."""
+    if b"\\" not in data:
+        return data
+    out = bytearray()
+    parts = data.split(b"\\")
+    out += parts[0]
+    for part in parts[1:]:
+        try:
+            out.append(int(part[:3], 8))
+            out += part[3:]
+        except ValueError:
+            out += b"\\" + part
+    return bytes(out)
+
+
+def _term_idle(pid):
+    """Whether the shell `pid` itself has its terminal (it waits at a
+    prompt; a command it runs would): None when it cannot be told."""
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            v = f.read().rsplit(b")", 1)[1].split()
+        return v[2] == v[5]
+    except (OSError, IndexError):
+        pass
+    try:
+        v = subprocess.run(["ps", "-o", "pgid=", "-o", "tpgid=", "-p", str(pid)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5).stdout.split()
+        return v[0] == v[1] if len(v) == 2 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _term_opened(lines, nonce, new):
+    """What the attaching commands said: how the screen was, as weft's
+    terminal needs it to draw it again."""
+    parts, cur = {}, None
+    for line in lines:
+        if line.startswith(nonce):
+            cur = line[len(nonce):].split(b" ", 1)
+            parts[cur[0]] = [] if len(cur) == 1 else [cur[1]]
+            cur = cur[0]
+        elif cur is not None:
+            parts[cur].append(line)
+    meta = (parts.get(b"meta") or [b""])[0].decode("utf-8", "replace").split("|")
+    res = {"new": new, "meta": dict((k, int(v)) for k, v in zip(_TERM_META, meta) if v.isdigit())}
+    # (The one that runs there: after an upgrade not the one installed.)
+    if len(meta) > len(_TERM_META):
+        res["version"] = meta[len(_TERM_META)]
+    if not new:
+        if "pane_pid" in res["meta"]:
+            res["idle"] = _term_idle(res["meta"]["pane_pid"])
+        res["cwd"] = (parts.get(b"cwd") or [b""])[0].decode("utf-8", "replace")
+        for k in ("history", "main", "screen"):
+            res[k] = base64.b64encode(b"\n".join(parts.get(k.encode(), []))).decode("ascii")
+    return res
+
+
+def _term_pump(sid, base, name, proc, nonce, new, settled):
+    buf, block, first, at = bytearray(), None, [], 0
+    why = ""
+    while True:
+        try:
+            chunk = os.read(proc.stdout.fileno(), 65536)
+        except OSError as exc:
+            why = str(exc)
+            break
+        if not chunk:
+            break
+        buf += chunk
+        end = buf.rfind(b"\n")
+        if end < 0:
+            continue
+        lines = bytes(buf[:end]).split(b"\n")
+        del buf[:end + 1]
+        out = bytearray()
+        for line in lines:
+            if block is not None:
+                # (A line of a pane's text can look like an end: its own
+                # has the numbers the begin had.)
+                if line in (b"%end " + block, b"%error " + block):
+                    if first is not None and line.startswith(b"%error "):
+                        # One of the opening's commands refused: it will not
+                        # be opened (nothing after it is run).
+                        why = b" ".join(first[at:]).decode("utf-8", "replace") or "tmux refused"
+                        proc.kill()
+                    block = None
+                elif first is not None:
+                    first.append(line)
+                    if line == nonce + b"done":
+                        send({"event": "term", "sid": sid, "open": _term_opened(first, nonce, new)})
+                        first = None
+                        settled.set()
+            elif line.startswith(b"%begin "):
+                block, at = line[7:], len(first or [])
+            elif line.startswith(b"%output "):
+                out += _term_unescape(line.split(b" ", 2)[2])
+            elif line.startswith(b"%exit"):
+                why = why or line[6:].decode("utf-8", "replace")
+            elif first is not None and line and not line.startswith(b"%"):
+                why = why or line.decode("utf-8", "replace")
+        if out:
+            send({"event": "term", "sid": sid, "out": base64.b64encode(bytes(out)).decode("ascii")})
+    proc.wait()
+    with _terms_lock:
+        if _terms.get(sid, (None,))[0] is proc:
+            del _terms[sid]
+    try:
+        if new and first is not None:
+            _term_run(base, "kill-session", "-t", "=" + name)
+        gone = _term_run(base, "has-session", "-t", "=" + name).returncode != 0
+    except (OSError, subprocess.TimeoutExpired):
+        gone = False
+    # Not opened at all (its shell gone meanwhile, tmux refused): said so.
+    send({"event": "term", "sid": sid, "end": why, "gone": gone, "opened": first is None})
+    settled.set()
+
+
+def op_term_open(req):
+    """A terminal held by tmux: the session `name` as it is, or a new one
+    running `cmd`. Its screen comes as an "open" event, then its bytes."""
+    _term_name(req["name"])
+    base, why = _tmux(req.get("sock"))
+    if not base:
+        return {"none": why}
+    with _TermTurn():
+        return _term_open(req, base)
+
+
+def _term_open(req, base):
+    import binascii
+    import queue
+    sid, name = req["sid"], req["name"]
+    cols, rows = str(int(req["cols"])), str(int(req["rows"]))
+    new = _term_run(base, "has-session", "-t", "=" + name).returncode != 0
+    if new and req.get("only"):
+        return {"gone": True}
+    nonce = b"@" + binascii.hexlify(os.urandom(12)) + b"@"
+    n, pane = nonce.decode("ascii"), "=%s:" % name
+    meta = n + "meta " + "|".join("#{%s}" % k for k in _TERM_META + ("version",))
+    if new:
+        # One command line: the shell's first bytes come to this client.
+        chain = []
+        for scope, key, val in (("-g", "status", "off"), ("-g", "prefix", "None"), ("-g", "prefix2", "None"), ("-g", "mouse", "off"),
+                                ("-g", "history-limit", str(int(req.get("history") or 20000))), ("-g", "default-terminal", "xterm-256color"),
+                                ("-s", "escape-time", "0"), ("-g", "destroy-unattached", "off"), ("-wg", "automatic-rename", "off"),
+                                ("-wg", "remain-on-exit", "off"), ("-wg", "aggressive-resize", "off"), ("-g", "default-size", cols + "x" + rows)):
+            chain += ["set-option", scope, key, val, ";"]
+        chain += ["new-session", "-s", name, "-x", cols, "-y", rows]
+        # (Its size weft's to say, not a client's: resize-window makes it so.
+        # Set before there is a session, that option ends tmux 3.4.)
+        # (tmux's own name for itself out of the shell: there a `tmux` typed
+        # is the user's, not this one.)
+        chain += ["sh", "-c", "unset TMUX TMUX_PANE TERM_PROGRAM TERM_PROGRAM_VERSION; " + req["cmd"], ";", "resize-window", "-t", pane, "-x", cols, "-y", rows, ";", "display-message", "-p", "-t", pane, meta, ";", "display-message", "-p", n + "done"]
+    else:
+        # Sized, attached and read in one go: what comes after is new.
+        def grab(what, *args):
+            return [";", "display-message", "-p", n + what, ";", "capture-pane", "-p", "-e", "-J", "-t", pane] + list(args)
+        info = _term_run(base, "display-message", "-p", "-t", pane, "#{alternate_on}").stdout.strip()
+        # (Not sized under a full screen program: tmux keeps the shell's
+        # screen, and its cursor, as big as it was until that ends. weft
+        # shows it at that size, and then sizes both.)
+        chain = [] if info == b"1" else ["resize-window", "-t", pane, "-x", cols, "-y", rows, ";"]
+        chain += ["attach-session", "-d", "-t", "=" + name,
+                 ";", "display-message", "-p", "-t", pane, meta, ";", "display-message", "-p", "-t", pane, n + "cwd #{pane_current_path}"] + grab("history", "-S", "-", "-E", "-1")
+        if info == b"1":
+            chain += grab("main", "-a", "-q")
+        chain += grab("screen") + [";", "display-message", "-p", n + "done"]
+    proc = subprocess.Popen(_args(base[:1] + ["-C"] + base[1:] + chain), env=_term_env(), cwd=os.path.expanduser("~"), stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    q = queue.Queue()
+    with _terms_lock:
+        old = _terms.pop(sid, None)
+        _terms[sid] = (proc, q, base, name)
+    if old:
+        old[1].put(None)
+    settled = threading.Event()
+    for fn, args in ((_lsp_writer, (proc, q)), (_term_pump, (sid, base, name, proc, nonce, new, settled))):
+        threading.Thread(target=fn, args=args, daemon=True).start()
+    if not settled.wait(20):
+        proc.kill()
+        settled.wait(5)
+    return {"new": new}
+
+
+def term_send(req):
+    """What is typed, and the terminal's size: in the order they came (on
+    the main loop, no answer)."""
+    with _terms_lock:
+        t = _terms.get(req.get("sid"))
+    if not t:
+        return
+    pane = "=%s:" % t[3]
+    if "cols" in req:
+        t[1].put(("resize-window -t %s -x %d -y %d\n" % (pane, int(req["cols"]), int(req["rows"]))).encode("ascii"))
+    data = base64.b64decode(req.get("data") or "")
+    for i in range(0, len(data), 1024):
+        keys = " ".join("%02x" % b for b in bytearray(data[i:i + 1024]))
+        t[1].put(("send-keys -t %s -H %s\n" % (pane, keys)).encode("ascii"))
+
+
+def op_term_close(req):
+    """The terminal let go; `kill`: its shell ended too (by its name: one
+    left behind has no sid)."""
+    with _terms_lock:
+        t = _terms.pop(req.get("sid"), None)
+    if t:
+        t[1].put(None)
+    if req.get("kill"):
+        base, why = _tmux(req.get("sock"))
+        if base:
+            _term_name(req["name"])
+            with _TermTurn():
+                _term_run(base, "kill-session", "-t", "=" + req["name"])
+    return {}
+
+
+def op_term_list(req):
+    """The shells held for weft, by any weft."""
+    base, why = _tmux(req.get("sock"))
+    if not base:
+        return {"none": why}
+    p = _term_run(base, "list-sessions", "-F", "#{session_name}|#{session_created}|#{session_attached}|#{pane_pid}|#{pane_current_command}|#{pane_current_path}")
+    out = []
+    for line in p.stdout.decode("utf-8", "replace").splitlines():
+        v = line.split("|", 5)
+        if len(v) == 6 and all(c.isalnum() or c in "-_" for c in v[0]):
+            out.append({"name": v[0], "since": int(v[1] or 0), "attached": v[2] != "0", "pid": int(v[3] or 0), "command": v[4], "cwd": v[5]})
+    return {"terms": out}
+
+
 OPS = {
     "hello": op_hello, "list": op_list, "stat": op_stat, "read": op_read, "write": op_write,
     "complete": op_complete, "procs": op_procs, "kill": op_kill, "sys": op_sys, "grep": op_grep, "grep_stop": op_grep_stop,
@@ -1817,6 +2138,7 @@ OPS = {
     "mkdir": op_mkdir, "create": op_create, "rename": op_rename, "delete": op_delete,
     "git": op_git, "lsp_start": op_lsp_start, "lsp_stop": op_lsp_stop,
     "lsp_root": op_lsp_root, "lines": op_lines,
+    "term_open": op_term_open, "term_close": op_term_close, "term_list": op_term_list,
 }
 
 
@@ -1846,6 +2168,9 @@ def main():
             continue
         if isinstance(req, dict) and req.get("op") == "lsp_send":
             lsp_send(req)
+            continue
+        if isinstance(req, dict) and req.get("op") == "term_send":
+            term_send(req)
             continue
         threading.Thread(target=handle, args=(req,), daemon=True).start()
     lsp_stop_all()

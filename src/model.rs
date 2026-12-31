@@ -143,6 +143,14 @@ pub struct AppModel {
     pub auth_prompted: HashSet<String>,
     pub ssh_hosts: Vec<String>,
     pub agent_retried: HashSet<String>,
+    /// Hosts it was said of that they do not hold a terminal, and why.
+    pub held_not_said: HashSet<(String, String)>,
+    /// Closed here while their hosts were opening them: ended once open.
+    pub held_closing: HashMap<u64, String>,
+    /// Hosts whose held terminals wait for them.
+    pub held_retry: HashMap<String, crate::held::Retry>,
+    /// The shells each host holds, as last asked, or why none can be.
+    pub held_there: HashMap<String, Result<Vec<crate::held::HeldThere>, String>>,
     pub last_save: Instant,
     /// Records for the History panel, loaded when it is first shown.
     pub records: Option<Vec<crate::records::Record>>,

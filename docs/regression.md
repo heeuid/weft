@@ -153,6 +153,22 @@ What the numbers don't show:
 | The command that starts a remote shell: any argv parser, fits a command line; the bundle of integration scripts | `host::tests::bootstrap_commands_survive_any_argv_parser`, `bootstrap_fits_the_command_line`, `bundle_sections_are_intact` |
 | Shell integration end to end (integration): bash with its rc in memory, PowerShell, cmd, nushell, login shells, unknown shells guessed, the agent over stdin, closing a pane is quick, PowerShell's block time and cursor | `host::loopback::*` |
 
+## Terminals held on their host
+
+| What | Test |
+|---|---|
+| weft closed and started again: the same shell with its text, blocks and folder, recorded once; what is typed and shown there not in the log; closing its tab ends it; the status bar's "tmux" lit, with its version | `held::tests::a_held_terminal_is_there_after_a_restart` |
+| The connection lost: said, tried again (not over and over where a password is wanted), what was done meanwhile there, nothing typed meanwhile sent late | `held::tests::a_held_terminal_comes_back_with_its_connection` |
+| Several terminals of a host that went: tried once for all, and all come back | `held::tests::a_host_is_tried_once_for_all_its_terminals` |
+| Taken by another weft: this one's tab, closed or opened again, leaves it there | `held::tests::a_shell_another_weft_has_is_left_to_it` |
+| A chosen shell that does not start, held: the login shell, said | `held::tests::a_chosen_shell_that_does_not_start_when_held` |
+| What a program asks its terminal is answered once (tmux answers, but not which modes there are) | `pty::tests::a_held_terminal_answers_only_what_tmux_does_not` |
+| Off, no tmux there, X11 forwarding, or an agent that cannot get in: an ordinary terminal, each reason said once; nothing said where it is off; the status bar's "tmux" struck out, with why | `held::tests::a_host_without_tmux_gets_an_ordinary_terminal` |
+| Its host restarted: a new shell, said; those left there listed, opened and ended | `held::tests::shells_left_on_a_host_are_listed` |
+| The real agent with a real tmux (Linux, macOS, where there is one): several at once, no `$TMUX` in the shell, scrollback, blocks, the same shell, a full screen program and the prompt after it, ended with its tab | `held::tests::a_terminal_held_by_a_real_tmux` |
+| The screen drawn again: scrollback, wrapped lines, colors, cursor, modes, the shell's screen under a full screen program; nonsense from a host | `held::tests::a_held_screen_is_shown_again`, `a_held_full_screen_program_is_shown_again`, `a_held_screen_that_makes_no_sense` |
+| Command blocks find their lines again: another width, lines gone off the top, a command that ended or started meanwhile; none on lines not theirs | `term::kept::tests::*` |
+
 ## Keys, tabs, palette, dialogs
 
 | What | Test |

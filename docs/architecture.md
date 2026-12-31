@@ -67,6 +67,17 @@ App
 |---|---|
 | 서버들, 열린 문서와 보낸 글, 진단(diags), 재시작 기록, 에이전트 | 호버, 포인터가 머문 곳, 읽히면 갈 곳, 참조·심볼 목록 |
 
+**호스트가 붙잡고 있는 터미널**(`src/held.rs`). 패널은 다른 터미널과 같고, `Pty`의 반대쪽만
+다릅니다(`Pty::held`: 이 PC의 프로세스가 아니라 채널).
+
+- 에이전트가 원격에서 `tmux -L weft -f /dev/null -C`(제어 모드)를 파이프로 돌리고, 셸의 바이트만
+  `term` 이벤트로 넘깁니다. tmux의 화면·키·설정은 쓰지 않습니다. 이 PC의 콘솔(ConPTY)도 거치지 않습니다.
+- 다시 붙으면 `weft_core::held::redraw`가 tmux가 준 글과 커서·모드로 화면을 다시 만들고,
+  `Term::take_back`이 명령 블록을 줄 내용으로 제자리에 놓습니다(tmux는 OSC 133을 기억하지 않음).
+  블록의 자리는 `data/held/<이름>.json`에, 세션 이름은 state.json의 탭에 있습니다.
+- 터미널 질의(DA, DSR)에는 tmux가 답하므로 weft는 답하지 않습니다(`Pty::answer`).
+- 입력과 출력은 에이전트 로그에 쓰지 않습니다(`Conn::tell`, `poll`).
+
 **설정.** settings.json은 `Settings`(앱), state.json의 창 몫은 `WindowState`(창: 패널 배치,
 레이아웃, 탭과 세션, 열린 파일)입니다.
 

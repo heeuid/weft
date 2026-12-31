@@ -3281,6 +3281,8 @@ fn the_window_buttons() {
         }
         h.wheel(first.center(), -3.0, Modifiers::NONE);
     }
+    // (Where it is once the scrolling, which glides, has come to rest.)
+    h.frames(20);
     let zoom = h.seen_texts().into_iter().find(|(t, r)| t == "Zoom / restore pane" && r.bottom() < bottom).expect("Zoom in the menu").1;
     h.click(zoom.center());
     h.frames(2);
@@ -7289,7 +7291,7 @@ fn shells_say_what_weft_has_for_them_and_can_be_chosen() {
     h.app.save_shells(&mut crate::app::ShellsWindow { host: Some("lo".into()), remote: unix(&bad), ..Default::default() });
     h.app.new_tab("lo", None);
     assert!(h.wait_for(90.0, |h| h.app.model.shell_choice_off.contains("lo")), "it did not start: {}", log(&h));
-    assert!(log(&h).contains("badsh ended with 3 before its prompt; its login shell instead"), "said: {}", log(&h));
+    assert!(log(&h).contains("badsh ended with code 3 before its prompt; its login shell instead"), "said: {}", log(&h));
     let fourth = h.app.active_pane_id().unwrap();
     assert!(h.wait_for(90.0, |h| h.app.model.panes.get(&fourth).is_some_and(|p| p.term.integrated && p.started_shell.is_none() && !p.exited)), "the login shell instead");
     // A shell weft has nothing for: said; a terminal as any other, and no
