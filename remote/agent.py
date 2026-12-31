@@ -2112,12 +2112,15 @@ def _term_open(req, base):
                                 ("-s", "escape-time", "0"), ("-g", "destroy-unattached", "off"), ("-wg", "automatic-rename", "off"),
                                 ("-wg", "remain-on-exit", "off"), ("-wg", "aggressive-resize", "off"), ("-g", "default-size", cols + "x" + rows)):
             chain += ["set-option", scope, key, val, ";"]
-        chain += ["new-session", "-s", name, "-x", cols, "-y", rows]
+        # (What it runs is long: from this client's environment, not in the
+        # command line, which the server keeps as its own name in `ps`. Out
+        # of tmux's again once the shell has it.)
+        chain += ["set-option", "-g", "update-environment[90]", "WEFT_CMD", ";", "new-session", "-s", name, "-x", cols, "-y", rows]
         # (Its size weft's to say, not a client's: resize-window makes it so.
         # Set before there is a session, that option ends tmux 3.4.)
         # (tmux's own name for itself out of the shell: there a `tmux` typed
         # is the user's, not this one.)
-        chain += ["sh", "-c", "unset TMUX TMUX_PANE TERM_PROGRAM TERM_PROGRAM_VERSION; " + req["cmd"], ";", "set-option", "-p", "-t", pane, "@weft", name, ";", "resize-window", "-t", pane, "-x", cols, "-y", rows, ";", "display-message", "-p", "-t", pane, meta, ";", "display-message", "-p", n + "done"]
+        chain += ["sh", "-c", "unset TMUX TMUX_PANE TERM_PROGRAM TERM_PROGRAM_VERSION; W=$WEFT_CMD; unset WEFT_CMD; eval \"$W\"", ";", "set-environment", "-gu", "WEFT_CMD", ";", "set-environment", "-u", "-t", "=" + name, "WEFT_CMD", ";", "set-option", "-p", "-t", pane, "@weft", name, ";", "resize-window", "-t", pane, "-x", cols, "-y", rows, ";", "display-message", "-p", "-t", pane, meta, ";", "display-message", "-p", n + "done"]
     else:
         # Sized, attached and read in one go: what comes after is new.
         def grab(what, *args):
@@ -2132,7 +2135,10 @@ def _term_open(req, base):
         if info == b"1":
             chain += grab("main", "-a", "-q")
         chain += grab("screen") + [";", "display-message", "-p", n + "done"]
-    proc = subprocess.Popen(_args(base[:1] + ["-C"] + base[1:] + chain), env=_term_env(), cwd=os.path.expanduser("~"), stdin=subprocess.PIPE,
+    env = _term_env()
+    if new:
+        env["WEFT_CMD"] = req["cmd"]
+    proc = subprocess.Popen(_args(base[:1] + ["-C"] + base[1:] + chain), env=env, cwd=os.path.expanduser("~"), stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     q, target = queue.Queue(), [pane]
     with _terms_lock:
