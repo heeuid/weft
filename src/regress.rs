@@ -1027,7 +1027,8 @@ fn a_path_typed_in_files_is_gone_to() {
     assert!(h.wait_for(20.0, |h| h.shows("inner.txt") && h.shows("in ")), "the folder typed, read: what starts so");
     fresh(&mut h);
     h.app.win.side.filter = "./s".into();
-    assert!(h.wait_for(20.0, |h| h.shows("sub/") && h.shows("seen.txt")), "./s: both");
+    assert!(h.wait_for(20.0, |h| h.shows("sub/") && h.shows("seen.txt") && h.app.model.pending.is_empty()), "./s: both");
+    h.frames(2);
     h.click_text("sub/");
     assert_eq!(h.app.win.side.filter, "./sub/", "a folder: gone on into in the filter");
     // (Its tab closed first: the name is then the list's row only, waited
@@ -1068,7 +1069,9 @@ fn a_path_typed_in_files_is_gone_to() {
     std::fs::write(root.join("p (x)+").join("q (y)").join("z.txt"), "x").unwrap();
     fresh(&mut h);
     h.app.win.side.filter = "p \\(x\\)\\+/q".into();
-    assert!(h.wait_for(20.0, |h| h.shows("q (y)/")), "the folder listed");
+    // (Read to its end, as above: the row moves until then.)
+    assert!(h.wait_for(20.0, |h| h.shows("q (y)/") && h.app.model.pending.is_empty()), "the folder listed");
+    h.frames(2);
     h.click_text("q (y)/");
     assert_eq!(h.app.win.side.filter, "p \\(x\\)\\+/q \\(y\\)/");
     assert!(h.wait_for(20.0, |h| h.shows("z.txt")), "what is in it");
