@@ -85,6 +85,8 @@ pub(crate) enum Cmd {
     PanelSplit(Region, bool),
     /// Start the newest weft (a new build or install) with the same tabs and settings.
     Restart,
+    /// "Notifications…": what was said in toasts.
+    Notices,
     /// "Graphics backend…": how weft draws, from the next start.
     Graphics,
     /// Open a serial port (UART) of this PC or a remote host in a tab.
@@ -192,6 +194,7 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::ThemePicker, "theme", "Theme…", &[]),
     (Cmd::Fonts, "fonts", "Fonts… (terminal font, icon font)", &[]),
     (Cmd::History, "history", "History: search every command and its output", &["Ctrl+Shift+H"]),
+    (Cmd::Notices, "notifications", "Notifications… (the messages weft showed in the corner, to read again)", &[]),
     (Cmd::Records, "privacy", "Privacy… (records, logs, passwords in memory)", &[]),
     (Cmd::Help, "help", "Help: all commands and keys", &["F1"]),
     (Cmd::Features, "features", "Help: what each feature does", &[]),
@@ -357,7 +360,7 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
         | Cmd::Fonts
         | Cmd::MarkdownBreaks => "Look",
         Cmd::Records | Cmd::Settings | Cmd::SettingsWindow | Cmd::RemotePython | Cmd::Shells | Cmd::Graphics | Cmd::AgentLog | Cmd::Keys | Cmd::Restart | Cmd::ConfirmUnsaved | Cmd::ConfirmRunning => "Privacy, settings and keys",
-        Cmd::Help | Cmd::Features | Cmd::Palette | Cmd::About | Cmd::DisplayTest | Cmd::Trace => "Help",
+        Cmd::Help | Cmd::Features | Cmd::Palette | Cmd::About | Cmd::Notices | Cmd::DisplayTest | Cmd::Trace => "Help",
     }
 }
 
@@ -455,6 +458,7 @@ pub(in crate::ui_panels) fn seen_in_terminal(c: Cmd) -> bool {
         | Cmd::Features
         | Cmd::Palette
         | Cmd::About
+        | Cmd::Notices
         | Cmd::DisplayTest
         | Cmd::Trace => false,
     }
@@ -785,6 +789,9 @@ impl App {
             }
             Cmd::RemotePython => self.model.python_window = Some(self.model.settings.remote_python.join("\n")),
             Cmd::Shells => self.open_shells_window(),
+            Cmd::Notices => {
+                self.win.notices_window.get_or_insert_default();
+            }
             Cmd::SettingsWindow => self.open_settings_window(crate::settings_ui::Page::General),
             Cmd::Settings => {
                 // None yet (nothing changed since weft was installed): made.

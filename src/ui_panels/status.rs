@@ -27,6 +27,7 @@ impl App {
             // under the right side.
             let width = ui.available_width();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.notices_button(ui);
                 // Sizes, always at hand: clicking doesn't close anything; the value resets.
                 let mut step: Option<Cmd> = None;
                 // A newer weft was built or installed: restart into it here.

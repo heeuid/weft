@@ -137,6 +137,8 @@ pub struct WindowView {
     pub pane_drag: Option<usize>,
     pub actions: Vec<Action>,
     pub toasts: Vec<Toast>,
+    /// "Notifications…", while open.
+    pub notices_window: Option<crate::notices::NoticesView>,
     pub palette: Option<PaletteState>,
     pub connect: Option<ConnectState>,
     /// Theme picker popup, anchored below the button (rect) that opened it.
@@ -262,6 +264,7 @@ impl WindowView {
             pane_drag: None,
             actions: Vec::new(),
             toasts: Vec::new(),
+            notices_window: None,
             palette: None,
             connect: None,
             theme_menu: None,

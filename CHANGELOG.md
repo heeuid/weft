@@ -17,6 +17,9 @@ Added
   alone. "tmux" in the status bar tells whether the terminal in front is
   held (struck out: not); on hover, by which tmux, or why not. Closing a
   tab ends its shell; those left are listed in "Shells…".
+- **Notifications**: the messages weft shows in the corner can be read
+  again: the bell at the right end of the status bar (marked when there
+  are new ones), or "Notifications…" in the command palette.
 
 ## 0.22.3
 

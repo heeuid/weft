@@ -182,7 +182,7 @@ const FEATURES_KO: &[(&str, &str)] = &[
          에디터 탭이나 사이드 패널의 보기를 탭 줄 밖으로 끌어 패널 위에 놓으면 그 자리에 새 에디터(사이드 패널)로 열림. 페인은 하나여도 제목 줄이 있음. \
          터미널 페인은 헤더를 끌어 같은 탭의 다른 페인 가장자리(그쪽으로 분할)나 가운데(자리 바꾸기)에 놓습니다. \
          탭 이동: Alt+1…8 / Alt+9(마지막; Mac은 ⌘1…9), Ctrl+Tab / Ctrl+Shift+Tab, 탭 닫기 Ctrl+F4(Mac은 ⌘W): 키보드가 있는 패널(터미널, 에디터, 사이드; 사이드의 보기는 닫히지 않음)의 탭에. 탭 줄 끝의 개수(3 tabs ▾, Ctrl+Shift+A)는 모든 탭 목록(전체 이름으로 찾아 전환·닫기). 탭 이름: 탭 더블클릭이나 우클릭 Rename tab…(비우면 호스트 · 폴더로). 분할된 페인 크기: Alt+Shift+←↑→↓. 상태바 왼쪽 끝은 창의 버튼: ☰ 모든 명령, 터미널, 사이드 패널, 에디터, 팔레트, ?, Aa = 터미널 폰트와 아이콘 폰트 \
-         (내장 Nerd Font, data/fonts, 설치된 폰트), 해/달 = 테마. 상태바의 A− A+ = 글자 크기, − % + = 화면 배율. 도움말·설정·단축키·시리얼 로그 팝업 제목 줄의 에디터 버튼 = 에디터 탭으로 열기(탭의 버튼으로 다시 팝업, 탭 ✕ = 닫기). \
+         (내장 Nerd Font, data/fonts, 설치된 폰트), 해/달 = 테마. 상태바 오른쪽 끝의 종 = 지나간 알림 목록. 상태바의 A− A+ = 글자 크기, − % + = 화면 배율. 도움말·설정·단축키·시리얼 로그 팝업 제목 줄의 에디터 버튼 = 에디터 탭으로 열기(탭의 버튼으로 다시 팝업, 탭 ✕ = 닫기). \
          폰트에 없는 글자(다른 나라 문자 등)는 이 컴퓨터에 설치된 폰트에서 찾아 보여 줍니다.",
     ),
     (
@@ -326,7 +326,7 @@ const FEATURES_EN: &[(&str, &str)] = &[
          A pane alone has a title bar too. Drag a terminal pane's header to \
          another pane's edge (split that way) or middle (swap). Tabs: Alt+1…8 / Alt+9 (the last; ⌘1…9 on a Mac), Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+F4 closes one (⌘W on a Mac), in the panel the keyboard is in (the terminal, an editor, the side panel; its views do not close); the count at the tab row's end (3 tabs ▾, Ctrl+Shift+A) lists every tab (whole names, to find one, switch to it or close it). A tab's name: double-click it, or Rename tab… on a right click (empty: its host and folder). Split panes' size: \
          Alt+Shift+←↑→↓. The window's buttons start the status bar: ☰ every command, the terminal, the side panel, the editor, the palette, ?, Aa = the terminal's font and the icon font (built-in Nerd Font, data/fonts, installed fonts), sun/moon = \
-         the theme. In the status bar, A− A+ = text size, − % + = zoom. Help, Settings, Keyboard shortcuts and the serial log open in the editor as a tab by the editor button in their title bar (the tab's button makes a popup again, its × closes them). A character the fonts lack (another script) is drawn with a font \
+         the theme. In the status bar, the bell at the right end = the messages shown before, A− A+ = text size, − % + = zoom. Help, Settings, Keyboard shortcuts and the serial log open in the editor as a tab by the editor button in their title bar (the tab's button makes a popup again, its × closes them). A character the fonts lack (another script) is drawn with a font \
          installed on this computer that has it.",
     ),
     (

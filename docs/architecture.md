@@ -268,7 +268,7 @@ egui의 `Panel`/`Window`와 헷갈리지 않게: egui `TopBottomPanel`은 상태
 | 터미널 | 작업 화면(페인 트리) | 패널 하나(`win.tabs`) | 붙음, 늘 하나 |
 | 에디터 | 파일, 메모, diff·blame(Git), 이미지 | 에디터 패널들이 함께(`win.editor.tabs`), 보이는 탭은 패널마다 | 붙음, 여럿 가능 |
 | 사이드 | Files, Git, Commands, History, Search, Procs, Outline | 사이드 패널들이 함께(고정 7개), 보이는 탭은 패널마다 | 붙음, 여럿 가능 |
-| 도구 | Help, Settings, Keyboard shortcuts, Memos, Fonts, Privacy, Shells, Python, Graphics, Display test, Serial console, Serial log | 창마다(`win`) | 떠 있음 |
+| 도구 | Help, Settings, Keyboard shortcuts, Memos, Fonts, Privacy, Notifications, Shells, Python, Graphics, Display test, Serial console, Serial log | 창마다(`win`) | 떠 있음 |
 
 도구 패널 중 오래 보는 것(Help, Settings, Keyboard shortcuts, Serial log: `Tool::dockable`)은
 에디터에 탭으로 열 수 있습니다(규칙 4, 5에서 함; VS Code와 Windows Terminal은 설정을 탭으로

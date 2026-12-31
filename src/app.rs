@@ -2534,6 +2534,7 @@ impl App {
                 last_save: Instant::now(),
                 records: None,
                 records_window: None,
+                notices: Default::default(),
                 graphics_window: None,
                 graphics: String::new(),
                 python_window: None,
@@ -3908,6 +3909,7 @@ impl App {
     pub fn toast(&mut self, text: impl Into<String>, kind: ToastKind) {
         let text = text.into();
         self.model.data.log(&format!("toast: {text}"));
+        self.model.notices.add(&text, kind, crate::records::now());
         self.win.toasts.push(Toast { text, kind, at: Instant::now() });
         if self.win.toasts.len() > 5 {
             let i = self.win.toasts.iter().position(|t| t.kind != ToastKind::Error).unwrap_or(0);

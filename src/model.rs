@@ -156,6 +156,8 @@ pub struct AppModel {
     pub records: Option<Vec<crate::records::Record>>,
     /// The records settings window is open (with sizes measured on opening).
     pub records_window: Option<Vec<(crate::records::Item, u64)>>,
+    /// What was said in toasts, in any window.
+    pub notices: crate::notices::Notices,
     /// "Graphics backend…": the choice being made ("auto", "wgpu", "opengl").
     pub graphics_window: Option<String>,
     /// What draws, as weft started: the backend, GPU and driver.

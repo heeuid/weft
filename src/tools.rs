@@ -29,14 +29,15 @@ pub enum Tool {
     Graphics,
     Shells,
     Settings,
+    Notices,
     Help,
 }
 
 impl Tool {
     /// Every one, in the order Esc closes them: the smaller ones (opened
     /// from the others) first, Settings and Help last.
-    pub const ALL: [Tool; 12] =
-        [Tool::DisplayTest, Tool::Serial, Tool::Fonts, Tool::Memos, Tool::Keys, Tool::Privacy, Tool::SerialLog, Tool::Python, Tool::Graphics, Tool::Shells, Tool::Settings, Tool::Help];
+    pub const ALL: [Tool; 13] =
+        [Tool::DisplayTest, Tool::Serial, Tool::Fonts, Tool::Memos, Tool::Keys, Tool::Privacy, Tool::SerialLog, Tool::Python, Tool::Graphics, Tool::Shells, Tool::Notices, Tool::Settings, Tool::Help];
 
     /// Its title: its window's, and its egui id (`widgets::dialog`).
     pub fn title(self) -> &'static str {
@@ -52,6 +53,7 @@ impl Tool {
             Tool::Graphics => "Graphics backend",
             Tool::Shells => "Shells",
             Tool::Settings => "Settings",
+            Tool::Notices => "Notifications",
             Tool::Help => "Help",
         }
     }
@@ -86,6 +88,7 @@ impl Tool {
             Cmd::RemotePython => Tool::Python,
             Cmd::Graphics => Tool::Graphics,
             Cmd::DisplayTest => Tool::DisplayTest,
+            Cmd::Notices => Tool::Notices,
             Cmd::Serial => Tool::Serial,
             Cmd::SerialLog => Tool::SerialLog,
             _ => return None,
@@ -116,6 +119,7 @@ impl App {
             Tool::Graphics => self.model.graphics_window.is_some(),
             Tool::Shells => self.model.shells_window.is_some(),
             Tool::Settings => self.model.settings_window.is_some(),
+            Tool::Notices => self.win.notices_window.is_some(),
             Tool::Help => self.win.help.is_some(),
         }
     }
@@ -302,6 +306,7 @@ impl App {
                     self.save_settings();
                 }
             }
+            Tool::Notices => self.win.notices_window = None,
             Tool::Help => self.win.help = None,
         }
     }

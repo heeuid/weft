@@ -12,3 +12,4 @@ mod records_window;
 mod auth_dialog;
 mod menus;
 mod toasts;
+mod notices_window;

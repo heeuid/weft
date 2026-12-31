@@ -41,6 +41,8 @@ pub enum Icon {
     Diff,
     /// A bar: "hide" (as JetBrains' tool windows').
     Minus,
+    /// Notifications.
+    Bell,
 }
 
 pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -63,6 +65,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             let pts = vec![at(4.0, 2.0), at(9.5, 2.0), at(12.5, 5.0), at(12.5, 14.0), at(4.0, 14.0)];
             p.add(Shape::closed_line(pts, st));
             line(&[(9.5, 2.0), (9.5, 5.0), (12.5, 5.0)]);
+        }
+        Icon::Bell => {
+            line(&[(3.0, 11.5), (4.5, 9.5), (4.5, 6.5), (5.5, 4.0), (8.0, 3.0), (10.5, 4.0), (11.5, 6.5), (11.5, 9.5), (13.0, 11.5), (3.0, 11.5)]);
+            line(&[(6.5, 13.5), (9.5, 13.5)]);
         }
         Icon::ChevronRight => line(&[(6.0, 4.0), (10.0, 8.0), (6.0, 12.0)]),
         Icon::ChevronDown => line(&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]),

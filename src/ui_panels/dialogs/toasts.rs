@@ -11,11 +11,7 @@ impl App {
         let mut closed = None;
         egui::Area::new(self.win.id("toasts")).anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -36.0)).order(egui::Order::Tooltip).show(ctx, |ui| {
             for (i, t) in self.win.toasts.iter_mut().enumerate() {
-                let col = match t.kind {
-                    ToastKind::Info => theme::accent(),
-                    ToastKind::Ok => theme::success(),
-                    ToastKind::Error => theme::error(),
-                };
+                let col = notices_window::kind_color(t.kind);
                 let shown = egui::Frame::new().fill(theme::bg_raised()).stroke(Stroke::new(1.0_f32, theme::border())).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
                     ui.set_max_width(380.0);
                     let r = ui.add(egui::Label::new(RichText::new(&t.text).size(12.5).color(theme::text())).selectable(false));
