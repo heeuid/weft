@@ -1608,6 +1608,12 @@ print(json.dumps([len(rg),len(gr)]))"#
             // SAFETY: openpty fills the two descriptors and the name.
             let rc = unsafe { libc::openpty(&mut master, &mut slave, name.as_mut_ptr(), std::ptr::null_mut(), std::ptr::null_mut()) };
             assert_eq!(rc, 0, "a pseudo-terminal");
+            // (Not handed on to what other tests start meanwhile: held
+            // there too, it would not be unplugged when closed here.)
+            for fd in [master, slave] {
+                // SAFETY: our descriptors, just opened.
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+            }
             // SAFETY: the name is NUL-ended by openpty.
             let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_string_lossy().into_owned();
             (master, slave, name)

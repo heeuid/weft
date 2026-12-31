@@ -7778,9 +7778,10 @@ fn a_diff_tab_stages_unstages_and_discards_lines() {
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap().replace("\r\n", "\n"), "one\nTWO\nthree\nfour\nfive\n", "the staged line kept");
     // The staged diff: unstaged by its hunk.
     h.app.open_diff("local", &root, crate::diffview::DiffSpec::Staged(vec!["a.txt".into()]), false);
-    assert!(h.wait_for(15.0, |h| h.has("TWO") && h.has("Unstage hunk")), "{:?}", texts(&h));
+    // (Its buttons wait too while a diff is read again.)
+    assert!(h.wait_for(15.0, |h| idle(h) && settled(h) && h.has("TWO") && h.has("Unstage hunk")), "{:?}", texts(&h));
     h.click(h.at_exact("Unstage hunk"));
-    assert!(h.wait_for(15.0, |h| idle(h) && out(&dir, &["diff", "--cached"]).is_empty()), "unstaged: {}", out(&dir, &["diff", "--cached"]));
+    assert!(h.wait_for(15.0, |h| idle(h) && out(&dir, &["diff", "--cached"]).is_empty()), "unstaged: {} {:?} settled {} {:?}", out(&dir, &["diff", "--cached"]), toasts(&h), settled(&h), texts(&h));
     assert!(out(&dir, &["diff"]).contains("+TWO"), "kept in the work tree");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -8739,6 +8740,9 @@ fn editor_with_a_language_server(host: &str, profiles: serde_json::Value) {
     assert!(saved.contains("hover_size"), "saved: {saved}");
     let grown = grown.unwrap();
     h.double_click(grown.max - egui::vec2(3.0, 3.0));
+    // (Back on it, smaller now: off it, it goes after half a second, which
+    // a busy PC can take for these frames.)
+    h.hover(rect.center());
     h.frames(3);
     assert!(h.app.model.settings.hover_size.is_none(), "a double click on the corner: the size that fits again");
     assert!(h.app.win.lsp.shown.as_ref().is_some_and(|s| (s.rect.size() - rect.size()).length() < 1.0), "as it was");
