@@ -2232,6 +2232,9 @@ impl App {
             ui.add_space(4.0);
             let host_local = page.host.is_empty() || self.profile(&page.host).is_local();
             let ls = &mut self.model.settings.lsp;
+            // (The checkbox before each name, the button after the command.)
+            let names_w = crate::widgets::widest(ui, lsp::LANGUAGES.iter().map(|l| l.name), 14.0) + 30.0;
+            let command_w = (ui.available_width() - names_w - 60.0 - 2.0 * 12.0 - 8.0).max(80.0);
             egui::Grid::new("lsp-langs").num_columns(3).striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
                 for lang in lsp::LANGUAGES {
                     let host = if page.host.is_empty() { "\u{0}" } else { page.host.as_str() };
@@ -2254,7 +2257,7 @@ impl App {
                     } else {
                         join_args(&r.cmds[0])
                     };
-                    ui.add(egui::Label::new(RichText::new(shown).monospace().size(11.5).color(if set { theme::text() } else { theme::text_faint() })).truncate())
+                    crate::widgets::cell(ui, command_w, egui::Label::new(RichText::new(shown).monospace().size(11.5).color(if set { theme::text() } else { theme::text_faint() })).truncate())
                         .on_hover_text("the programs tried in order, each with its arguments: the first found is started");
                     if ui.button(if set { "Edit…" } else { "Set…" }).clicked() {
                         page.edit = Some(LspEdit {

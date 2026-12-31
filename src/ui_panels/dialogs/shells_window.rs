@@ -1,6 +1,7 @@
 //! Shells: what weft has in each shell, and the shell used here and on each host.
 
 use super::*;
+use crate::widgets::{cell, widest};
 
 /// "End all" waits this long for its second press.
 const ARMED: std::time::Duration = std::time::Duration::from_secs(5);
@@ -145,11 +146,24 @@ impl App {
                     Some(Ok(all)) if !all.is_empty() => {
                         ui.add_space(4.0);
                         ui.label(RichText::new("Held there now").strong());
+                        // The folder gets the room the others leave.
+                        let whens: Vec<String> = all.iter().map(|t| crate::records::local_time(t.since as f64)).collect();
+                        let command_w = widest(ui, all.iter().map(|t| t.command.as_str()), 12.0).min(140.0);
+                        let when_w = widest(ui, whens.iter().map(String::as_str), 11.5);
+                        let mut acts_w = widest(ui, ["open here"], 11.5);
+                        if here.iter().any(|h| !h) {
+                            acts_w = acts_w.max(100.0);
+                        }
+                        if all.iter().zip(&here).any(|(t, here)| t.attached && !here) {
+                            acts_w = 110.0 + widest(ui, ["open in another weft"], 11.5);
+                        }
+                        let room = (ui.available_width() - command_w - when_w - acts_w - 3.0 * 12.0 - 8.0).max(80.0);
+                        let cwd_w = widest(ui, all.iter().map(|t| t.cwd.as_str()), 11.5).min(room);
                         egui::Grid::new("shells_held").num_columns(4).striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
-                            for (t, here) in all.iter().zip(&here) {
-                                ui.label(RichText::new(&t.command).size(12.0));
-                                ui.add(egui::Label::new(dim(&t.cwd)).truncate());
-                                ui.label(dim(&crate::records::local_time(t.since as f64)));
+                            for ((t, here), when) in all.iter().zip(&here).zip(&whens) {
+                                cell(ui, command_w, egui::Label::new(RichText::new(&t.command).size(12.0)).truncate());
+                                cell(ui, cwd_w, egui::Label::new(dim(&t.cwd)).truncate());
+                                ui.label(dim(when)).on_hover_text("since");
                                 ui.horizontal(|ui| {
                                     if *here {
                                         ui.label(dim("open here"));
@@ -196,15 +210,19 @@ impl App {
                     "weft's shell integration tells it where each prompt and command starts and ends, a command's exit code and the folder. It is whole in some shells, partial in others, and there is none for the rest: there a terminal works as any other, without what is listed.",
                 ));
                 ui.add_space(4.0);
+                // Its long columns share the window's width.
+                let short_w = widest(ui, ["Integration"], 12.0) + 4.0;
+                let rest = (ui.available_width() - short_w - 3.0 * 12.0 - 8.0).max(240.0);
+                let [name_w, missing_w, where_w] = [0.28, 0.44, 0.28].map(|part| (rest * part).floor());
                 egui::Grid::new("shells_table").num_columns(4).striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
                     for h in ["Shell", "Integration", "Not there", "Where"] {
                         ui.label(RichText::new(h).strong().size(12.0));
                     }
                     ui.end_row();
                     for i in SHELLS {
-                        ui.label(RichText::new(i.title).size(12.0));
+                        cell(ui, name_w, egui::Label::new(RichText::new(i.title).size(12.0)).wrap());
                         ui.label(RichText::new(if i.support == ShellSupport::Full { "full" } else { "partial" }).size(12.0));
-                        ui.add(egui::Label::new(dim(&if i.missing.is_empty() { "nothing".to_string() } else { i.missing.join("; ") })).wrap());
+                        cell(ui, missing_w, egui::Label::new(dim(&if i.missing.is_empty() { "nothing".to_string() } else { i.missing.join("; ") })).wrap());
                         let mut place = Vec::new();
                         if i.local_windows {
                             place.push("local (Windows)");
@@ -215,13 +233,13 @@ impl App {
                         if i.remote {
                             place.push("remote");
                         }
-                        ui.label(dim(&place.join(", ")));
+                        cell(ui, where_w, egui::Label::new(dim(&place.join(", "))).wrap());
                         ui.end_row();
                     }
-                    ui.label(RichText::new("any other (tcsh, csh, xonsh, elvish, ...)").size(12.0));
+                    cell(ui, name_w, egui::Label::new(RichText::new("any other (tcsh, csh, xonsh, elvish, ...)").size(12.0)).wrap());
                     ui.label(RichText::new("none").size(12.0));
-                    ui.add(egui::Label::new(dim(&NOT_INTEGRATED.join("; "))).wrap());
-                    ui.label(dim("works as a plain terminal"));
+                    cell(ui, missing_w, egui::Label::new(dim(&NOT_INTEGRATED.join("; "))).wrap());
+                    cell(ui, where_w, egui::Label::new(dim("works as a plain terminal")).wrap());
                     ui.end_row();
                 });
                 ui.add_space(4.0);

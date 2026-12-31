@@ -512,6 +512,22 @@ pub fn text_fit(p: &egui::Painter, pos: egui::Pos2, text: &str, font: FontId, co
     p.galley(pos2(pos.x, pos.y - g.size().y / 2.0), g, color);
 }
 
+/// A label in a grid's column `width` wide, wrapped or cut there. (Left to
+/// the grid, such a column stays as narrow as it was first drawn, whatever
+/// room there is.)
+pub fn cell(ui: &mut Ui, width: f32, label: egui::Label) -> egui::Response {
+    ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(width);
+        ui.add(label)
+    })
+    .inner
+}
+
+/// The widest of these texts, each on one line.
+pub fn widest<'a>(ui: &Ui, texts: impl IntoIterator<Item = &'a str>, size: f32) -> f32 {
+    texts.into_iter().map(|t| text_width(ui.painter(), t, FontId::proportional(size))).fold(0.0, f32::max).ceil()
+}
+
 /// Width of a single line of text.
 pub fn text_width(p: &egui::Painter, text: &str, font: FontId) -> f32 {
     p.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE).size().x
