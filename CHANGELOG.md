@@ -5,6 +5,14 @@ the palette's "About weft". Each release is tagged `v<version>` in git.
 The middle number goes up when something new is added, the last one
 when things are fixed or what is there made better.
 
+## 0.23.2
+
+Changed
+- The command palette is easier to look through: its commands are under
+  headings by what they are about, their names stand out from what is
+  said of them, and it is wider. Typing still puts the best match first.
+  The ☰ menu, Help and Keyboard shortcuts have the same, smaller groups.
+
 ## 0.23.1
 
 Changed
