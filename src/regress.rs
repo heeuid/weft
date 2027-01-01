@@ -59,9 +59,32 @@ fn palette_reopens_full_height_at_the_top() {
     h.command("palette");
     h.frames(2);
     assert!(h.shows("New tab (same host)"), "starts at the top");
-    for row in ["Split down", "Go to tab 3", "Go to tab 6"] {
+    for row in ["Go to the last tab", "Split down", "Focus mode"] {
         assert!(h.shows(row), "\"{row}\" fits: the list is tall again");
     }
+    // By group, each under its heading. Typed, no groups: the best match
+    // first.
+    let (tabs, panes) = (h.at_exact("Tabs and windows").y, h.at_exact("Panes").y);
+    assert!(tabs < h.at("New tab (same host)").y && h.at("Go to the last tab").y < panes && panes < h.at("Split right").y);
+    assert!(h.shows("Go to tab 1 (and 2 to 8") && !h.shows("Go to tab 2"), "one for the eight");
+    h.type_text("tab 6");
+    h.frames(2);
+    assert!(!h.has("Panes") && h.shows("Go to tab 6"));
+    let row = h.find("Go to tab 6").unwrap();
+    assert!(h.texts.iter().filter(|t| (t.1.left() - row.left()).abs() < 2.0 && t.1.bottom() > tabs).all(|t| t.1.top() >= row.top()), "the first row");
+    h.key(Key::Escape, Modifiers::NONE);
+    // Down goes over a heading, from a group's last to the next one's
+    // first, and what is marked is what is run.
+    h.command("palette");
+    h.frames(2);
+    let tabs = h.texts.iter().filter(|(_, r)| r.center().y > tabs && r.center().y < panes && (r.left() - h.find("New tab (same host)").unwrap().left()).abs() < 2.0).count();
+    for _ in 0..tabs {
+        h.key(Key::ArrowDown, Modifiers::NONE);
+    }
+    let was = h.app.win.pane_rects.len();
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frames(3);
+    assert_eq!(h.app.win.pane_rects.len(), was + 1, "Split right, the first of Panes");
 }
 
 /// Removing a key in Keyboard shortcuts leaves every row where it was.

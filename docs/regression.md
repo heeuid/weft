@@ -249,7 +249,7 @@ What the numbers don't show:
 | A serial log view as text, with times and > before what was sent; which way each choice shows | `serial_log::tests::a_view_as_text` |
 | Ctrl+Shift+Z is redo in a text field | `ui_panels::commands::tests::redo_key_stays_with_a_text_field` |
 | Tab drag reorder; narrow tab rows; tabs too wide share the room (the widest give up first); which tabs a tab's menu closes | `ui_panels::strip::tests::dragged_tab_lands_between_tabs`, `narrow_tab_rows_keep_the_open_tab`, `wide_tabs_give_up_room_first`, `app::terminals::close_tests::*` |
-| Palette reopens full height, at the top | `regress::palette_reopens_full_height_at_the_top` |
+| Palette reopens full height, at the top; nothing typed: by group under headings (the arrows go over them; one row for "Go to tab" 1 to 8), typed: the best match first, no groups | `regress::palette_reopens_full_height_at_the_top` |
 | Palette: fuzzy by default; text, glob, regex; mode kept | `ui_panels::palette::tests::the_palette_matches_fuzzy_text_glob_or_regex`, `regress::the_palette_is_fuzzy_and_its_mode_is_kept` |
 | Version in Help and About; the version line; CHANGELOG has it | `regress::the_version_is_shown`, `version::tests::the_version_line` |
 | Display test: its pages fit, open from Help, show their lines; the logo in pixels | `display_test::tests::the_pages_fit_their_terminal`, `regress::the_display_test_window_shows_its_pages` |

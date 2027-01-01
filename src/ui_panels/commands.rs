@@ -125,21 +125,21 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::RenameTab, "rename_tab", "Rename this tab (empty: its host and folder again)", &[]),
     (Cmd::Connect, "connect", "Connect to host…", &["Ctrl+Shift+N"]),
     (Cmd::Serial, "serial", "Serial console… (UART: a COM port here or a /dev/tty port on the session's host)", &[]),
-    (Cmd::SerialLog, "serial_log", "Serial console log: what each serial console sent and was sent, with times (text or raw, input / output, search)", &[]),
-    (Cmd::KeepShells, "keep_shells", "Terminals on this host go on when weft or the connection ends: on/off (tmux there; new tabs)", &[]),
+    (Cmd::SerialLog, "serial_log", "Serial console log (what each serial console sent and was sent, with times: text or raw, search)", &[]),
+    (Cmd::KeepShells, "keep_shells", "Keep this host's terminals going: on / off (when weft or the connection ends; tmux there; new tabs)", &[]),
     (Cmd::EndShellsAndQuit, "end_shells_and_quit", "Close weft and end its remote terminals (closed as usual, they go on there)", &[]),
-    (Cmd::X11, "x11", "X11 forwarding on/off for this host (GUI programs there show here; new tabs)", &[]),
+    (Cmd::X11, "x11", "X11 forwarding for this host: on / off (GUI programs there show here; new tabs)", &[]),
     (Cmd::SplitRight, "split_right", "Split right", &["Ctrl+Shift+D"]),
     (Cmd::SplitDown, "split_down", "Split down", &["Ctrl+Shift+E"]),
     (Cmd::ClosePane, "close_pane", "Close pane", &["Ctrl+Shift+W"]),
     (Cmd::CloseTab, "close_tab", "Close this tab (in the panel with the keyboard: the terminal, an editor)", &["Ctrl+F4"]),
     (Cmd::Zoom, "zoom", "Zoom / restore pane", &["Ctrl+Shift+Z"]),
-    (Cmd::FocusMode, "focus_mode", "Focus mode: terminals only (again to leave)", &["Ctrl+Shift+Enter"]),
+    (Cmd::FocusMode, "focus_mode", "Focus mode (terminals only; again to leave)", &["Ctrl+Shift+Enter"]),
     (Cmd::NextTab, "next_tab", "Next tab", &["Ctrl+Tab"]),
     (Cmd::PrevTab, "prev_tab", "Previous tab", &["Ctrl+Shift+Tab"]),
     (Cmd::MinimizeWindows, "minimize_windows", "Minimize the open popups (Help, Settings…) into the status bar", &[]),
     (Cmd::RestoreWindows, "restore_windows", "Bring back the minimized popups (from the status bar)", &[]),
-    (Cmd::TabList, "tab_list", "Search tabs: every tab in a list, to switch to or close (the count at the tab bar's end, 3 tabs ▾)", &["Ctrl+Shift+A"]),
+    (Cmd::TabList, "tab_list", "Search tabs (every tab in a list, to switch to or close: the count at the tab bar's end, N tabs ▾)", &["Ctrl+Shift+A"]),
     (Cmd::GoTab(0), "tab_1", "Go to tab 1", &["Alt+1"]),
     (Cmd::GoTab(1), "tab_2", "Go to tab 2", &["Alt+2"]),
     (Cmd::GoTab(2), "tab_3", "Go to tab 3", &["Alt+3"]),
@@ -159,12 +159,12 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::FocusDown, "focus_down", "Focus the pane below (split)", &["Alt+Down"]),
     (Cmd::Composer, "composer", "Open composer (GUI command line)", &["Ctrl+Space"]),
     (Cmd::Find, "find", "Find in scrollback", &["Ctrl+Shift+F"]),
-    (Cmd::GitView, "git", "Git: the changes, to stage and commit (the Git tab)", &["Ctrl+Shift+G"]),
+    (Cmd::GitView, "git", "Git (the changes, to stage and commit: the Git tab)", &["Ctrl+Shift+G"]),
     (Cmd::NextChange, "next_change", "Git: the next change in the diff shown", &["F7", "Alt+F5"]),
     (Cmd::PrevChange, "prev_change", "Git: the previous change in the diff shown", &["Shift+F7", "Shift+Alt+F5"]),
     (Cmd::Definition, "definition", "Editor: go to the definition of the word at the cursor (language server; Ctrl+click a word too)", &["F12"]),
     (Cmd::References, "references", "Editor: the references of the word at the cursor, in Search (language server)", &["Shift+F12"]),
-    (Cmd::Outline, "outline", "Outline: the symbols of the editor's file, to go to one (language server)", &[]),
+    (Cmd::Outline, "outline", "Outline (the symbols of the editor's file, to go to one: language server)", &[]),
     (Cmd::NextProblem, "next_problem", "Editor: the next problem the language server found", &["F8"]),
     (Cmd::PrevProblem, "prev_problem", "Editor: the previous problem the language server found", &["Shift+F8"]),
     (Cmd::GoBack, "go_back", "Editor: back to where Go to definition was asked from (the mouse's back button too)", &["Ctrl+Alt+-"]),
@@ -172,7 +172,7 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::GitCommit, "git_commit", "Git: commit what is staged (in the commit message)", &["Ctrl+Enter"]),
     (Cmd::Copy, "copy", "Copy the selection (in a terminal; nothing selected, Ctrl+C is ^C there)", &["Ctrl+C", "Ctrl+Shift+C"]),
     (Cmd::Paste, "paste", "Paste into the terminal (bracketed paste)", &["Ctrl+V", "Ctrl+Shift+V", "Shift+Insert"]),
-    (Cmd::CopyMode, "copy_mode", "Copy mode: select with the keyboard (vim keys; again to leave)", &["Ctrl+Shift+X"]),
+    (Cmd::CopyMode, "copy_mode", "Copy mode (select with the keyboard: vim keys; again to leave)", &["Ctrl+Shift+X"]),
     (Cmd::PrevBlock, "prev_command", "Jump to previous command", &["Ctrl+Shift+Up"]),
     (Cmd::NextBlock, "next_command", "Jump to next command", &["Ctrl+Shift+Down"]),
     (Cmd::FoldAll, "fold_all", "Fold all command outputs", &[]),
@@ -198,14 +198,14 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::UiReset, "ui_default", "UI scale 100%", &[]),
     (Cmd::ThemePicker, "theme", "Theme…", &[]),
     (Cmd::Fonts, "fonts", "Fonts… (terminal font, icon font)", &[]),
-    (Cmd::History, "history", "History: search every command and its output", &["Ctrl+Shift+H"]),
+    (Cmd::History, "history", "History (search every command and its output)", &["Ctrl+Shift+H"]),
     (Cmd::Notices, "notifications", "Notifications… (the messages weft showed in the corner, to read again)", &[]),
     (Cmd::Records, "privacy", "Privacy… (records, logs, passwords in memory)", &[]),
-    (Cmd::Help, "help", "Help: all commands and keys", &["F1"]),
-    (Cmd::Features, "features", "Help: what each feature does", &[]),
+    (Cmd::Help, "help", "Help (all commands and keys)", &["F1"]),
+    (Cmd::Features, "features", "Help on features (what each one does)", &[]),
     (Cmd::Palette, "palette", "Command palette", &["Ctrl+Shift+P"]),
     (Cmd::Keys, "keys", "Keyboard shortcuts… (bind keys to commands)", &[]),
-    (Cmd::Restart, "restart", "Restart weft: the newest build or install, same tabs, folders and settings", &[]),
+    (Cmd::Restart, "restart", "Restart weft (the newest build or install; same tabs, folders and settings)", &[]),
     (Cmd::Graphics, "graphics_backend", "Graphics backend… (how weft draws: the system's steadiest, wgpu or OpenGL; from the next start)", &[]),
     (Cmd::ThemeSystem, "theme_system", "Theme: follow system (dark/light)", &[]),
     (Cmd::CursorStyle, "cursor_style", "Terminal cursor: block / bar / underline", &[]),
@@ -215,9 +215,9 @@ pub(in crate::ui_panels) const COMMANDS: &[(Cmd, &str, &str, &[&str])] = &[
     (Cmd::LocalShell(crate::host::LocalShell::Cmd), "shell_cmd", "Local shell: cmd", &[]),
     (Cmd::LocalShell(crate::host::LocalShell::Nu), "shell_nu", "Local shell: nushell", &[]),
     (Cmd::MarkdownBreaks, "markdown_breaks", "Markdown: toggle line breaks (GitHub PR style / CommonMark)", &[]),
-    (Cmd::About, "about", "About weft: which version this is, and which console host", &[]),
-    (Cmd::DisplayTest, "display_test", "Display test: see how blocks, colours, columns and boxes are drawn", &[]),
-    (Cmd::Trace, "record_terminal", "Record this terminal: what the program sends, what you type, where the cursor is drawn (to a file in data/logs; again to stop)", &[]),
+    (Cmd::About, "about", "About weft (which version this is, and which console host)", &[]),
+    (Cmd::DisplayTest, "display_test", "Display test (how blocks, colours, columns and boxes are drawn)", &[]),
+    (Cmd::Trace, "record_terminal", "Record this terminal (what the program sends, what you type, where the cursor is drawn: to a file in data/logs; again to stop)", &[]),
     (Cmd::ConfirmUnsaved, "confirm_unsaved", "Ask before closing unsaved files: on / off", &[]),
     (Cmd::ConfirmRunning, "confirm_running", "Ask before ending running commands: on / off", &[]),
     (Cmd::SettingsWindow, "settings", "Settings… (look, terminal, files, help, hosts kept; settings.json)", &["Ctrl+,"]),
@@ -307,8 +307,20 @@ pub(in crate::ui_panels) fn default_pass(id: &str, key: &str) -> KeyPass {
     }
 }
 
-/// Command groups, in the order the menu and help show them.
-pub(in crate::ui_panels) const GROUPS: [&str; 7] = ["Tabs and panes", "Terminal", "Panels, files and memos", "Git", "Look", "Privacy, settings and keys", "Help"];
+/// Command groups, in the order the palette, the menu and help show them:
+/// each about one thing, and short enough to look through.
+pub(in crate::ui_panels) const GROUPS: [&str; 10] = [
+    "Tabs and windows",
+    "Panes",
+    "Terminal",
+    "Hosts and connections",
+    "Panels, files and memos",
+    "Editor",
+    "Git",
+    "Look",
+    "Settings and privacy",
+    "Help",
+];
 
 pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
     match c {
@@ -317,29 +329,23 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
         | Cmd::ClosedWindows
         | Cmd::TabToNewWindow
         | Cmd::RenameTab
-        | Cmd::Connect
-        | Cmd::Serial
-        | Cmd::SerialLog
-        | Cmd::X11
-        | Cmd::KeepShells
-        | Cmd::EndShellsAndQuit
-        | Cmd::SplitRight
-        | Cmd::SplitDown
-        | Cmd::ClosePane
         | Cmd::CloseTab
-        | Cmd::Zoom
-        | Cmd::FocusMode
         | Cmd::NextTab
         | Cmd::PrevTab
         | Cmd::TabList
         | Cmd::MinimizeWindows
         | Cmd::RestoreWindows
-        | Cmd::GoTab(_)
+        | Cmd::GoTab(_) => "Tabs and windows",
+        Cmd::SplitRight
+        | Cmd::SplitDown
+        | Cmd::ClosePane
+        | Cmd::Zoom
+        | Cmd::FocusMode
         | Cmd::FocusLeft
         | Cmd::FocusRight
         | Cmd::FocusUp
         | Cmd::FocusDown
-        | Cmd::Resize(..) => "Tabs and panes",
+        | Cmd::Resize(..) => "Panes",
         Cmd::Composer
         | Cmd::Find
         | Cmd::CopyMode
@@ -350,24 +356,25 @@ pub(in crate::ui_panels) fn group(c: Cmd) -> &'static str {
         | Cmd::FoldAll
         | Cmd::UnfoldAll
         | Cmd::ClearScrollback
-        | Cmd::Reconnect
         | Cmd::CursorStyle
-        | Cmd::LocalShell(_) => "Terminal",
-        Cmd::Sidebar | Cmd::Editor | Cmd::TerminalPanel | Cmd::PanelSplit(..) | Cmd::Hidden | Cmd::History | Cmd::NewMemo | Cmd::Memos | Cmd::OpenMemo | Cmd::Definition | Cmd::References | Cmd::Outline | Cmd::NextProblem | Cmd::PrevProblem | Cmd::GoBack | Cmd::GoForward => "Panels, files and memos",
+        | Cmd::LocalShell(_)
+        | Cmd::Trace => "Terminal",
+        Cmd::Connect | Cmd::Reconnect | Cmd::Shells | Cmd::KeepShells | Cmd::EndShellsAndQuit | Cmd::X11 | Cmd::Serial | Cmd::SerialLog | Cmd::RemotePython | Cmd::AgentLog => "Hosts and connections",
+        Cmd::Sidebar | Cmd::PanelSplit(Region::Side, _) | Cmd::TerminalPanel | Cmd::Hidden | Cmd::History | Cmd::NewMemo | Cmd::Memos | Cmd::OpenMemo => "Panels, files and memos",
+        Cmd::Editor | Cmd::PanelSplit(..) | Cmd::Definition | Cmd::References | Cmd::Outline | Cmd::NextProblem | Cmd::PrevProblem | Cmd::GoBack | Cmd::GoForward | Cmd::MarkdownBreaks => "Editor",
         Cmd::GitView | Cmd::NextChange | Cmd::PrevChange | Cmd::GitCommit => "Git",
-        Cmd::FontUp
-        | Cmd::FontDown
-        | Cmd::FontReset
-        | Cmd::UiUp
-        | Cmd::UiDown
-        | Cmd::UiReset
-        | Cmd::ThemePicker
-        | Cmd::ThemeSystem
-        | Cmd::Theme(_)
-        | Cmd::Fonts
-        | Cmd::MarkdownBreaks => "Look",
-        Cmd::Records | Cmd::Settings | Cmd::SettingsWindow | Cmd::RemotePython | Cmd::Shells | Cmd::Graphics | Cmd::AgentLog | Cmd::Keys | Cmd::Restart | Cmd::ConfirmUnsaved | Cmd::ConfirmRunning => "Privacy, settings and keys",
-        Cmd::Help | Cmd::Features | Cmd::Palette | Cmd::About | Cmd::Notices | Cmd::DisplayTest | Cmd::Trace => "Help",
+        Cmd::FontUp | Cmd::FontDown | Cmd::FontReset | Cmd::UiUp | Cmd::UiDown | Cmd::UiReset | Cmd::ThemePicker | Cmd::ThemeSystem | Cmd::Theme(_) | Cmd::Fonts => "Look",
+        Cmd::Records | Cmd::Settings | Cmd::SettingsWindow | Cmd::Graphics | Cmd::Keys | Cmd::Restart | Cmd::ConfirmUnsaved | Cmd::ConfirmRunning => "Settings and privacy",
+        Cmd::Help | Cmd::Features | Cmd::Palette | Cmd::About | Cmd::Notices | Cmd::DisplayTest => "Help",
+    }
+}
+
+/// A command's label in two: its name, and what is said of it (from its
+/// " (" on).
+pub(in crate::ui_panels) fn label_parts(label: &str) -> (&str, &str) {
+    match label.find(" (") {
+        Some(i) if label.ends_with(')') => label.split_at(i),
+        _ => (label, ""),
     }
 }
 

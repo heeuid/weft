@@ -20,6 +20,19 @@ pub fn palette_matches(mode: crate::editfind::MatchMode, query: &str, labels: &[
     Ok(hits.into_iter().map(|h| h.1).collect())
 }
 
+/// The palette's list with nothing typed: what there is, by group (as the
+/// ☰ menu and Help have them), each group in the commands' order. Where
+/// the groups start, too. Of the nine "Go to tab" one stands for 1 to 8:
+/// they were half of what was seen first.
+fn by_group(cmds: &[Cmd]) -> (Vec<usize>, Vec<(usize, &'static str)>) {
+    let (mut order, mut heads) = (Vec::new(), Vec::new());
+    for g in GROUPS {
+        heads.push((order.len(), g));
+        order.extend((0..cmds.len()).filter(|i| group(cmds[*i]) == g && !matches!(cmds[*i], Cmd::GoTab(1..=7))));
+    }
+    (order, heads)
+}
+
 pub(in crate::ui_panels) fn replace_leaf(n: Node, target: usize, new_id: usize) -> Node {
     match n {
         Node::Leaf(id) if id == target => Node::Split { vertical: true, ratio: 0.5, a: Box::new(Node::Leaf(id)), b: Box::new(Node::Leaf(new_id)) },
@@ -39,12 +52,24 @@ impl App {
             Ok(found) => (found.into_iter().map(|i| all[i].clone()).collect(), None),
             Err(e) => (Vec::new(), Some(e)),
         };
+        // Nothing typed: to look through, so by group. Typed: the best
+        // match first, whatever its group (Enter runs it).
+        let (items, heads) = if st.query.trim().is_empty() {
+            let (order, heads) = by_group(&items.iter().map(|i| i.0).collect::<Vec<_>>());
+            let mut items: Vec<_> = order.into_iter().map(|i| items[i].clone()).collect();
+            if let Some(i) = items.iter_mut().find(|i| i.0 == Cmd::GoTab(0)) {
+                i.1 += " (and 2 to 8: type the number)";
+            }
+            (items, heads)
+        } else {
+            (items, Vec::new())
+        };
         let mut mode = self.model.settings.palette_mode;
         let mut run = None;
         let mut keep = true;
         let area = egui::Area::new(self.win.id("palette")).anchor(Align2::CENTER_TOP, vec2(0.0, 70.0)).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).fill(theme::bg_raised()).corner_radius(CornerRadius::same(8)).inner_margin(8.0).show(ui, |ui| {
-                ui.set_width(460.0);
+                ui.set_width((ctx.screen_rect().width() - 40.0).clamp(240.0, 600.0));
                 let id = self.win.id("palette-q");
                 let mut moved = false;
                 if take_key(ui, Key::ArrowDown, |_| true) {
@@ -100,7 +125,7 @@ impl App {
                 // when its content overflows, which a scroll list never does:
                 // after a short result list (3 themes) the palette stayed that
                 // small. Asking for the height the rows need makes it grow back.
-                let want = room.min(items.len() as f32 * 26.0);
+                let want = room.min((items.len() + heads.len()) as f32 * 26.0);
                 // A new palette or a new query starts at the top, not where
                 // the list was scrolled last time.
                 let mut list = ScrollArea::vertical().id_salt("palette-list").max_height(room).min_scrolled_height(want).auto_shrink([false, true]);
@@ -117,9 +142,18 @@ impl App {
                 }
                 list.show(ui, |ui| {
                     for (i, (cmd, label, keys)) in items.iter().enumerate() {
+                        let head = heads.iter().find(|h| h.0 == i).map(|(_, g)| {
+                            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+                            if i > 0 {
+                                ui.painter().hline(rect.x_range(), rect.top() + 2.0, ui.visuals().widgets.noninteractive.bg_stroke);
+                            }
+                            ui.painter().text(pos2(rect.left() + 10.0, rect.bottom() - 3.0), Align2::LEFT_BOTTOM, *g, FontId::proportional(11.5), theme::accent());
+                            rect
+                        });
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
                         if i == st.sel && moved {
-                            ui.scroll_to_rect(rect, None);
+                            // (A group's first: with its heading.)
+                            ui.scroll_to_rect(head.map_or(rect, |h| h.union(rect)), None);
                         }
                         if i == st.sel || resp.hovered() {
                             ui.painter().rect_filled(rect, CornerRadius::same(5), if i == st.sel { theme::tint(theme::accent(), 45) } else { theme::bg_hover() });
@@ -128,7 +162,15 @@ impl App {
                         // Faint grey vanished on the selected row's accent fill.
                         let keys_color = if i == st.sel { theme::text_dim() } else { theme::text_faint() };
                         ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, keys, FontId::proportional(11.5), keys_color);
-                        text_fit(ui.painter(), pos2(rect.left() + 10.0, rect.center().y), label, FontId::proportional(13.0), theme::text(), rect.width() - 20.0 - keys_w);
+                        // Its name, and fainter what is said of it.
+                        let (name, said) = label_parts(label);
+                        let words = |size: f32, color| egui::TextFormat { valign: Align::Center, ..egui::TextFormat::simple(FontId::proportional(size), color) };
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(name, 0.0, words(13.0, theme::text()));
+                        job.append(said, 0.0, words(11.5, keys_color));
+                        job.wrap = egui::text::TextWrapping { max_width: (rect.width() - 20.0 - keys_w).max(8.0), max_rows: 1, break_anywhere: true, overflow_character: Some('\u{2026}') };
+                        let g = ui.painter().layout_job(job);
+                        ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, theme::text());
                         if resp.clicked() {
                             run = Some(*cmd);
                         }
@@ -313,6 +355,12 @@ mod tests {
         assert_eq!(found(MatchMode::Fuzzy, "spldn").first(), Some(&"Split down"));
         assert_eq!(found(MatchMode::Fuzzy, "split down").first(), Some(&"Split down"));
         assert!(found(MatchMode::Fuzzy, "cmdpal").contains(&"Command palette"));
+        // A tab's number alone is that tab (the palette says to type it).
+        for n in 2..=8 {
+            for mode in [MatchMode::Fuzzy, MatchMode::Text] {
+                assert_eq!(found(mode, &n.to_string())[0], format!("Go to tab {n}"), "{mode:?}");
+            }
+        }
         assert!(found(MatchMode::Text, "spldn").is_empty());
         assert_eq!(found(MatchMode::Text, "split d"), ["Split down"]);
         assert!(found(MatchMode::Fuzzy, "zzzzqq").is_empty());
